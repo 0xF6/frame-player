@@ -6,8 +6,10 @@
 //! data folder would overwrite each other: the page's storage is one file written whole, and the
 //! torrent session is one file too. So the new process is a **guest**: its data folder is a folder
 //! of its own under the cache (`guests/<id>`), filled with a copy of the settings as they are at
-//! that moment, and deleted when it ends. What a guest changes — a setting, the watch history, a
-//! position — ends with it; what it downloads from a swarm does too.
+//! that moment, and deleted when it ends. What a guest changes in the page's storage — a setting,
+//! the watch history, a position — is handed to the first player to keep (`guest_save.rs`); what
+//! it changes in the files beside it (mpv's settings, a font, yt-dlp) and what it downloads from a
+//! swarm ends with it.
 //!
 //! A guest is told by its environment: `FP_GUEST_DIR` (its folder, which `commands::data_dir` and
 //! `cache_dir` answer with), `FP_GUEST_ROOT` (the folder all guests live in) and `FP_GUEST_ORIGIN`
@@ -232,6 +234,48 @@ fn name(dir: &Path, pid: u32) -> std::io::Result<()> {
     let new = dir.join(format!("guest.pid.{}", std::process::id()));
     std::fs::write(&new, pid.to_string())?;
     std::fs::rename(&new, dir.join(PID_FILE))
+}
+
+/// What this guest's page changed in its storage (`changes`, guest_save.rs), handed to the first
+/// player to keep, or written into its storage file when no player has that file open. `closing`:
+/// the window is going, and the answer is waited for only briefly.
+pub fn save(changes: &str, closing: bool) -> Result<(), String> {
+    if !is_guest() {
+        return Err("not a window opened by another".into());
+    }
+    // One at a time, and never an older batch after a newer: the save as the window closes does
+    // not wait for one started before it on a worker, which may get here second. What the newer
+    // one carries was worked out with the older in mind, so the older is nothing lost.
+    let mut last = SAVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let number = serde_json::from_str::<serde_json::Value>(changes).ok().and_then(|batch| batch["n"].as_u64());
+    if !in_order(&mut last, number) {
+        return Ok(());
+    }
+    let origin = origin();
+    let wait = std::time::Duration::from_millis(if closing { 500 } else { 3000 });
+    let (by, kept) = match crate::guest_ask::save(&crate::guest_ask::socket(&origin), changes, wait) {
+        Some(kept) => ("the first player", kept),
+        None => ("its storage file", crate::guest_save::apply(&origin, changes)),
+    };
+    if let Err(e) = &kept {
+        eprintln!("[guest] {} bytes of changes not taken by {by}: {e}", changes.len());
+    }
+    kept
+}
+
+/// The number of the newest batch this window handed over (`n` of the batch, counted by its page).
+static SAVED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Whether a batch is newer than every one before it; one without a number always is.
+fn in_order(last: &mut u64, number: Option<u64>) -> bool {
+    match number {
+        Some(number) if number <= *last => false,
+        Some(number) => {
+            *last = number;
+            true
+        }
+        None => true,
+    }
 }
 
 /// The copy of the settings a guest starts with. A file that is not there is a setting nobody
@@ -540,6 +584,18 @@ mod tests {
         assert!(!alive(i64::from(ended())));
         assert!(!alive(0));
         assert!(!alive(-1));
+    }
+
+    #[test]
+    fn an_older_batch_does_not_follow_a_newer_one() {
+        let mut last = 0;
+        assert!(in_order(&mut last, Some(1)));
+        // The closing save, counted after the one still on its way to a worker, gets here first.
+        assert!(in_order(&mut last, Some(3)));
+        assert!(!in_order(&mut last, Some(2)), "the older one is dropped: the newer covered it");
+        assert!(!in_order(&mut last, Some(3)));
+        assert!(in_order(&mut last, None));
+        assert!(in_order(&mut last, Some(4)));
     }
 
     #[test]

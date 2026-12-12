@@ -97,6 +97,25 @@ impl MpvModule {
         crate::guest_ask::answer(id, &error);
     }
 
+    /// A guest's page hands over what changed in its storage, to be kept by the first player
+    /// (guest_save.rs). A task: the answer is another process's, or a file written.
+    #[task]
+    pub fn save_guest_changes(&self, changes: String) -> Result<(), String> {
+        crate::guest::save(&changes, false)
+    }
+
+    /// The same as the window closes, when a task would not be answered: on this thread, and
+    /// waited for half a second at most.
+    pub fn save_guest_changes_now(&self, changes: String) -> Result<(), String> {
+        crate::guest::save(&changes, true)
+    }
+
+    /// What this player's guests changed and the page has not taken yet, a batch to a string.
+    /// Announced with the `window` event.
+    pub fn take_guest_changes(&self) -> Vec<String> {
+        crate::guest_ask::take_saves()
+    }
+
     // ---- The player's small commands (commands.rs), under their Tauri names in camelCase.
 
     #[task]
@@ -898,6 +917,12 @@ pub fn main() {
     // A window opened by another names itself in its folder (guest.rs); the first player's sweep of
     // the folders of windows that outlived their opener is in `setup`, in the instance that stays.
     crate::guest::claim();
+    // A player that is not a guest has the storage file in memory from here on, and says so for as
+    // long as it lives, before the engine reads the file: a guest writes into it only when nobody
+    // does (guest_save.rs).
+    if !crate::guest::is_guest() {
+        crate::guest_save::own_for_life(&commands::data_dir());
+    }
     crate::rz::start_note("main");
     // `frameplayer --thumb-selftest OUT_DIR FILE…`: the thumbnail commands on real files, no window.
     let args: Vec<String> = std::env::args().collect();

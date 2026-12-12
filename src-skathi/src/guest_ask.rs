@@ -36,8 +36,8 @@ use pipe::{claim, connect, Listener, Stream};
 const PAGE: Duration = Duration::from_secs(20);
 /// How often a second copy of the player asks whether the one that listens is still there.
 const TAKEOVER: Duration = Duration::from_secs(5);
-/// A request is a list of paths; one longer than this is not one.
-const LONGEST: u64 = 1 << 20;
+/// A request is a list of paths, or what a window changed in its storage; one longer than this is neither.
+const LONGEST: u64 = 16 << 20;
 
 /// A request the page has not taken yet, and those it has taken and not answered.
 struct Asks {
@@ -48,6 +48,9 @@ struct Asks {
 }
 
 static ASKS: Mutex<Asks> = Mutex::new(Asks { next: 1, waiting: Vec::new(), taken: Vec::new(), answers: Vec::new() });
+
+/// What guests changed in their storage, for the page to take (`take_saves`).
+static SAVES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Where the first player whose data folder is `origin` listens.
 pub fn socket(origin: &Path) -> PathBuf {
@@ -98,8 +101,16 @@ fn serve(stream: &Stream, told: &(dyn Fn() + Send + Sync)) {
     // thread and an instance of the pipe for as long as it lives.
     #[cfg(windows)]
     let read = pipe::within(stream, pipe::IO, |late| BufReader::new(std::io::Read::take(pipe::Timed(stream, late), LONGEST)).read_line(&mut line));
-    let answer = match (read, serde_json::from_str::<Vec<String>>(line.trim())) {
-        (Ok(_), Ok(paths)) => {
+    let request = read.ok().and_then(|_| serde_json::from_str::<serde_json::Value>(line.trim()).ok());
+    // What a guest changed in its storage, for this player's page to keep (guest_save.rs): held
+    // for the page and answered at once, since the guest's page waits for the answer.
+    if let Some(changes) = request.as_ref().and_then(|r| r.get("save")).and_then(|s| s.as_str()) {
+        SAVES.lock().unwrap().push(changes.to_owned());
+        told();
+        return reply(stream, &serde_json::json!({ "ok": true }));
+    }
+    let answer = match request.map(serde_json::from_value::<Vec<String>>) {
+        Some(Ok(paths)) => {
             let (tx, rx) = mpsc::channel();
             let id = {
                 let mut asks = ASKS.lock().unwrap();
@@ -135,10 +146,17 @@ fn serve(stream: &Stream, told: &(dyn Fn() + Send + Sync)) {
         }
         _ => Err("not a request".into()),
     };
-    let reply = match answer {
-        Ok(()) => serde_json::json!({ "ok": true }),
-        Err(e) => serde_json::json!({ "ok": false, "error": e }),
-    };
+    reply(
+        stream,
+        &match answer {
+            Ok(()) => serde_json::json!({ "ok": true }),
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        },
+    );
+}
+
+/// The first player's one line back.
+fn reply(stream: &Stream, reply: &serde_json::Value) {
     #[cfg(target_os = "macos")]
     let _ = writeln!(&*stream, "{reply}");
     // A pipe's end closed with a line still in it may lose the line: it waits for the guest's read,
@@ -180,20 +198,65 @@ pub fn answer(id: u32, error: &str) {
 /// guest never plays here what is about to open there. A first player that ends before it answers
 /// closes the connection, and that is an error too.
 pub fn ask(path: &Path, paths: &[String]) -> Option<Result<(), String>> {
-    let stream = match connect(path)? {
+    match serde_json::to_string(paths) {
+        Ok(line) => exchange(path, &line, None),
+        Err(e) => Some(Err(format!("new window: {e}"))),
+    }
+}
+
+/// A guest hands the first player what changed in its storage (`changes`, guest_save.rs), to be
+/// kept. `None`: nobody listens there, and the guest writes the changes into the file itself.
+/// `wait` is for the whole exchange: a first player that does not read is not waited for any
+/// longer than one that does not answer.
+pub fn save(path: &Path, changes: &str, wait: Duration) -> Option<Result<(), String>> {
+    exchange(path, &serde_json::json!({ "save": changes }).to_string(), Some(wait))
+}
+
+/// The windows' changes the page has not taken yet, once each.
+pub fn take_saves() -> Vec<String> {
+    std::mem::take(&mut *SAVES.lock().unwrap())
+}
+
+/// One line there, one line back. `None`: nobody listens.
+fn exchange(path: &Path, line: &str, wait: Option<Duration>) -> Option<Result<(), String>> {
+    // One wait for the whole of it, the connection included.
+    #[cfg(windows)]
+    let started = std::time::Instant::now();
+    let stream = match connect(path, wait)? {
         Ok(stream) => stream,
         // There, and not taking connections (Windows: every instance of its pipe busy for seconds).
         Err(e) => return Some(Err(format!("the first player could not be reached: {e}"))),
     };
-    let sent = serde_json::to_string(paths).map_err(std::io::Error::other).and_then(|line| writeln!(&stream, "{line}"));
-    if let Err(e) = sent {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = stream.set_write_timeout(wait);
+        let _ = stream.set_read_timeout(wait);
+    }
+    let mut written = false;
+    let mut answer = String::new();
+    #[cfg(target_os = "macos")]
+    let started = std::time::Instant::now();
+    let mut talk = || -> std::io::Result<()> {
+        writeln!(&stream, "{line}")?;
+        written = true;
+        // What the write took comes out of the wait for the answer (a wait of nothing is refused).
+        #[cfg(target_os = "macos")]
+        let _ = stream.set_read_timeout(wait.map(|wait| wait.saturating_sub(started.elapsed()).max(Duration::from_millis(1))));
+        BufReader::new(std::io::Read::take(&stream, LONGEST)).read_line(&mut answer).map(|_| ())
+    };
+    #[cfg(target_os = "macos")]
+    let talked = talk();
+    #[cfg(windows)]
+    let talked = match wait {
+        Some(wait) => pipe::within(&stream, wait.saturating_sub(started.elapsed()), |_| talk()),
+        None => talk(),
+    };
+    if let (Err(e), false) = (talked, written) {
         // It listened a moment ago: not "nobody there", which would be an answer about the player
         // and not about this request.
         return Some(Err(format!("the first player went before it was asked: {e}")));
     }
-    let mut line = String::new();
-    let _ = BufReader::new(std::io::Read::take(&stream, LONGEST)).read_line(&mut line);
-    let reply: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
+    let reply: serde_json::Value = serde_json::from_str(answer.trim()).unwrap_or_default();
     Some(match reply["ok"].as_bool() {
         Some(true) => Ok(()),
         Some(false) => Err(reply["error"].as_str().unwrap_or("the first player refused").to_owned()),
@@ -242,8 +305,8 @@ mod unix {
         Ok(Some(Listener(listener)))
     }
 
-    /// `None`: nobody listens there.
-    pub fn connect(path: &Path) -> Option<std::io::Result<Stream>> {
+    /// `None`: nobody listens there. (A socket connects or does not, at once: `wait` is the pipe's.)
+    pub fn connect(path: &Path, _wait: Option<std::time::Duration>) -> Option<std::io::Result<Stream>> {
         UnixStream::connect(path).ok().map(Ok)
     }
 }
@@ -470,8 +533,9 @@ mod pipe {
     /// `None`: this user's player does not listen there (no such pipe, one this user may not
     /// open, or one served by somebody else: `ours`). Opened for identification only: whatever
     /// serves the pipe learns who the guest is and can do nothing in its name.
-    pub fn connect(path: &Path) -> Option<std::io::Result<Stream>> {
-        let deadline = Instant::now() + BUSY;
+    /// `wait`: how long at most for a free instance, when the caller has less time than `BUSY`.
+    pub fn connect(path: &Path, wait: Option<Duration>) -> Option<std::io::Result<Stream>> {
+        let deadline = Instant::now() + wait.map_or(BUSY, |wait| wait.min(BUSY));
         loop {
             match std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION).open(path) {
                 Ok(stream) if ours(&stream) => return Some(Ok(stream)),
@@ -543,6 +607,10 @@ mod tests {
         for guest in many {
             assert_eq!(guest.join().unwrap(), Some(Ok(())));
         }
+        // What a guest changed is held for the page, and answered without it.
+        assert_eq!(save(&path, "[1]", Duration::from_secs(3)), Some(Ok(())));
+        assert_eq!(take_saves(), vec!["[1]".to_owned()]);
+        assert!(save(&socket(&scratch("nobody")), "[1]", Duration::from_secs(3)).is_none());
         // A second player started beside the first leaves the socket to it.
         listen(path.clone(), || {}).unwrap();
         assert_eq!(ask(&path, &[]), Some(Ok(())));
@@ -552,7 +620,12 @@ mod tests {
         {
             let stale = socket(&scratch("stale"));
             drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
-            assert!(ask(&stale, &[]).is_none());
+            // (A child another test started in that moment holds a copy of the listener until it
+            // has become its own program: waited out.)
+            assert!((0..100).any(|_| ask(&stale, &[]).is_none() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -569,7 +642,7 @@ mod tests {
         let limit = Duration::from_millis(300);
         // Sends nothing, then half a line: the read ends, with an error or with what came.
         for sent in ["", "[\"half"] {
-            let mut guest = connect(&path).unwrap().unwrap();
+            let mut guest = connect(&path, None).unwrap().unwrap();
             let served = guests.next().unwrap();
             guest.write_all(sent.as_bytes()).unwrap();
             // Should the deadline not hold, the guest's end closes and the test fails, not hangs.
@@ -584,7 +657,7 @@ mod tests {
             assert!(read.is_err() || !line.ends_with('\n'), "no whole line came: {read:?} {line:?}");
         }
         // Never reads its answer: the flush that waits for it ends.
-        let guest = connect(&path).unwrap().unwrap();
+        let guest = connect(&path, None).unwrap().unwrap();
         let served = guests.next().unwrap();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(6));

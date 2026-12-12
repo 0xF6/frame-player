@@ -32,6 +32,7 @@ mod file_types;
 mod frame_step;
 mod guest;
 mod guest_ask;
+mod guest_save;
 mod lan_sweep;
 mod logs;
 mod net_route;

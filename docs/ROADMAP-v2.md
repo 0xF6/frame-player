@@ -1984,7 +1984,8 @@ README, "Skathi's own APIs"). The switch "Each file in a new window" (Settings,
 General; off by default) sends a file from the system to a new window while
 something plays; "New window" is in the context menu and "Open in a new window"
 on a card of the start screen. The price, said in the settings of such a window:
-what is changed or watched there is not kept. Windows followed the same day,
+what is changed or watched there is handed to the first player and kept (a changed
+setting shows in a window already open at its next start). Windows followed the same day,
 the same code: a guest there is started outside the single instance
 (`SK_SINGLE_INSTANCE=0`, no desktop launch), so a start from Explorer still goes
 to the first player, and asks for a sibling over a named pipe open to the user
