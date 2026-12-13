@@ -36,6 +36,7 @@ import {
   recentLinks,
   rememberLink,
   rememberTitle,
+  historyRemovals,
   resolveTitle,
   titleFor,
   type RecentItem,
@@ -367,6 +368,34 @@ let loadFailTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---- The link box ---------------------------------------------------------
 
+/// Open answers an offer that replaced a draft (`offerLink`) only once the offer has been seen: not
+/// within `OFFER_READ_MS` of it, and not while a press or key that was already down when it came is
+/// still held. A pointer held then is the draft's press when it is released, whatever else was
+/// pressed meanwhile (its click follows the release, so that release is remembered for one turn).
+const OFFER_READ_MS = 1000;
+let offerAt = -Infinity;
+const held = new Set<string>();
+let stale = new Set<string>();
+let staleRelease = false;
+if (typeof window !== 'undefined') {
+  const release = (id: string) => {
+    held.delete(id);
+    if (!stale.delete(id) || !id.startsWith('p')) return;
+    staleRelease = true;
+    setTimeout(() => (staleRelease = false), 0);
+  };
+  window.addEventListener('pointerdown', (e) => held.add(`p${e.pointerId}`), true);
+  window.addEventListener('pointerup', (e) => release(`p${e.pointerId}`), true);
+  window.addEventListener('pointercancel', (e) => release(`p${e.pointerId}`), true);
+  window.addEventListener('keydown', (e) => void (e.repeat || held.add(`k${e.code}`)), true);
+  window.addEventListener('keyup', (e) => release(`k${e.code}`), true);
+  // A release that happens elsewhere is never heard: nothing counts as held past a lost focus.
+  window.addEventListener('blur', () => (held.clear(), stale.clear()));
+}
+function offerUnread(): boolean {
+  return stale.size > 0 || staleRelease || performance.now() < offerAt + OFFER_READ_MS;
+}
+
 /**
  * Raise the link box with a link somebody else typed into it.
  *
@@ -379,6 +408,13 @@ let loadFailTimer: ReturnType<typeof setTimeout> | undefined;
  * a broken magnet's failure included.
  */
 export async function offerLink(url: string) {
+  // Over a draft of another link, a press already on its way was meant for that draft: the field
+  // takes the offer, and Open answers it only after a pause long enough to have read it.
+  const draft = opening.box.value.trim();
+  if (opening.linkOpen && draft && draft !== url.trim()) {
+    offerAt = performance.now();
+    stale = new Set(held);
+  }
   opening.box.value = url;
   opening.box.failed = false;
   opening.box.torrentError = null;
@@ -427,8 +463,13 @@ export async function openLinkDialog() {
 /// network call per unknown link, and a list of eight should not open eight
 /// connections at once.
 async function fillLinkTitles() {
+  // The list is the one read when the dialog opened: after a removal it may name a link that is
+  // gone, so the run stops rather than ask about it.
+  const before = historyRemovals();
   for (const url of opening.box.recent) {
-    if (opening.box.titles[url]) continue;
+    if (historyRemovals() !== before) return;
+    // A row dropped meanwhile (`dropLink`) is not asked about: the list is the one read at the start.
+    if (opening.box.titles[url] || !opening.box.recent.includes(url)) continue;
     const title = await resolveTitle(url);
     if (title) opening.box.titles = { ...opening.box.titles, [url]: title };
   }
@@ -446,6 +487,7 @@ export function dropLink(url: string) {
 
 export function submitLink(url = opening.box.value.trim()) {
   if (!url) return;
+  if (url === opening.box.value.trim() && offerUnread()) return;
   // Dispatched by shape, not by a separate box: a magnet and a YouTube link are
   // the same gesture — the viewer has a link — and which protocol reaches the
   // video is the player's problem, not theirs.
@@ -662,7 +704,10 @@ export function resolveTitleIfMissing() {
   opening.resolvedTitle = null;
   const src = player.filePath;
   if (!src || !isNetworkSource(src) || isDemoSource(src)) return;
+  // A clear or a forget during the delay is a removal the question would come after.
+  const removals = historyRemovals();
   setTimeout(() => {
+    if (historyRemovals() !== removals) return;
     // `ownTitle`, not `mediaTitle`: with no title of its own mpv answers the
     // file name there, which for a link is the video id this is meant to
     // replace — so the lookup never ran. And only a title that arrived for

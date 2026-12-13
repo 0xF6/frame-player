@@ -61,7 +61,12 @@ impl TorrentService {
         let (session, port) = self.ensure_started(dirs, prefs).await?;
         let dir = &dirs.state;
 
-        let source = source.trim().to_string();
+        let mut source = source.trim().to_string();
+        // librqbit dispatches on a lowercase `magnet:` only, and a link from outside may carry
+        // the scheme in capitals (schemes are case-insensitive); the rest is left as it came.
+        if source.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("magnet:")) {
+            source.replace_range(..7, "magnet:");
+        }
 
         // **A `.torrent` file on disk is the metadata itself**, so it is read
         // here rather than handed over as a source string: `AddTorrent::Url`

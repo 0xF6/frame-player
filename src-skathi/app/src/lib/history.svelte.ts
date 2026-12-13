@@ -10,6 +10,7 @@
  * the excluded folders still apply inside them. The decision itself is privacy.ts's.
  */
 
+import { isGuestWindow } from '$host/new-window';
 import { isDemoSource } from './demo.svelte';
 import { isAnnouncementSource } from './announce/played';
 
@@ -258,9 +259,18 @@ export async function resolveTitle(
   if (!isNetworkSource(src) || isPrivatePath(src)) return null;
   const known = titleFor(src);
   if (known && !standIn(known)) return known;
-  const title = await oembedTitle<string | null>({ url: src }).catch(() => null);
+  // A clear or a forgotten video while the site answers drops the answer from the store, not
+  // from the caller: the viewer still sees the title, it just is not kept past a removal that came
+  // after the question. Any forget counts, not only this source's: a title lost that way is asked
+  // for again next time, one written back after its video was forgotten is a record kept against
+  // the viewer's wish.
+  const before = historyRemovals();
+  const title = await oembedTitle({ url: src }).catch(() => null);
   if (!title || standIn(title)) return null;
-  rememberTitle(src, title);
+  // Not kept by an additional window: its saves reach the first player's store with no time on a
+  // title, so one asked for before a clear there would come back after it, and the guest's own
+  // limit would evict the first player's titles. The guest still shows it.
+  if (historyRemovals() === before && !isGuestWindow) rememberTitle(src, title);
   return title;
 }
 
@@ -1630,6 +1640,7 @@ async function posterOf(
 /// keeps the pictures an undo brings back.
 export function forgetRecent(path: string, reload = true) {
   const id = sourceId(path);
+  forgets++;
   // The pending position goes too, or the next `flushPosition` writes the entry
   // straight back — which is what forgetting the file that was just sent to the
   // trash would otherwise come to.
@@ -1803,6 +1814,12 @@ export function clearRecent() {
 let clears = 0;
 export function historyClears(): number {
   return clears;
+}
+
+/** How many removals of any size, clears and single forgets: a title asked for before one is not kept after it. */
+let forgets = 0;
+export function historyRemovals(): number {
+  return clears + forgets;
 }
 
 export async function clearHistory() {
