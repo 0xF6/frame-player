@@ -18,6 +18,7 @@
  * that reads one.
  */
 import { pathUnder } from '../format';
+import { hasWhitelist, isPrivateUnder, sourceKind } from '../privacy';
 import { FORGOTTEN_KEY, forgottenAt, parseForgotten } from './forgotten';
 
 export const PREFIX = 'frameplayer.';
@@ -275,6 +276,7 @@ export function screened(theirs: Stored, ours: (key: string) => string | null): 
   const theirPrefs = object(theirs[HISTORY_KEY]) ?? {};
   const ourPrefs = object(ours(HISTORY_KEY)) ?? {};
   const roots = [...strings(ourPrefs.excluded), ...strings(theirPrefs.excluded)];
+  const refused = whitelistRefuses(ourPrefs);
   const historyOn = ourPrefs.enabled !== false && theirPrefs.enabled !== false;
   const forgotten = parseForgotten(ours(FORGOTTEN_KEY));
   const out: Stored = { ...theirs };
@@ -286,14 +288,14 @@ export function screened(theirs: Stored, ours: (key: string) => string | null): 
     if (rule.kind === 'list' && rule.watched) {
       if (!historyOn || forgotten.cleared) delete out[key];
       // A link that is a file's address is that file: not one under an excluded folder.
-      else out[key] = JSON.stringify(strings(parsed(raw)).filter((item) => !underAny(item, roots)));
+      else out[key] = JSON.stringify(strings(parsed(raw)).filter((item) => !underAny(item, roots) && !refused(item)));
     } else if (perVideo) {
       const value = parsed(raw);
       if (!historyOn) delete out[key];
       else {
         // And nothing forgotten here since version 1 wrote it, as the merge will decide again.
         const stays = (id: string, entry?: unknown) => {
-          if (roots.some((root) => pathUnder(id, root))) return false;
+          if (roots.some((root) => pathUnder(id, root)) || refused(id)) return false;
           const gone = forgottenAt(forgotten, id);
           return gone === 0 || (rule.kind === 'stamped' ? stamp(entry) : timeOf(theirs, id)) > gone;
         };
@@ -336,6 +338,7 @@ export function merge(theirs: Stored, ours: (key: string) => string | null, grou
     if (prefFields) taken.history = prefFields;
   }
   const roots = strings(prefs.excluded);
+  const refused = whitelistRefuses(prefs);
   /**
    * A folder version 1 excluded is excluded here from now on, and what this player had recorded
    * under it goes, as it does when the viewer excludes a folder here. Answers whether anything went.
@@ -361,7 +364,7 @@ export function merge(theirs: Stored, ours: (key: string) => string | null, grou
    * does not say). What was forgotten here stays forgotten unless version 1's is newer.
    */
   const mayCome = (id: string, ts: number) => {
-    if (!historyOn || roots.some((root) => pathUnder(id, root))) return false;
+    if (!historyOn || roots.some((root) => pathUnder(id, root)) || refused(id)) return false;
     const gone = forgottenAt(forgotten, id);
     return gone === 0 || ts > gone;
   };
@@ -439,7 +442,9 @@ export function merge(theirs: Stored, ours: (key: string) => string | null, grou
       case 'list': {
         if (rule.watched && (!historyOn || forgotten.cleared)) break;
         const target = strings(parsed(mine));
-        const fresh = strings(parsed(raw)).filter((item) => !target.includes(item) && !(rule.watched && underAny(item, roots)));
+        const fresh = strings(parsed(raw)).filter(
+          (item) => !target.includes(item) && !(rule.watched && (underAny(item, roots) || refused(item))),
+        );
         const room = Math.max(0, rule.limit - target.length);
         put(name, [...target, ...fresh.slice(0, room)], Math.min(fresh.length, room));
         break;
@@ -458,6 +463,8 @@ export function merge(theirs: Stored, ours: (key: string) => string | null, grou
       if (target && purge(target)) writes[key] = JSON.stringify(target);
     }
   }
+  // Torrents let through are judged once the host has said where torrents go.
+  if (hasWhitelist({ allowed: strings(prefs.allowed) })) writes[TORRENT_PENDING_PURGE] = '1';
   return { writes, taken, excluded: added };
 }
 
@@ -475,6 +482,26 @@ function takeFields(target: Json, source: Json, fields: Json): number {
   }
   return n;
 }
+
+/**
+ * What this player's whitelist refuses (privacy.ts), for what comes over from version 1: an entry
+ * outside the allowed folders is not recorded here, as it would not be if it were watched here.
+ * Version 1 has no whitelist, so only this player's counts.
+ */
+function whitelistRefuses(prefs: Json): (id: string) => boolean {
+  const allowed = strings(prefs.allowed);
+  if (!hasWhitelist({ allowed })) return () => false;
+  const rules = { all: false, excluded: [], allowed, links: prefs.allowLinks === true, torrentRoot: null };
+  // A torrent is never refused here: the import is its one chance to come over, and the start
+  // that merges it runs before the host is asked where torrents go — the folder written down from
+  // an earlier run may be stale, and refusing by it would lose what an allowed folder keeps. It is
+  // hidden on read while the rules hide it (history.svelte.ts), and the merge marks the purge that
+  // judges it once the host has answered (`TORRENT_PENDING_PURGE`).
+  return (id) => (sourceKind(id) === 'torrent' ? false : isPrivateUnder(id, rules));
+}
+
+/** The first player's mark of a purge to run once the torrents' folder is known (history.svelte.ts). */
+const TORRENT_PENDING_PURGE = 'frameplayer.privacyPurge';
 
 /** Whether a recent link is the address of a file (`file:///…`) under one of these folders. */
 function underAny(link: string, roots: string[]): boolean {

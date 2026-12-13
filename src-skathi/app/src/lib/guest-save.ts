@@ -35,6 +35,7 @@ import {
   historyListKeys,
   identifiedStoreKeys,
   keepsGuestEntry,
+  screenGuestValue,
   loadRecent,
   recentStores,
   type GuestHistoryRules,
@@ -79,6 +80,10 @@ const OWN = new Set([
   'frameplayer.last-seen-version',
   'frameplayer.announce',
   'fp.newWindow',
+  // The torrents' folder this player last learned, and its mark of a purge to run at start: each
+  // is about this player's own host and storage (privacy.ts, history.svelte.ts).
+  'frameplayer.torrentRoot',
+  'frameplayer.privacyPurge',
 ]);
 
 const HISTORY_RULES = 'frameplayer.history';
@@ -102,12 +107,20 @@ function rulesChanged(was: string | undefined, is: string | undefined): GuestHis
   const next = objectOf(is) ?? {};
   const before = folders(old.excluded);
   const after = folders(next.excluded);
+  const allowedBefore = folders(old.allowed);
+  const allowedAfter = folders(next.allowed);
   const set: GuestHistoryRules['set'] = {};
-  for (const field of ['enabled', 'linkPosters', 'seenLimit'] as const) {
+  for (const field of ['enabled', 'linkPosters', 'seenLimit', 'allowLinks'] as const) {
     if (field in next && next[field] !== old[field]) (set as Record<string, unknown>)[field] = next[field];
   }
-  const rules = { add: after.filter((dir) => !before.includes(dir)), del: before.filter((dir) => !after.includes(dir)), set };
-  return rules.add.length || rules.del.length || Object.keys(set).length ? rules : null;
+  const rules: GuestHistoryRules = { add: after.filter((dir) => !before.includes(dir)), del: before.filter((dir) => !after.includes(dir)), set };
+  // The allowed folders only when they changed, so a change of anything else reads as it always has.
+  const allowAdd = allowedAfter.filter((dir) => !allowedBefore.includes(dir));
+  const allowDel = allowedBefore.filter((dir) => !allowedAfter.includes(dir));
+  if (allowAdd.length) rules.allowAdd = allowAdd;
+  if (allowDel.length) rules.allowDel = allowDel;
+  const changed = rules.add.length || rules.del.length || allowAdd.length || allowDel.length || Object.keys(set).length;
+  return changed ? rules : null;
 }
 
 /** The storage as it is: every key and its value. */
@@ -168,6 +181,7 @@ export function applyChange(
   storage: Storage,
   change: Change,
   keeps: (key: string, id: string, entry?: unknown) => boolean,
+  screen: (key: string, value: string) => string = (_key, value) => value,
 ): boolean {
   if (OWN.has(change.k) || 'p' in change) return false;
   if ('e' in change) {
@@ -191,7 +205,7 @@ export function applyChange(
     return true;
   }
   if (typeof change.v !== 'string' || !keeps(change.k, '')) return false;
-  storage.setItem(change.k, change.v);
+  storage.setItem(change.k, screen(change.k, change.v));
   return true;
 }
 
@@ -237,6 +251,16 @@ export class GuestValues {
    * The value to store in place of what was written, `null` to remove the key, or `undefined`
    * when what was written stands.
    */
+  /**
+   * What was put back for `key` was screened to `value` (`screenGuestValue`): that is what is held
+   * from here on, so a later putting back cannot bring in what the screening took out, even once
+   * the rules would let it through again.
+   */
+  settle(key: string, value: string): void {
+    const whole = this.held.get(key)?.whole;
+    if (whole) whole.value = value;
+  }
+
   reassert(key: string, written: string | null): string | null | undefined {
     const held = this.held.get(key);
     if (!held) return undefined;
@@ -291,8 +315,11 @@ function guard(): void {
   guarding = true;
   watchWrites((name, key) => {
     if (ours || name === 'clear' || typeof key !== 'string') return;
-    const stands = guestValues.reassert(key, name === 'removeItem' ? null : localStorage.getItem(key));
-    if (stands === undefined) return;
+    const held = guestValues.reassert(key, name === 'removeItem' ? null : localStorage.getItem(key));
+    if (held === undefined) return;
+    // Screened again, by the rules as they are now: a list held since may have become private.
+    const stands = held === null ? null : screenGuestValue(key, held);
+    if (stands !== null && stands !== held) guestValues.settle(key, stands);
     ours = true;
     try {
       if (stands === null) localStorage.removeItem(key);
@@ -335,7 +362,7 @@ async function keepBatch(batch: Batch): Promise<void> {
     ours = true;
     let written = false;
     try {
-      written = applyChange(localStorage, change, keepsGuestEntry);
+      written = applyChange(localStorage, change, keepsGuestEntry, screenGuestValue);
     } catch {
       // Storage that refuses a write refuses the guest's as it would this window's own.
     } finally {
@@ -347,8 +374,11 @@ async function keepBatch(batch: Batch): Promise<void> {
       continue;
     }
     // A store about videos is read from the storage each time it is written; anything else this
-    // window may hold in memory, and write back.
-    guestValues.note(change, before);
+    // window may hold in memory, and write back. A whole value is held as it was written, which
+    // for a list of what was watched is the list as this player's rules screened it: the guest's
+    // own copy put back later would bring in what they refused (`screenGuestValue`).
+    const held = 'v' in change && typeof change.v === 'string' ? { ...change, v: localStorage.getItem(change.k) } : change;
+    guestValues.note(held, before);
     guard();
   }
   // What was watched in the other window is on the start screen of this one.
@@ -393,14 +423,16 @@ export function changesFromEither(
         changes[at] = { k: same.k, e: { ...other.e, ...same.e }, r: [...new Set([...same.r, ...other.r])] };
       } else if ('p' in same && 'p' in other) {
         // A folder one of them has excluded and `now` has not is removed, whichever had it.
-        changes[at] = {
-          k: same.k,
-          p: {
-            add: [...new Set([...same.p.add, ...other.p.add])],
-            del: [...new Set([...same.p.del, ...other.p.del])],
-            set: { ...other.p.set, ...same.p.set },
-          },
+        const p: GuestHistoryRules = {
+          add: [...new Set([...same.p.add, ...other.p.add])],
+          del: [...new Set([...same.p.del, ...other.p.del])],
+          set: { ...other.p.set, ...same.p.set },
         };
+        const allowAdd = [...new Set([...(same.p.allowAdd ?? []), ...(other.p.allowAdd ?? [])])];
+        const allowDel = [...new Set([...(same.p.allowDel ?? []), ...(other.p.allowDel ?? [])])];
+        if (allowAdd.length) p.allowAdd = allowAdd;
+        if (allowDel.length) p.allowDel = allowDel;
+        changes[at] = { k: same.k, p };
       }
     }
   }
