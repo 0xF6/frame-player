@@ -48,6 +48,10 @@ export interface CatalogOrigin {
   /// The release's own title, which is what the name comparison runs against —
   /// `name` on the torrent is the folder's and says far less.
   release: string;
+  /// Whether the viewer picked a title: false when the release came from the keyless search, whose
+  /// `title` and `original` are the typed text (`playRelease`), not a film's name. Absent in an
+  /// origin written before this was kept (`filmOf` tells those apart by their shape).
+  picked?: boolean;
   /// The title's pictures on TMDB (paths, `/abc.jpg`), for the torrent's card on the start screen
   /// until a frame of the film is kept (`card-art.svelte.ts`): written when the release is opened
   /// from a title's page, looked up once for a torrent opened before that (`setOriginArt`). Null:
@@ -148,6 +152,7 @@ export function rememberTorrent(info: TorrentInfo, magnet: string, origin?: Cata
       STORE_KEY,
       JSON.stringify(Object.fromEntries(trimmed.map((t) => [t.infoHash, t]))),
     );
+    history.stores++;
   } catch {
     // not critical
   }
@@ -180,6 +185,7 @@ export function setTorrentFeed(infoHash: string, feed: FeedOrigin) {
     if (!entry) return;
     entry.feed = feed;
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    history.stores++;
   } catch {
     // not critical
   }
@@ -202,6 +208,7 @@ export function setOriginArt(infoHash: string, art: OriginArt): OriginArt | unde
     if (poster !== undefined || backdrop !== undefined) return { poster: poster ?? null, backdrop: backdrop ?? null };
     entry.origin = { ...entry.origin, poster: art.poster, backdrop: art.backdrop };
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    history.stores++;
     return art;
   } catch {
     // not critical: the lookup is made again next time
@@ -247,6 +254,7 @@ export function markWatched(infoHash: string, name: string) {
     if (watched.includes(name)) return;
     entry.watched = [...watched, name];
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    history.stores++;
   } catch {
     // not critical
   }
@@ -288,6 +296,7 @@ export function forgetRememberedTorrent(infoHash: string) {
     const store = readStore();
     delete store[infoHash.toLowerCase()];
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    history.stores++;
   } catch {
     // not critical
   }
