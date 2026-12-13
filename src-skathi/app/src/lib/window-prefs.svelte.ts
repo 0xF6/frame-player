@@ -12,7 +12,7 @@ import { DEFAULT_CLICKS, readClicks, type VideoClicks } from './video-click';
 import { primaryButtonDown } from '$host/input';
 import { guestIndex } from '$host/new-window';
 import { popupClosedAgo } from '$host/popup-menu';
-import { syncWindowMenu, windowFloatOverFullscreen, windowFrameGlide, windowMorph, windowPinchMode, windowPlayerKeys, windowShapeLock } from '$host/window';
+import { syncWindowMenu, windowBorder, windowFitLocked, windowFloatOverFullscreen, windowFrameGlide, windowMorph, windowPinchMode, windowPlayerKeys, windowShapeLock } from '$host/window';
 import { LogicalSize, PhysicalPosition, PhysicalSize } from '$host/window';
 import { currentMonitor, mainWindow, type MainWindow } from '$host/window';
 import { fsOwnsSize, transitionSettled } from '$host/fullscreen';
@@ -338,8 +338,13 @@ const MINI_MORPH_MS = 220;
 /// What the frame has outside the page's viewport, from two reads before the change: Windows' invisible border.
 /// Nothing on a Mac, where the window has no title bar and the viewport is the page's painted root, which can
 /// lag a change of the window's size: a lagging one read as a negative border and moved the corner by it.
-function chromeOf(outer: PhysicalSize, inner: PhysicalSize): { w: number; h: number } {
-  return IS_MAC ? { w: 0, h: 0 } : { w: outer.width - inner.width, h: outer.height - inner.height };
+/// Windows: the host's own reading of the border where it answers (`windowBorder`). The viewport is the page's
+/// root box in CSS px, rounded back to whole physical px, so outer less inner was a pixel off at 150 %; a fit then
+/// came out a pixel off its shape and the shape's hold trimmed the window after the way (KNOWN-ISSUES 109).
+/// `always`: outer less inner on a Mac too (`measure`, as it always was there).
+function chromeOf(outer: PhysicalSize, inner: PhysicalSize, always = false): { w: number; h: number } {
+  if (IS_MAC && !always) return { w: 0, h: 0 };
+  return windowBorder() ?? { w: outer.width - inner.width, h: outer.height - inner.height };
 }
 
 /**
@@ -356,7 +361,7 @@ function backAtShape(back: MiniFrame, dpr: number, area: Rect | null): MiniFrame
   const room = area ? { w: area.w - pad * 2, h: area.h - pad * 2 } : null;
   const untouched = lastFit !== null && Math.abs(back.w - lastFit.w) <= 2 && Math.abs(back.h - lastFit.h) <= 2;
   const wanted = untouched && lastFit ? lastFit.area : back.w * back.h;
-  const fit = fitWindow({ shape, area: wanted, min: { w: MIN_WINDOW_W * dpr, h: MIN_WINDOW_H * dpr }, room });
+  const fit = fitWindow({ shape, area: wanted, min: { w: MIN_WINDOW_W * dpr, h: MIN_WINDOW_H * dpr }, room, heldRounding: windowFitLocked() });
   const to = placeAround({ x: back.x, y: back.y, w: back.w, h: back.h }, { w: fit.w, h: fit.h }, area, pad);
   lastFit = { w: fit.w, h: fit.h, area: wanted };
   fittedFor = fitKey(shape);
@@ -1066,13 +1071,25 @@ function holdKey(held: Size | null, floor: Size): string {
 
 const shapeRuns = latest();
 
-/// `dwidth`, `dheight` and the rotation arrive as three events, and a fit
-/// started on the first would be for a shape that never existed (1080×1080, on
-/// the way from a film to an upright clip). mpv sends them together and they
-/// land within a few milliseconds of each other; the rest of this is margin,
-/// and it is kept short because the new picture is already on screen while it
-/// runs, standing in the old one's window.
-const SHAPE_SETTLE_MS = 40;
+/// The shape's values arrive as separate events, and a fit started on the
+/// first would be for a shape that never existed (1080×1080, on the way from a
+/// film to an upright clip, when the shape was the VO's `dwidth`/`dheight`).
+/// The decoder's `video-params/{dw,dh,rotate}` are one struct on mpv's side and
+/// come as one batch: measured on macOS over H.264, HEVC, VP9 and AV1 in MP4,
+/// MKV and WebM, an upright phone clip by its rotation and an anamorphic one,
+/// all three within 0.1 ms of each other on mpv's thread, and every look at the
+/// shape after the batch saw it whole. Between files they all go null first,
+/// so a look in the middle of a batch finds no shape rather than a wrong one.
+/// What is left is a margin for events the page takes in more than one turn,
+/// kept short because the new picture is already on screen while it runs,
+/// standing in the old one's window (it was 40 ms: KNOWN-ISSUES 111).
+/// `FPUI_GLASS_SHAPE_SETTLE=<ms>` (dev/open-timing.ts) for measuring against.
+let shapeSettleMs = 8;
+
+/// A run's own settle (dev/open-timing.ts).
+export function setShapeSettle(ms: number) {
+  shapeSettleMs = ms;
+}
 
 /// A fit finds the window still fullscreen while it is on its way out — the
 /// mirror flips before the transition and the system's answer after it. Asked
@@ -1166,7 +1183,7 @@ export function scheduleShape() {
     const picture = resting ? null : currentShape();
     const fit = windowPrefs.fitToVideo ? picture : null;
     void adoptShape(fit, fit, picture !== null);
-  }, SHAPE_SETTLE_MS);
+  }, shapeSettleMs);
 }
 
 async function adoptShape(shape: Size | null, hold: Size | null, picture: boolean, tries = 0) {
@@ -1213,8 +1230,9 @@ async function measure(win: MainWindow) {
     win.outerPosition(),
   ]);
   // Our chrome (title bar and OSC are drawn over the video) takes no height,
-  // but the window frame does: take outer minus inner size.
-  const frame = { w: outer.width - inner.width, h: outer.height - inner.height };
+  // but the window frame does: take outer minus inner size — the host's
+  // exact border where it has one (`chromeOf`).
+  const frame = chromeOf(outer, inner, true);
   const now: Rect = { x: at.x, y: at.y, w: outer.width, h: outer.height };
   // workArea, not size: it already excludes the Dock and the taskbar, whereas
   // the old "95% and 90% of the screen" was eyeballed guesswork — it undershot
@@ -1254,13 +1272,14 @@ function calm(): boolean {
   );
 }
 
-async function moveFrame(win: MainWindow, to: Rect, run: Attempt, ms = calm() ? 0 : MORPH_MS) {
+async function moveFrame(win: MainWindow, to: Rect, run: Attempt, ms = calm() ? 0 : MORPH_MS, ease?: 'out') {
   // The host steps the frame at the display's rate with the picture held and scaled with it, filling the
   // window (the old window's bars cropped, so the picture keeps its shape), and the page hidden meanwhile
   // (`windowMorph`). Skathi's glide stepped the frame from the page's own frames, each a full layout at the
   // step's size, and the picture followed its placement a page frame behind: 20 to 60 fps in uneven steps,
-  // black between files (task 15, measured).
-  if (ms > 0 && (await windowMorph({ x: to.x, y: to.y, width: to.w, height: to.h, ms }).catch(() => null))) return;
+  // black between files (task 15, measured). A fit eases out (`ease`): its new film already stands beside bars in
+  // the old window, and the ease in held the window still for its first frames (KNOWN-ISSUES 112).
+  if (ms > 0 && (await windowMorph({ x: to.x, y: to.y, width: to.w, height: to.h, ms, ease }).catch(() => null))) return;
   if (run.stale) return;
   const landed = await windowFrameGlide({
     x: to.x,
@@ -1404,7 +1423,7 @@ async function fitToShape(
       const px = videoPixel(dpr, IS_MAC);
       wanted = shape.w * scale * px * (shape.h * scale * px);
     }
-    const fit = fitWindow({ shape, area: wanted, min, room });
+    const fit = fitWindow({ shape, area: wanted, min, room, heldRounding: windowFitLocked() });
     // Around the window's own center, and inside the screen: a window grows
     // from its top-left corner if it is only told a size, which throws the
     // picture sideways and, near the right or bottom edge, off the screen.
@@ -1445,7 +1464,7 @@ async function fitToShape(
     // its window takes its time from the way there.
     if (announce) hooks.settled?.(calm() ? 0 : MORPH_MS);
     try {
-      await moveFrame(win, to, run);
+      await moveFrame(win, to, run, undefined, 'out');
     } finally {
       fitsInFlight--;
       if (fitsInFlight === 0) shapeState.gliding = false;

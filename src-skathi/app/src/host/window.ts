@@ -384,6 +384,28 @@ export function windowFloatOverFullscreen(arg: { on: boolean }): Promise<void> {
 // measuring against: the shape's hold then reaches a window that is still moving.
 const glideByTimer = hostCall(() => mpv.glassEnv('FPUI_GLASS_GLIDE_END') === 'timer', false);
 
+// FPUI_GLASS_FIT_EXACT=0: the frame's border read as the outer size less the viewport and a fit's two sides rounded each
+// on its own, as before KNOWN-ISSUES 109, for measuring against.
+const fitInexact = hostCall(() => mpv.glassEnv('FPUI_GLASS_FIT_EXACT') === '0', false);
+
+/**
+ * What the window's frame has outside its client area, physical px, as the host reads it (Windows: the invisible
+ * border, `GetWindowRect` less `GetClientRect`), or null where the host has no such call (macOS), the window is
+ * minimized or maximized, or `FPUI_GLASS_FIT_EXACT=0`. Read from the page, the outer size less the viewport (`innerSize`)
+ * is a pixel off at 150 %: the viewport is the page's root box, in CSS px, rounded back to whole physical ones.
+ */
+export function windowBorder(): { w: number; h: number } | null {
+  count('window.border');
+  if (fitInexact || typeof optional.windowBorder !== 'function') return null;
+  const b = hostCall(() => optional.windowBorder?.() ?? null, null);
+  return b && b.width >= 0 && b.height >= 0 ? { w: b.width, h: b.height } : null;
+}
+
+/** A fit's height follows its width as the shape's hold rounds it (KNOWN-ISSUES 109); off under `FPUI_GLASS_FIT_EXACT=0`. */
+export function windowFitLocked(): boolean {
+  return !fitInexact;
+}
+
 /**
  * The end of an animated `setBounds`: the window read every few ms from the end of the duration until it
  * has the size asked for or rests (`glideEnd`). Fullscreen taking the window ends the wait at once.
@@ -446,7 +468,10 @@ export function windowFrameGlide(to: { x: number; y: number; width: number; heig
  * rest of this module. `corner`: `x` and `y` are not used, the frame goes to the bottom right corner of the
  * visible frame of the screen the window is on, `pad` CSS px in; either way the host keeps it inside its
  * screen's visible frame. `grow`: the picture is drawn at the size the window ends at from the start (the way
- * out). `started` runs once the picture is held and the page hidden, before the first step: what the page lays
+ * out). `ease`: `"out"` moves the frame from the first step and lets it settle at the end (the fit to a picture's
+ * shape, whose new film already stands beside bars in the old window), told to the host for this way alone
+ * (`morphEase`; a host without it eases in and out, as it does without the word). `started` runs once the picture
+ * is held and the page hidden, before the first step: what the page lays
  * out from then on is first seen at the end. Answers the frame the window went to once it is there, or null
  * where the host does not take it (on Windows: a route other than the video layer, a box that is not the whole
  * window, `FPUI_MORPH=0`) or fullscreen has the window: the caller takes the frame in one call.
@@ -460,6 +485,7 @@ export function windowMorph(to: {
   corner?: boolean;
   pad?: number;
   grow?: boolean;
+  ease?: 'out';
   started?: () => void;
 }): Promise<{ x: number; y: number; width: number; height: number } | null> {
   return call('window.morph', () => {
@@ -469,10 +495,10 @@ export function windowMorph(to: {
     logWin('window_morph', asked);
     const k = appWindow.scaleFactor;
     const ms = Math.max(0, Number(to.ms) || 0);
-    const r = hostCall(
-      () => morph(to.x / k, to.y / k, to.width / k, to.height / k, !!to.corner, Number(to.pad) || 0, ms, !!to.grow),
-      null,
-    );
+    const r = hostCall(() => {
+      optional.morphEase?.(to.ease ?? '');
+      return morph(to.x / k, to.y / k, to.width / k, to.height / k, !!to.corner, Number(to.pad) || 0, ms, !!to.grow);
+    }, null);
     if (!r) return null;
     const at = { x: Math.round(r.x * k), y: Math.round(r.y * k), width: Math.round(r.width * k), height: Math.round(r.height * k) };
     started?.();
