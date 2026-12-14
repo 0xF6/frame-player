@@ -33,7 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 
@@ -104,7 +104,8 @@ function ustar(root, entries) {
 const here = dirname(fileURLToPath(import.meta.url));
 const skathiRoot = join(here, '..');
 const out = join(skathiRoot, 'app', '.skathi');
-const targetDir = process.env.CARGO_TARGET_DIR ?? join(skathiRoot, 'target');
+// From src-skathi, as for the build scripts' own cargo; here cargo runs in its checkout, which a relative one would name.
+const targetDir = resolve(skathiRoot, process.env.CARGO_TARGET_DIR || 'target');
 
 const cargo = readFileSync(join(skathiRoot, 'Cargo.toml'), 'utf8');
 const pin = /^skathi\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-f]{40})"/m.exec(cargo)?.[1];

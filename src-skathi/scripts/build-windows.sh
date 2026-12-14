@@ -16,7 +16,15 @@ what=${1:-all}
 
 if [ "$what" != exe ]; then
   node "$here/scripts/fetch-skathi.mjs"
-  (cd "$here/app" && bun install --frozen-lockfile && bun run payload)
+  (cd "$here/app" && bun install --frozen-lockfile)
+  # bun may reinstall another checkout's copy of the packages (skathi-version.mjs): once more from
+  # the tarballs, then stop rather than build a payload the host refuses to start.
+  if ! node "$here/scripts/skathi-version.mjs" installed; then
+    node "$here/scripts/skathi-version.mjs" drop
+    (cd "$here/app" && bun install --frozen-lockfile)
+    node "$here/scripts/skathi-version.mjs" installed
+  fi
+  (cd "$here/app" && bun run payload)
   node "$here/scripts/check-payload.mjs"
 fi
 if [ "$what" != payload ]; then
