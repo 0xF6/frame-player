@@ -297,12 +297,14 @@ impl Store {
     }
 
     /// Before a plugin is put here: nothing one removed under its id kept is left, and a new one finds
-    /// no partition either, also where the state that knew of the old one was lost.
+    /// neither stores nor a partition, also where the state that knew of the old one was lost.
     fn make_room(&self, id: &str) -> Result<(), String> {
         self.clean(id)?;
         if self.state()?.plugins.contains_key(id) || self.dir_of(id)?.exists() {
             return Ok(());
         }
+        disk::set_aside(&self.data.join(id)).map_err(|e| format!("what an earlier plugin {id} kept is not deleted yet: {e}"))?;
+        disk::sweep(&self.data);
         (self.drop_partition)(id).map_err(|e| format!("the cookies of an earlier plugin {id} are not deleted yet: {e}"))
     }
 
@@ -1139,6 +1141,21 @@ mod tests {
         saves_fail(&store, false);
         store.remove(id).unwrap();
         assert!(!place.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_finds_no_values_of_one_the_lost_state_knew_of() {
+        let (store, dir) = store("lost");
+        let id = "org.example.lost";
+        let hash = running(&store, &dir, id, true, ALL);
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        // A developer's: its files are elsewhere, and only its values are left here.
+        std::fs::remove_dir_all(store.root.join(id)).unwrap();
+        std::fs::remove_file(store.state_file()).unwrap();
+        store.install(&dir.join(format!("{id}.fpplugin")), &hash).unwrap();
+        store.set_enabled(id, true, &hash).unwrap();
+        assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
