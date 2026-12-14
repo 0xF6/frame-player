@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { serve } from '../examples/shared/mock.mjs';
 import { start as archive } from '../examples/public-archive/server.mjs';
 import { start as media } from '../examples/media-server/server.mjs';
 import { start } from './run.mjs';
@@ -153,4 +154,100 @@ test('the media server: the token of one server is not shown to another', async 
   await until(() => s.find('fp-input')?.props.name === 'name');
   assert.ok(!sent.includes('Bearer old'));
   assert.deepEqual(p.secrets, {});
+});
+
+test('the media server: a login that answers after they went to another server is dropped', async () => {
+  const login = held();
+  const OTHER = 'http://192.168.1.30:47811';
+  const sent = [];
+  const p = await atHome({ kept: { address: JSON.stringify(HOME) }, origins: [HOME, OTHER] });
+  const meet = globalThis.fetch;
+  let asked = false;
+  globalThis.fetch = async (url, init) => {
+    sent.push([new URL(url).origin, init.headers.authorization]);
+    if (url.endsWith('/api/login')) ((asked = true), await login.wait);
+    return meet(url, init);
+  };
+  const s = p.mount(1, { kind: 'section', id: 'library' });
+  s.fire(s.find('fp-form'), 'submit', { values: { name: 'guest', password: 'guest' } });
+  await until(() => asked);
+  s.fire(s.find('fp-button', (b) => b.props.kind === 'quiet'), 'press');
+  await until(() => s.find('fp-input')?.props.name === 'address');
+  s.fire(s.find('fp-form'), 'submit', { values: { address: OTHER } });
+  await until(() => p.kept.address === JSON.stringify(OTHER) && s.find('fp-input')?.props.name === 'name');
+  login.go();
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(s.find('fp-input')?.props.name, 'name');
+  assert.deepEqual(p.secrets, {});
+  assert.deepEqual(sent.filter(([origin]) => origin === OTHER), []);
+});
+
+test('the media server: an address at the usual port is still allowed at the next start', async () => {
+  const kept = { address: '"https://media.example"' };
+  for (const [origins, field] of [[['https://media.example:443'], 'name'], [['https://media.example:8443'], 'address']]) {
+    const p = await atHome({ kept: { ...kept }, origins });
+    assert.equal(p.mount(1, { kind: 'section', id: 'library' }).find('fp-input').props.name, field);
+  }
+});
+
+test('the media server: a title left open is not shown under the next sign-in', async () => {
+  const p = await signedIn();
+  const s = p.mount(2, { kind: 'section', id: 'library' });
+  await until(() => s.find('fp-card'));
+  s.fire(s.find('fp-card'), 'press');
+  await until(() => s.find('fp-detail'));
+  const settings = p.mount(3, { kind: 'settings' });
+  settings.fire(settings.find('fp-button'), 'press');
+  await until(() => s.find('fp-form'));
+  s.fire(s.find('fp-form'), 'submit', { values: { name: 'guest', password: 'guest' } });
+  await until(() => s.find('fp-shelf', (n) => n.kids.length > 0));
+  assert.equal(s.find('fp-detail'), null);
+});
+
+test('the media server: a film asked for before they left for another server is not answered', async () => {
+  const item = held();
+  const p = await signedIn({ meet: (path) => (path === '/api/items/f3' ? item.wait : undefined) });
+  const opening = p.plugin.fpOpen({ key: 'f3', source: 'attic', resume: null });
+  const settings = p.mount(3, { kind: 'settings' });
+  settings.fire(settings.find('fp-button'), 'press');
+  await until(() => settings.find('fp-form'));
+  settings.fire(settings.find('fp-button', (b) => b.props.kind === 'quiet'), 'press');
+  await until(() => settings.find('fp-input')?.props.name === 'address');
+  settings.fire(settings.find('fp-form'), 'submit', { values: { address: 'http://192.168.1.30:47811' } });
+  await until(() => settings.find('fp-input')?.props.name === 'name');
+  item.go();
+  assert.equal(await opening, undefined);
+});
+
+test('the archive: a list that was asked for before a film was kept does not undo it', async () => {
+  const old = held();
+  let lists = 0;
+  await serving(archive, ARCHIVE);
+  const p = await start(example('public-archive'), { host: { toast: async () => true } });
+  const meet = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    // As the isolate's cookies do.
+    const answer = await meet(url, { ...init, headers: { cookie: 'visitor=one' } });
+    if (new URL(url).pathname === '/list' && !lists++) await old.wait;
+    return answer;
+  };
+  const s = p.mount(1, { kind: 'section', id: 'archive' });
+  await until(() => count(s) === 60);
+  s.fire(s.find('fp-card'), 'press');
+  await until(() => s.find('fp-detail'));
+  const keep = () => s.find('fp-button', (b) => b.props.kind !== 'primary');
+  s.fire(keep(), 'press');
+  await until(() => keep().props.icon === 'check');
+  old.go();
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(keep().props.icon, 'check');
+});
+
+test('a range that ends before it begins is refused, and the server goes on', async () => {
+  const server = await serve(0, () => ({ file: fileURLToPath(import.meta.url) }));
+  servers.push(server);
+  const ask = (range) => net(`http://127.0.0.1:${server.address().port}/`, { headers: { range } });
+  assert.equal((await ask('bytes=2-1')).status, 416);
+  const right = await ask('bytes=2-3');
+  assert.deepEqual([right.status, (await right.text()).length], [206, 2]);
 });

@@ -53,7 +53,7 @@ function send(req, res, file) {
   const asked = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
   const from = asked ? +asked[1] : 0;
   const to = asked?.[2] ? Math.min(+asked[2], size - 1) : size - 1;
-  if (from >= size) return res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
+  if (from >= size || to < from) return res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
   res.writeHead(asked ? 206 : 200, { 'accept-ranges': 'bytes', 'content-type': 'video/mp4', 'content-length': to - from + 1, ...(asked ? { 'content-range': `bytes ${from}-${to}/${size}` } : {}) });
   if (req.method === 'HEAD') return res.end();
   createReadStream(file, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
