@@ -46,6 +46,7 @@ its rules one paragraph each, and the commands that exercise it.
 - **A plugin never names an mpv option.** `readOpen` checks an address it may reach, a title, headers and a choice of tracks, and `loadOptions` (`film.ts`) writes each value in mpv's length-prefixed form, where nothing inside a value is syntax. `ytdl=no` goes with them, so a failure does not hand the address to yt-dlp. → [plugins](../../docs/rules/plugins.md)
 - **A plugin hears of its own films and of nothing else**, and only one that declares `playback` (`send`, `playback.svelte.ts`). Leaving the player waits `LAST_WORD_MS` for the last position (`before-quit.ts`). → [plugins](../../docs/rules/plugins.md)
 - **Plugins run in the player's first window only.** An additional window is a process of its own, and two would write one partition (`plugins.available`). → [plugins](../../docs/rules/plugins.md)
+- **On Windows a file somebody else is reading cannot be replaced or removed, and nothing is lost for it.** The plugins folder is touched only through `plugins/disk.rs` (half a second of tries, a package moved aside whole); a state that cannot be read is an error and never an empty one; a removed plugin's partition that was held is deleted by `sweep_partitions` later. → [plugins](../../docs/rules/plugins.md)
 
 ## Commands
 
