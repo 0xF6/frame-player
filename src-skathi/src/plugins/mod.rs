@@ -17,6 +17,7 @@
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
+mod disk;
 pub mod manifest;
 pub mod package;
 pub mod state;
@@ -174,12 +175,15 @@ impl Store {
 
     fn state(&self) -> State {
         let _held = locked();
-        State::load(&self.state_file())
+        State::load(&self.state_file()).unwrap_or_else(|e| {
+            eprintln!("[plugins] {e}");
+            State::default()
+        })
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        let mut state = State::load(&self.state_file());
+        let mut state = State::load(&self.state_file())?;
         let out = f(&mut state)?;
         state.save(&self.state_file())?;
         Ok(out)
@@ -272,7 +276,7 @@ impl Store {
     /// reads the manifest again. Refused for a plugin that is installed: its store and its secrets
     /// would be handed to other files under the same name.
     pub fn dev_folder(&self, path: &Path) -> Result<Info, String> {
-        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = disk::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let package = Package::read_dir(&path, true)?;
         speaks(&package.manifest)?;
         let id = package.manifest.id.clone();
@@ -349,17 +353,24 @@ impl Store {
     /// Removes a plugin and everything kept for it: its package (never an author's folder), its
     /// stores, its secrets, what was granted to it. May block on the system's secret store. Its
     /// partition is the caller's to delete (`plugins_module.rs`): only a running app has any.
+    ///
+    /// Both folders leave in one step each or stay: one that is held (on Windows, a file open in it)
+    /// keeps the plugin whole, to be removed again.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let dir = self.dir_of(id)?;
         let record = self.change(|s| {
-            for folder in [&dir, &self.data.join(id)] {
-                match std::fs::remove_dir_all(folder) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("removing the plugin: {e}")),
-                    _ => {}
+            let err = |e: std::io::Error| format!("removing the plugin: {e}");
+            let package = disk::set_aside(&dir).map_err(err)?;
+            disk::set_aside(&self.data.join(id)).map_err(|e| {
+                if let Some(package) = &package {
+                    let _ = disk::rename(package, &dir);
                 }
-            }
+                err(e)
+            })?;
             Ok(s.plugins.remove(id))
         })?;
+        disk::sweep(&self.root);
+        disk::sweep(&self.data);
         for key in record.map(|r| r.secrets).unwrap_or_default() {
             // A secret that cannot be removed does not keep the plugin installed.
             if let Err(e) = crate::credentials::delete(&secret_store(id), &key) {
@@ -427,7 +438,7 @@ impl Store {
     /// removed meanwhile does not get its folder back.
     fn values<R>(&self, id: &str, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        allowed(&State::load(&self.state_file()), id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
+        allowed(&State::load(&self.state_file())?, id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
         self.dir_of(id)?;
         let dir = self.data.join(id);
         let mut values = Values::load(&dir, synced)?;

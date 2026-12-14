@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
+use super::disk;
 use super::manifest::{valid_language, Manifest, MAIN};
 
 pub const MANIFEST_FILE: &str = "plugin.json";
@@ -247,7 +248,8 @@ impl Package {
     }
 
     /// Writes the package as the folder `dir`, replacing what is there. Written beside it first and
-    /// moved into place, so a failure half way leaves the old plugin, not half of the new one.
+    /// moved into place, the old one moved out of it whole, so a failure half way (on Windows, a file
+    /// of the old one that somebody holds) leaves the old plugin, not half of either.
     pub fn write_to(&self, dir: &Path) -> Result<(), String> {
         let parent = dir.parent().ok_or("no plugins folder")?;
         let err = |e: std::io::Error| format!("writing the plugin: {e}");
@@ -260,14 +262,17 @@ impl Package {
                 std::fs::create_dir_all(file.parent().unwrap_or(&staging))?;
                 std::fs::write(file, bytes)?;
             }
-            if dir.exists() {
-                std::fs::remove_dir_all(dir)?;
-            }
-            std::fs::rename(&staging, dir)
+            let old = disk::set_aside(dir)?;
+            disk::rename(&staging, dir).inspect_err(|_| {
+                if let Some(old) = &old {
+                    let _ = disk::rename(old, dir);
+                }
+            })
         })();
         if written.is_err() {
             let _ = std::fs::remove_dir_all(&staging);
         }
+        disk::sweep(parent);
         written.map_err(err)
     }
 }

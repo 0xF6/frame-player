@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::disk;
+
 /// What the live names and values of a store add up to at most, in bytes of UTF-8.
 pub const MAX_LOCAL: usize = 1024 * 1024;
 pub const MAX_SYNCED: usize = 64 * 1024;
@@ -49,10 +51,8 @@ impl Values {
     /// that could never store again would be worse off.
     pub fn load(dir: &Path, synced: bool) -> Result<Values, String> {
         let file = dir.join(file_name(synced));
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Values { entries: BTreeMap::new(), synced }),
-            Err(e) => return Err(format!("reading the plugin's store: {e}")),
+        let Some(bytes) = disk::read(&file).map_err(|e| format!("reading the plugin's store: {e}"))? else {
+            return Ok(Values { entries: BTreeMap::new(), synced });
         };
         let entries = if synced {
             serde_json::from_slice(&bytes)
@@ -62,20 +62,15 @@ impl Values {
         };
         let entries = entries.unwrap_or_else(|e| {
             eprintln!("[plugins] a store was not readable and begins empty: {e}");
-            let _ = std::fs::rename(&file, file.with_extension("json.broken"));
+            let _ = disk::rename(&file, &file.with_extension("json.broken"));
             BTreeMap::new()
         });
         Ok(Values { entries, synced })
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let err = |e: std::io::Error| format!("writing the plugin's store: {e}");
         let bytes = if self.synced { serde_json::to_vec(&self.entries) } else { serde_json::to_vec(&self.all()) };
-        std::fs::create_dir_all(dir).map_err(err)?;
-        let file = dir.join(file_name(self.synced));
-        let staging = file.with_extension("json.new");
-        std::fs::write(&staging, bytes.map_err(|e| e.to_string())?).map_err(err)?;
-        std::fs::rename(&staging, &file).map_err(err)
+        disk::write(&dir.join(file_name(self.synced)), &bytes.map_err(|e| e.to_string())?).map_err(|e| format!("writing the plugin's store: {e}"))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {

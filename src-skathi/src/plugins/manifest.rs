@@ -187,11 +187,12 @@ fn valid_text_key(key: &str) -> bool {
     (1..=100).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// A language as a locale file is named: `en`, `zh`, `pt-BR`.
+/// A language as a locale file is named: `en`, `zh`, `pt-BR`. Not the codes Windows keeps for its
+/// devices (`con`, `nul`): before Windows 11 `con.json` is the console in whatever folder it is asked for.
 pub fn valid_language(code: &str) -> bool {
     let mut parts = code.split('-');
     let primary = parts.next().unwrap_or("");
-    let ok_primary = (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_lowercase());
+    let ok_primary = (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_lowercase()) && !device_name(code);
     let rest: Vec<&str> = parts.collect();
     ok_primary && rest.len() <= 1 && rest.iter().all(|p| (2..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }

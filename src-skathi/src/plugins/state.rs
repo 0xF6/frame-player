@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::manifest::{parse_host_rule, Manifest, Permission};
 use super::access::Access;
+use super::disk;
 
 pub const MAX_ORIGINS: usize = 8;
 pub const MAX_SECRETS: usize = 16;
@@ -90,19 +91,24 @@ pub struct State {
 }
 
 impl State {
-    /// The record as it is on disk; a missing or unreadable file is a state with no plugin approved.
-    pub fn load(file: &Path) -> State {
-        std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    /// The record as it is on disk. No file is a state with no plugin approved, and so is one that is
+    /// not a record, which is kept beside it. A file that is there and cannot be read now (another
+    /// program holds it) is an error: taken for an empty state, the next change would write that over
+    /// what the viewer decided about every plugin.
+    pub fn load(file: &Path) -> Result<State, String> {
+        let Some(bytes) = disk::read(file).map_err(|e| format!("reading the plugins' state: {e}"))? else {
+            return Ok(State::default());
+        };
+        Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            eprintln!("[plugins] the state was not readable and begins empty: {e}");
+            let _ = disk::rename(file, &file.with_extension("json.broken"));
+            State::default()
+        }))
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
-        let err = |e: std::io::Error| format!("saving the plugins' state: {e}");
-        if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).map_err(err)?;
-        }
-        let staging = file.with_extension("json.new");
-        std::fs::write(&staging, serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?).map_err(err)?;
-        std::fs::rename(&staging, file).map_err(err)
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        disk::write(file, &bytes).map_err(|e| format!("saving the plugins' state: {e}"))
     }
 
     /// Whether the plugin may act at all: on, and running the very package that was approved.
@@ -219,10 +225,14 @@ mod tests {
         state.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#""level": "process""#) && text.contains(r#""kind": "file""#), "{text}");
-        assert_eq!(State::load(&file), state);
+        assert_eq!(State::load(&file).unwrap(), state);
         std::fs::write(&file, "{ not json").unwrap();
-        assert_eq!(State::load(&file), State::default());
-        assert_eq!(State::load(&dir.join("missing.json")), State::default());
+        assert_eq!(State::load(&file).unwrap(), State::default());
+        assert_eq!(std::fs::read_to_string(dir.join("state.json.broken")).unwrap(), "{ not json");
+        assert_eq!(State::load(&dir.join("missing.json")).unwrap(), State::default());
+        // There and not readable: a folder stands for a file another program holds.
+        std::fs::create_dir(dir.join("held.json")).unwrap();
+        assert!(State::load(&dir.join("held.json")).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
