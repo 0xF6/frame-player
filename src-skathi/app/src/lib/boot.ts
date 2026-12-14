@@ -11,6 +11,8 @@
  * modules' state but declares none of its own.
  */
 
+import { beforeQuit } from './before-quit';
+import { stopAllPlugins } from './plugins/runtime.svelte';
 import { onboardingHeight } from './onboarding-size';
 import { onboardingDue, startOnboarding } from './onboarding.svelte';
 import { onMenuAction } from '$host/app';
@@ -399,6 +401,8 @@ export async function boot() {
       flushPosition();
       // …and an additional window's last changes, that position among them.
       sendGuestChangesNow();
+      // And what must be said first is said (before-quit.ts): the window closes when this ends.
+      return beforeQuit();
     }),
   );
 
@@ -566,6 +570,7 @@ export async function boot() {
 
 export function shutdown() {
   for (const un of unlisteners) un();
+  stopAllPlugins();
   clearTitleTimer();
   if (player.ready) void destroy();
 }
