@@ -482,7 +482,14 @@ found:
    whose hint says that the name is sent, as a catalog search sends it;
 4. a frame of the video, then the film glyph.
 
-Built with the torrents' port to version 2's host.
+Built with the torrents' port to version 2's host. Step 3 is built (2026-12-13)
+as the cover lookup, for ordinary files as well as torrents, behind *Look up
+covers* (`docs/rules/catalog.md`, the tenth enforcement point in
+`docs/rules/sources-and-privacy.md`). Step 2 is not: a card on the home screen
+comes from what is on disk with no session running, and reading a file out of
+a torrent that is not fully downloaded means adding it to the session, which
+announces it to the swarm — a network presence the start screen must not cause
+on its own. It stays open for a torrent whose image file is already on disk.
 
 ### Live resize at the display's rate everywhere (waiting on Skathi, 2026-12-03)
 
@@ -2110,6 +2117,17 @@ where the unmeasured share of QuickTime Player is the whole spread; together
 75–91 %. Complaints exist both ways, and those about windows multiplying are
 the more numerous. So the default stays one window, and the switch is for the
 rest, who are mostly on a Mac.
+
+**Settings across open windows (planned, 2026-12-14).** A setting changed in one
+window reaches the windows already open only at their next start: the hand-over
+writes the first player's storage, not its memory, and a guest never hears of a
+change made in the first. For most settings that is a nuisance; for those that
+decide what is sent or remembered it is a promise not kept. The case that raised
+it: *Look up covers* switched off in a second window, while the first goes on
+looking covers up until it is restarted. To do, for all settings in one
+mechanism rather than one by one: a change is applied live in every open window,
+in both directions, starting with the privacy ones (the cover lookup, the
+catalog) and with the host's own copy of each gate (`syncCoverGate`).
 
 The option, off by default: **"Open each file in a new window"**, plus "Open in a
 new window" in the context menu, the start screen's history and the macOS Dock

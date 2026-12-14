@@ -348,6 +348,10 @@ const LINKS_KEY = 'frameplayer.links';
 /// Declared here rather than in torrent/remembered.ts because `IDENTIFIED_STORES`
 /// has to name it and the dependency runs torrent → history, never back.
 export const TORRENTS_KEY = 'frameplayer.torrents';
+/// The covers the start screen found (`covers/store.ts`), keyed by what each was looked up for: a
+/// file's id, a torrent's `torrent:<hash>/`, a series' folder (`<folder>\n<title>`). Declared here for
+/// the reason `TORRENTS_KEY` is.
+export const COVERS_KEY = 'frameplayer.covers';
 const LINKS_LIMIT = 8;
 
 /// Links, most recent first. Kept apart from the watch positions because they
@@ -920,6 +924,20 @@ function trustedTorrentRoot(): string | null {
   return confirmedRoot !== null && confirmedRoot === knownTorrentRoot() ? confirmedRoot : null;
 }
 
+/**
+ * Whether the torrents' folder is inside an excluded folder, or not confirmed while any folder is
+ * excluded: the cover lookup's stricter rule (`covers.svelte.ts`, mirrored by
+ * `torrent_root_excluded` in thumbs.rs). The shared decision judges a torrent by that folder only
+ * under a whitelist; the lookup promises that nothing in an excluded folder is named to the
+ * metadata service, with or without one. No other store asks this.
+ */
+export function torrentRootExcluded(): boolean {
+  const roots = history.prefs.excluded.filter((root) => root.trim() !== '');
+  if (!roots.length) return false;
+  const root = trustedTorrentRoot();
+  return root === null || roots.some((excluded) => pathUnder(root, excluded));
+}
+
 /// Mirror of the Rust `is_private` check (privacy.ts): excluded folders, then the
 /// whitelist; matching on a path component boundary (otherwise "/Movies" would
 /// swallow "/Movies2"), case-insensitive.
@@ -1083,6 +1101,18 @@ export function onFinished(hook: (path: string) => void) {
   finishedHooks.push(hook);
 }
 
+/// Who wants to hear that a file entered the history: the start screen's covers, looked up when an
+/// entry arrives and never because of a launch (`covers.svelte.ts` registers itself; it imports this
+/// module, so the call cannot go the other way).
+const enteredHooks: ((path: string, dur: number) => void)[] = [];
+
+/// The files `enteredHooks` were told of in this run.
+const enteredThisRun = new Set<string>();
+
+export function onEntered(hook: (path: string, dur: number) => void) {
+  enteredHooks.push(hook);
+}
+
 /// Played past its start: on top of "Recently watched", and no longer an offered next file (its own
 /// position, or its end, says what it is now). A song is not something to come back to, as below.
 function noteSeen(id: string, path: string, pos: number, dur: number, title: string | undefined, done: boolean) {
@@ -1093,6 +1123,10 @@ function noteSeen(id: string, path: string, pos: number, dur: number, title: str
   }
   if (isSong(path, dur)) return;
   const map = seenLoad();
+  // New to the history, or first played in this run: a cover that failed or expired is asked again
+  // when the file is played, never because of a launch (the hook's own checks skip a decided one).
+  if (!(id in map) || !enteredThisRun.has(id)) for (const hook of enteredHooks) hook(path, dur);
+  enteredThisRun.add(id);
   map[id] = { ts: Date.now(), pos, dur, title: title || map[id]?.title, src: path, done };
   entriesSave(SEEN_KEY, map, seenLimit());
 }
@@ -1693,6 +1727,10 @@ let removedTimer: ReturnType<typeof setTimeout> | undefined;
  */
 export function forgetRecents(items: readonly RecentItem[], name: string) {
   const undo = items.map((item) => forgetRecent(item.path, false));
+  for (const hook of forgottenHooks) {
+    const put = hook(items);
+    if (put) undo.push(put);
+  }
   forgetUndo();
   removed = { restore: () => undo.forEach((put) => put()), paths: items.map((i) => i.path) };
   history.removedName = name;
@@ -1817,6 +1855,24 @@ export function clearRecent() {
   showOsd(t('osd.recent_cleared'));
 }
 
+/// Who wants to hear that entries are about to leave the stores, by the identity each store files
+/// them under (everything, for a clear): the cover lookup, whose answers still on their way must not
+/// write an erased entry back (`covers.svelte.ts` registers itself; it imports this module).
+const droppedHooks: ((matches: (id: string) => boolean) => void)[] = [];
+
+export function onStoresDropped(hook: (matches: (id: string) => boolean) => void) {
+  droppedHooks.push(hook);
+}
+
+/// Who keeps something about a card under a key the card's own files do not match, and drops it when
+/// the card is forgotten: the cover of a local series, filed under its folder (`covers.svelte.ts`).
+/// What the hook returns puts it back with the removal's undo.
+const forgottenHooks: ((items: readonly RecentItem[]) => (() => void) | void)[] = [];
+
+export function onCardsForgotten(hook: (items: readonly RecentItem[]) => (() => void) | void) {
+  forgottenHooks.push(hook);
+}
+
 /** How many times the history was cleared: a poster save started before a clear is not kept after it. */
 let clears = 0;
 export function historyClears(): number {
@@ -1843,6 +1899,7 @@ export async function clearHistory() {
 
 async function clearEverything() {
   clearedAt = Date.now();
+  for (const hook of droppedHooks) hook(() => true);
   // A read of the list begun before this, waiting on its file checks, must not publish what is erased.
   recentReads.begin();
   forgetUndo();
@@ -2006,6 +2063,10 @@ const IDENTIFIED_STORES: IdentifiedStore[] = [
   // `torrent:<hash>/` prefix the torrent purge asks about.
   mapStore(FOLDER_TRACKS_KEY),
   mapStore(TITLES_KEY),
+  // Which film or series each card was found to be, the rejections and the "don't look up" marks: as
+  // plain a list of what was watched as the titles. A series' entry is filed under its folder (a
+  // torrent's under `torrent:<hash>/`), which the folder and torrent purges both ask about.
+  mapStore(COVERS_KEY, (id) => id.split('\n')[0]),
   downloadedSubsStore(),
   // The snapshot restores itself after an update, unasked — a video the viewer
   // has excluded must not be what comes back.
@@ -2027,7 +2088,8 @@ export function keepsGuestEntry(key: string, id: string, entry?: unknown): boole
   if (!IDENTIFIED_STORES.some((store) => store.key === key)) return true;
   // Judged by the identity the store files it under: a remembered torrent's key is its bare hash,
   // which as a source no folder holds a whitelist would refuse (`IDENTIFIED_STORES`).
-  const identity = key === TORRENTS_KEY ? torrentFolderKey(id) : id;
+  // A series' cover is `<folder>\n<title>`, judged by its folder as the store's purge judges it.
+  const identity = key === TORRENTS_KEY ? torrentFolderKey(id) : key === COVERS_KEY ? id.split('\n')[0] : id;
   if (!history.prefs.enabled || id === '' || isPrivatePath(identity)) return false;
   // Recorded before the history was cleared here, and still on its way when it was: it is part
   // of what was cleared, not something watched since.
@@ -2126,6 +2188,7 @@ export async function adoptGuestHistoryRules(rules: GuestHistoryRules) {
  * has nothing to say about a store simply matches none of its entries.
  */
 function purgeStores(matches: (id: string) => boolean): () => void {
+  for (const hook of droppedHooks) hook(matches);
   const undo: (() => void)[] = [];
   for (const store of IDENTIFIED_STORES) {
     try {

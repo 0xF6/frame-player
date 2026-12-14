@@ -973,6 +973,35 @@ fn source_kind(src: &str) -> SourceKind {
     SourceKind::Other
 }
 
+/// Whether `src` is a torrent: its id, its loopback stream, a magnet.
+pub(crate) fn is_torrent(src: &str) -> bool {
+    source_kind(src) == SourceKind::Torrent
+}
+
+/// Whether the torrents' folder is inside an excluded folder, or not known while any folder is
+/// excluded. The cover lookup's stricter rule (covers.rs): the shared decision judges a torrent by
+/// that folder only under a whitelist, and the lookup promises that nothing in an excluded folder
+/// is named to the metadata service with or without one.
+pub(crate) fn torrent_root_excluded() -> bool {
+    let state = privacy().lock().unwrap_or_else(|e| e.into_inner());
+    let roots: Vec<&String> = state.roots.iter().filter(|r| !r.trim().is_empty()).collect();
+    !roots.is_empty() && (state.torrent_root.trim().is_empty() || roots.iter().any(|root| path_under(&state.torrent_root, root)))
+}
+
+/// Whether any folder rule is in force, excluded or allowed: the cover lookup then names a torrent
+/// only once its own folder is known to pass them (covers.rs).
+pub(crate) fn folder_rules_on() -> bool {
+    let state = privacy().lock().unwrap_or_else(|e| e.into_inner());
+    state.roots.iter().chain(&state.allowed).any(|root| !root.trim().is_empty())
+}
+
+/// Whether `src` is a file on this machine or a torrent (its id, its loopback stream, a magnet):
+/// the two kinds whose name the cover lookup may send (`covers.rs`). A link is the site's own,
+/// and anything else cannot be placed.
+pub(crate) fn is_file_or_torrent(src: &str) -> bool {
+    matches!(source_kind(src), SourceKind::File | SourceKind::Torrent)
+}
+
 /// `/` (or `\\`): the root of the file system, which `path_under` reads as no folder at all — right
 /// for an excluded one, and for an allowed one it would refuse everything. Mirror of `isFsRoot`.
 fn is_fs_root(root: &str) -> bool {
