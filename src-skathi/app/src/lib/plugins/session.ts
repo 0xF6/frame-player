@@ -34,6 +34,9 @@ const SILENT_AFTER = 3;
 export const BEAT_MS = 4_000;
 /** What it has to answer in, twice over: a machine that slept lets one timer fire late, not two. */
 export const BEAT_WAIT_MS = 4_000;
+/** After it answered, for as long as something holds it (a page of its, its film): code may begin to spin by
+ * itself, in a timer or at a server's answer. One held by nothing is stopped for being idle, and is not asked. */
+export const HELD_BEAT_MS = 30_000;
 /** Messages in one second past which the page is not listening to a plugin but being held by it. */
 const FLOOD = 3000;
 
@@ -68,6 +71,8 @@ export interface SessionHooks {
   /** A message of the isolate's, unread. */
   message(data: unknown): void;
   log(level: 'info' | 'warn' | 'error', text: string): void;
+  /** Something of the player's uses it now. */
+  held(): boolean;
   /** The end, whoever made it. */
   ended(end: SessionEnd): void;
 }
@@ -104,6 +109,8 @@ export class Session {
   #second = 0;
   #count = 0;
   #beat: ReturnType<typeof setTimeout> | undefined;
+  /** The beat waited for is the slow one, of a plugin nothing was asked of. */
+  #resting = false;
 
   constructor(
     isolator: IsolatorLike,
@@ -239,9 +246,12 @@ export class Session {
   }
 
   /** Once for everything asked of it in a while: a module it already has is asked for again, which only its own thread answers. */
-  #watch(): void {
-    if (this.#beat !== undefined || this.end) return;
+  #watch(resting = false): void {
+    if (this.end || (this.#beat !== undefined && !this.#resting)) return;
+    clearTimeout(this.#beat);
+    this.#resting = resting;
     this.#beat = setTimeout(() => {
+      this.#resting = false;
       const isolate = this.#isolate;
       if (this.end || !isolate) return;
       const spins = () => void this.#kill({ reason: 'timeout', detail: 'its code does not stop' });
@@ -253,6 +263,7 @@ export class Session {
         () => {
           clearTimeout(this.#beat);
           this.#beat = undefined;
+          if (this.hooks.held()) this.#watch(true);
         },
         () => {
           // Ended, and its end is a moment behind; or ended by its own limit and spinning on, when that end never comes.
@@ -261,7 +272,7 @@ export class Session {
           this.#beat = setTimeout(spins, END_MS);
         },
       );
-    }, BEAT_MS);
+    }, resting ? HELD_BEAT_MS : BEAT_MS);
   }
 
   /** Whether the plugin's module has this function. Known once it is ready. */

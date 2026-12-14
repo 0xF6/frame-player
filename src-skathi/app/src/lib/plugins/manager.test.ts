@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FakeIsolator, type FakePlugin } from './fake-isolator';
 import { AT_ONCE, IDLE_MS, PluginManager, RESTART_WINDOW_MS, type State } from './manager';
-import { BEAT_MS, BEAT_WAIT_MS, CALL_MS, GONE_MS, START_MS } from './session';
+import { BEAT_MS, BEAT_WAIT_MS, CALL_MS, GONE_MS, HELD_BEAT_MS, START_MS } from './session';
 import type { Level } from './types';
 
 const ID = 'org.example.shelf';
@@ -262,6 +262,32 @@ describe('an end nobody asked for', () => {
     expect(session.end?.reason).toBe('timeout');
     await tick(1000);
     expect(isolator.made[1].options.level).toBe('process');
+  });
+
+  it('is one that begins to spin by itself while its page is on screen, with nothing asked of it', async () => {
+    const session = await manager.ensure(ID);
+    manager.hold(ID, 'surface');
+    await tick(BEAT_MS + HELD_BEAT_MS);
+    expect(session.end).toBeNull();
+    isolator.made[0].spins = true;
+    await tick(HELD_BEAT_MS + 2 * BEAT_WAIT_MS);
+    expect(session.end?.reason).toBe('timeout');
+  });
+
+  it('is not looked for where nothing uses the plugin', async () => {
+    const session = await manager.ensure(ID);
+    const asked = vi.spyOn(isolator.made[0], 'import');
+    await tick(2 * 60_000);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(session.end).toBeNull();
+    // Something asked of it again is answered for as soon as ever.
+    manager.hold(ID, 'surface');
+    await session.call('fpMount', [1]);
+    await tick(BEAT_MS);
+    expect(asked).toHaveBeenCalledTimes(2);
+    await session.call('fpMount', [1]);
+    await tick(BEAT_MS);
+    expect(asked).toHaveBeenCalledTimes(3);
   });
 
   it('is a plugin that sends without end', async () => {

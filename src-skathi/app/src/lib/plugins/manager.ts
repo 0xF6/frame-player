@@ -147,6 +147,7 @@ export class PluginManager {
       session = new Session(isolator, launch, {
         message: (data) => this.deps.message(id, data),
         log: (level, text) => this.deps.log(id, level, text),
+        held: () => entry.holds.size > 0,
         ended: (end) => this.#ended(id, entry, session, end),
       });
       const made = session;
