@@ -72,7 +72,7 @@ describe('mpv’s options for it', () => {
 
   it('say nothing about a track named by words, nor about where to start', () => {
     const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), PROXY, null);
-    expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED},http-header-fields=%0%,cookies=%2%no`);
+    expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED},http-header-fields-clr=%0%,cookies=%2%no`);
     expect(loadOptions(open({ subtitle: false }), PROXY, null)).toContain('sid=%2%no');
   });
 
@@ -81,10 +81,12 @@ describe('mpv’s options for it', () => {
     expect(headerList({ A: '1', B: '2' })).toBe('A: 1,B: 2');
   });
 
-  // What mpv sends with every request from the viewer's mpv.conf: a file's own value replaces it, an empty one too.
+  // What mpv sends with every request from the viewer's mpv.conf: a file's own value replaces it.
   it('undo what the viewer’s own configuration would send, with or without a value of the plugin’s', () => {
     const bare = loadOptions(open(), PROXY, null);
-    for (const own of ['http-header-fields=%0%', 'stream-lavf-o=%0%', 'cookies=%2%no']) expect(bare).toContain(own);
+    for (const own of [',http-header-fields-clr=%0%', 'stream-lavf-o=%0%', 'cookies=%2%no']) expect(bare).toContain(own);
+    // The list written empty is a blank line in the request, and what follows it never reaches the gate.
+    expect(bare).not.toContain('http-header-fields=');
     expect(loadOptions(open({ headers: { A: '1' } }), PROXY, null)).toContain('http-header-fields=%4%A: 1,cookies=%2%no');
   });
 
