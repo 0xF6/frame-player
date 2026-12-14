@@ -174,6 +174,8 @@ fn main() {
     // never returns. Before everything else, since the helper starts with an empty environment and must
     // not wait for a restart, sweep an import, meet Velopack or open a window.
     skathi::isolator::run_helper_if_requested();
+    // `no_proxy` put where FFmpeg does not look (a plugin's film is held to its addresses by a proxy).
+    plugins::gate::at_start();
     // A restart of the player waits here for the process that started it (relaunch.rs).
     relaunch::wait_if_asked();
     // What an import's read left when the player ended under it (import_v1.rs).

@@ -1,0 +1,774 @@
+//! The way out for what a plugin names and the player fetches: the pictures of its cards, and the film it
+//! hands to mpv.
+//!
+//! An isolate's own `fetch` is held to the plugin's addresses by Skathi: every redirect, every resolved
+//! address. An `<img>` and mpv fetch by themselves, and a check of the address they are given says
+//! nothing about where a redirect leads, what a playlist names, or what a name resolves to on the
+//! viewer's network. So neither is given the address to fetch on its own. Both go through this
+//! server on the loopback, which asks the plugin's record at every hop and dials only what it checked:
+//!
+//! - **Pictures**: `/p/<ticket>/<address>`. The host fetches it with the cookies of the plugin's own jar,
+//!   follows the redirects one by one, and answers with nothing but a picture of a size that can be drawn.
+//! - **A film**: an HTTP proxy, mpv's `http-proxy` for that one file. FFmpeg sends it every request of the
+//!   file, the segments and the keys of a playlist included: as a whole address for `http:`, as `CONNECT
+//!   host:port` for `https:`, where the encryption stays between FFmpeg and the server.
+//!
+//! **A name is resolved here and the address found is the one dialled**, so a name that changes its
+//! answer between a check and a connection changes nothing. A name may lead to a public address only; a private
+//! one is reached by its digits, when the viewer granted it: the rule Skathi holds an isolate to
+//! (`public_address`, its `webapi/isolate/network.rs`), so a plugin gains nothing by asking the player.
+//!
+//! A ticket is a random word the page never shows. Another program of this computer that finds the port has
+//! nothing to say to it.
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use reqwest::Url;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+
+use super::access::Access;
+use super::manifest::Permission;
+use super::Store;
+
+const MAX_HEAD: usize = 32 * 1024;
+const HEAD_TIME: Duration = Duration::from_secs(10);
+const DIAL_TIME: Duration = Duration::from_secs(10);
+/// One address of several: a dead one leaves time for the next.
+const ONE_ADDRESS: Duration = Duration::from_secs(4);
+const MAX_HOPS: usize = 8;
+
+const MAX_PICTURE: usize = 8 * 1024 * 1024;
+const PICTURE_TIME: Duration = Duration::from_secs(30);
+/// Pictures fetched at once, of all plugins.
+const PICTURES_AT_ONCE: usize = 12;
+/// What is drawn is a card: a picture of more than this is a way to fill memory, not to show a poster.
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 1 << 25;
+/// The pictures kept, as they came. A card scrolled out of view and back is not asked of its server again.
+const KEPT_BYTES: usize = 48 * 1024 * 1024;
+const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
+
+/// Openings of films whose tickets still work: the player's queue may play one again.
+const FILMS: usize = 64;
+const NOTES: usize = 20;
+
+// ---- Where one may go ----
+
+/// Whether a name may lead to this address. Skathi's `public_address`, which is not exported.
+pub(super) fn public_address(addr: IpAddr) -> bool {
+    fn public_v4(ip: Ipv4Addr) -> bool {
+        let [a, b, _, _] = ip.octets();
+        !(ip.is_private() || ip.is_link_local() || ip.is_loopback() || a == 0 || a >= 224 || (a == 100 && (64..128).contains(&b)) || (a == 198 && (18..=19).contains(&b)))
+    }
+    match addr {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => {
+            let s = ip.segments();
+            let embedded = |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+            if let Some(v4) = ip.to_ipv4() {
+                return public_v4(v4);
+            }
+            if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                return public_v4(embedded(s[6], s[7]));
+            }
+            if s[0] == 0x2002 {
+                return public_v4(embedded(s[1], s[2]));
+            }
+            s[0] & 0xe000 == 0x2000 && s[..2] != [0x2001, 0]
+        }
+    }
+}
+
+/// Of what a name resolved to, what may be dialled. `localhost` is a developer's: `Access` lets no other
+/// plugin name it.
+fn dialable(name: &str, found: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let local = name.eq_ignore_ascii_case("localhost");
+    found.into_iter().filter(|a| if local { a.ip().to_canonical().is_loopback() } else { public_address(a.ip()) }).collect()
+}
+
+async fn resolve(name: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let found = tokio::net::lookup_host((name, port)).await.map_err(|_| format!("{name} was not found"))?;
+    let good = dialable(name, found);
+    if good.is_empty() {
+        return Err(format!("{name} is an address of a private network, which a plugin reaches by its digits only"));
+    }
+    Ok(good)
+}
+
+/// A connection to the server of `url`, which the plugin may reach.
+async fn dial(access: &Access, url: &Url) -> Result<TcpStream, String> {
+    access.check(url)?;
+    let port = url.port_or_known_default().ok_or("an address without a port")?;
+    let reach = async {
+        // Digits are in the record as they are, or the check above would have refused them.
+        let host = url.host_str().unwrap_or_default();
+        let addresses = match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            Ok(ip) => vec![SocketAddr::new(ip, port)],
+            Err(_) => resolve(host, port).await?,
+        };
+        for address in addresses {
+            if let Ok(Ok(stream)) = tokio::time::timeout(ONE_ADDRESS, TcpStream::connect(address)).await {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+        }
+        Err(format!("{} does not answer", url.host_str().unwrap_or_default()))
+    };
+    tokio::time::timeout(DIAL_TIME, reach).await.map_err(|_| format!("{} does not answer", url.host_str().unwrap_or_default()))?
+}
+
+// ---- Tickets ----
+
+#[derive(Default)]
+struct Tickets {
+    /// The plugin's pictures, by ticket. The record is asked again at each.
+    pictures: HashMap<String, String>,
+    /// A film, by ticket: whose it is and what that plugin could reach when it was opened. A film goes on
+    /// when its plugin is switched off under it.
+    films: VecDeque<(String, String, Access)>,
+    /// What was refused, by plugin, for its author: hosts and reasons, no whole address.
+    notes: HashMap<String, VecDeque<String>>,
+}
+
+static TICKETS: OnceLock<Mutex<Tickets>> = OnceLock::new();
+
+fn tickets() -> MutexGuard<'static, Tickets> {
+    TICKETS.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn word() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
+fn note(id: &str, text: String) {
+    let mut all = tickets();
+    let notes = all.notes.entry(id.to_string()).or_default();
+    if notes.back() == Some(&text) {
+        return;
+    }
+    if notes.len() >= NOTES {
+        notes.pop_front();
+    }
+    notes.push_back(text);
+}
+
+/// What was refused since the last time this was asked, for the plugin's own log.
+pub fn take_notes(id: &str) -> Vec<String> {
+    tickets().notes.remove(id).map(Vec::from).unwrap_or_default()
+}
+
+/// Where the pictures of a plugin are asked for: the address follows, percent-encoded. One for the player's run.
+pub fn pictures(store: &Store, id: &str) -> Result<String, String> {
+    store.allowed(id, Permission::Net)?;
+    let port = port()?;
+    let mut all = tickets();
+    let ticket = match all.pictures.iter().find(|(_, of)| *of == id) {
+        Some((ticket, _)) => ticket.clone(),
+        None => {
+            let ticket = word();
+            all.pictures.insert(ticket.clone(), id.to_string());
+            ticket
+        }
+    };
+    Ok(format!("http://127.0.0.1:{port}/p/{ticket}/"))
+}
+
+/// The proxy a film of the plugin's is opened through, as mpv's `http-proxy` takes it.
+pub fn film(store: &Store, id: &str) -> Result<String, String> {
+    // FFmpeg goes around a proxy for the hosts this names, and nothing in it can be told not to.
+    if std::env::var_os("no_proxy").is_some_and(|v| !v.is_empty()) {
+        return Err("the player was started with NO_PROXY set: a plugin's film cannot be held to its addresses".into());
+    }
+    let access = store.allowed(id, Permission::Net)?.access();
+    let port = port()?;
+    let ticket = word();
+    let mut all = tickets();
+    if all.films.len() >= FILMS {
+        all.films.pop_front();
+    }
+    all.films.push_back((ticket.clone(), id.to_string(), access));
+    Ok(format!("http://film:{ticket}@127.0.0.1:{port}"))
+}
+
+/// A removed plugin's tickets and pictures go with it; a film of it that plays goes on.
+pub fn forget(id: &str) {
+    tickets().pictures.retain(|_, of| of != id);
+    tickets().notes.remove(id);
+    kept().drop_of(id);
+}
+
+/// FFmpeg leaves the proxy out for the hosts of `no_proxy`, in small letters only; everything else here
+/// that reads it (reqwest, yt-dlp) reads the large ones as well. Called before any thread is.
+pub fn at_start() {
+    #[cfg(unix)]
+    if let Some(value) = std::env::var_os("no_proxy") {
+        if std::env::var_os("NO_PROXY").is_none() {
+            std::env::set_var("NO_PROXY", value);
+        }
+        std::env::remove_var("no_proxy");
+    }
+}
+
+// ---- The server ----
+
+/// The server, started by the first ticket.
+fn port() -> Result<u16, String> {
+    static PORT: Mutex<Option<u16>> = Mutex::new(None);
+    let mut port = PORT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(port) = *port {
+        return Ok(port);
+    }
+    let failed = |e: std::io::Error| format!("the plugins' own connection could not be opened: {e}");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let bound = listener.local_addr().map_err(failed)?.port();
+    crate::net_runtime::spawn(async move {
+        let Ok(listener) = TcpListener::from_std(listener) else { return };
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => drop(crate::net_runtime::spawn(serve(stream))),
+                // Out of descriptors: the next moment may have one.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    });
+    *port = Some(bound);
+    Ok(bound)
+}
+
+struct Head {
+    method: String,
+    target: String,
+    /// As they came, without the line's end.
+    lines: Vec<String>,
+}
+
+impl Head {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.lines.iter().find_map(|l| l.split_once(':').filter(|(n, _)| n.trim().eq_ignore_ascii_case(name))).map(|(_, v)| v.trim())
+    }
+}
+
+async fn read_head(stream: &mut TcpStream) -> Option<Head> {
+    let mut bytes = Vec::with_capacity(1024);
+    let mut part = [0u8; 2048];
+    let end = loop {
+        if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        if bytes.len() > MAX_HEAD {
+            return None;
+        }
+        match stream.read(&mut part).await {
+            Ok(n) if n > 0 => bytes.extend_from_slice(&part[..n]),
+            _ => return None,
+        }
+    };
+    let text = String::from_utf8(bytes[..end].to_vec()).ok()?;
+    let mut lines = text.split("\r\n").map(str::to_string);
+    let first = lines.next()?;
+    let mut words = first.split(' ');
+    let (method, target) = (words.next()?.to_string(), words.next()?.to_string());
+    Some(Head { method, target, lines: lines.collect() })
+}
+
+async fn say(stream: &mut TcpStream, status: &str, more: &str) {
+    let _ = stream.write_all(format!("HTTP/1.1 {status}\r\n{more}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+async fn serve(mut stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let Ok(Some(head)) = tokio::time::timeout(HEAD_TIME, read_head(&mut stream)).await else { return };
+    if head.target.starts_with('/') {
+        return serve_picture(stream, &head).await;
+    }
+    serve_film(stream, &head).await;
+}
+
+// ---- Films: the proxy ----
+
+fn film_ticket(head: &Head) -> Option<(String, Access)> {
+    let given = head.value("proxy-authorization")?.strip_prefix("Basic ")?.trim();
+    let pair = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(given).ok()?).ok()?;
+    let ticket = pair.strip_prefix("film:")?;
+    tickets().films.iter().find(|(t, ..)| t == ticket).map(|(_, id, access)| (id.clone(), access.clone()))
+}
+
+async fn serve_film(mut stream: TcpStream, head: &Head) {
+    let Some((id, access)) = film_ticket(head) else {
+        // FFmpeg sends the ticket only once it is asked for it.
+        return say(&mut stream, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"film\"\r\n").await;
+    };
+    let tunnel = head.method == "CONNECT";
+    let address = if tunnel { format!("https://{}/", head.target) } else { head.target.clone() };
+    let Some(url) = Url::parse(&address).ok().filter(|u| tunnel || u.scheme() == "http") else {
+        return say(&mut stream, "400 Bad Request", "").await;
+    };
+    let mut server = match dial(&access, &url).await {
+        Ok(server) => server,
+        Err(why) => {
+            note(&id, format!("a film was not opened: {why}"));
+            return say(&mut stream, "403 Forbidden", "").await;
+        }
+    };
+    if tunnel {
+        if stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_ok() {
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut server).await;
+        }
+        return;
+    }
+    if server.write_all(forwarded(head, &url).as_bytes()).await.is_err() {
+        return say(&mut stream, "502 Bad Gateway", "").await;
+    }
+    let (mut asks, mut takes) = stream.split();
+    let mut more = [0u8; 1];
+    // One request to a connection: whatever else the player writes is not passed to this server.
+    tokio::select! {
+        _ = async { let _ = tokio::io::copy(&mut server, &mut takes).await; let _ = takes.shutdown().await; } => {}
+        _ = asks.read(&mut more) => {}
+    }
+}
+
+/// The request as the server is to see it: its own path, and nothing that was said to the proxy.
+fn forwarded(head: &Head, url: &Url) -> String {
+    let mut out = format!("{} {}{} HTTP/1.1\r\n", head.method, url.path(), url.query().map(|q| format!("?{q}")).unwrap_or_default());
+    for line in &head.lines {
+        let name = line.split(':').next().unwrap_or_default().trim().to_ascii_lowercase();
+        if !name.starts_with("proxy-") && name != "connection" && name != "keep-alive" {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    out
+}
+
+// ---- Pictures ----
+
+#[derive(Clone)]
+struct Picture {
+    kind: &'static str,
+    bytes: Arc<[u8]>,
+}
+
+#[derive(Default)]
+struct Kept {
+    /// The oldest first.
+    pictures: VecDeque<(String, String, Picture, Instant)>,
+    size: usize,
+}
+
+impl Kept {
+    fn get(&mut self, id: &str, address: &str) -> Option<Picture> {
+        let at = self.pictures.iter().position(|(of, a, ..)| of == id && a == address)?;
+        let entry = self.pictures.remove(at)?;
+        if entry.3.elapsed() > KEPT_FOR {
+            self.size -= entry.2.bytes.len();
+            return None;
+        }
+        let found = entry.2.clone();
+        self.pictures.push_back(entry);
+        Some(found)
+    }
+
+    fn put(&mut self, id: &str, address: &str, picture: Picture) {
+        // Two cards of one picture were fetched at once.
+        if self.get(id, address).is_some() {
+            return;
+        }
+        self.size += picture.bytes.len();
+        self.pictures.push_back((id.to_string(), address.to_string(), picture, Instant::now()));
+        while self.size > KEPT_BYTES {
+            let Some(old) = self.pictures.pop_front() else { break };
+            self.size -= old.2.bytes.len();
+        }
+    }
+
+    fn drop_of(&mut self, id: &str) {
+        self.pictures.retain(|(of, ..)| of != id);
+        self.size = self.pictures.iter().map(|(.., p, _)| p.bytes.len()).sum();
+    }
+}
+
+fn kept() -> MutexGuard<'static, Kept> {
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    KEPT.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Resolves by [`resolve`]: reqwest dials what this gives and nothing else. Digits never come here; they are
+/// in the plugin's record or the check before the request refused them.
+struct Names;
+
+impl reqwest::dns::Resolve for Names {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found = resolve(name.as_str(), 0).await?;
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("FramePlayer")
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(Names))
+                .connect_timeout(DIAL_TIME)
+                .timeout(PICTURE_TIME)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+type Jar = fn(&str, &str) -> Option<String>;
+
+/// The cookies the plugin's own requests to an address would carry.
+fn own_cookies(id: &str, address: &str) -> Option<String> {
+    skathi::isolate_partition(id).ok()?.cookies.header_for(address)
+}
+
+/// The picture at `address`, every hop of the way asked of `access`.
+async fn fetch_picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
+    static AT_ONCE: Semaphore = Semaphore::const_new(PICTURES_AT_ONCE);
+    let _turn = AT_ONCE.acquire().await.map_err(|e| e.to_string())?;
+    let mut url = Url::parse(address).map_err(|e| format!("not an address: {e}"))?;
+    let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
+    for _ in 0..MAX_HOPS {
+        access.check(&url)?;
+        let mut request = client()?.get(url.clone()).header("accept", "image/*");
+        let (of, at) = (id.to_string(), url.to_string());
+        if let Ok(Some(cookies)) = crate::net_runtime::spawn_blocking(move || jar(&of, &at)).await {
+            request = request.header("cookie", cookies);
+        }
+        // Without the address: reqwest's own words carry it whole.
+        let mut answer = request.send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
+        if answer.status().is_redirection() {
+            let next = answer.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|v| url.join(v).ok());
+            url = next.ok_or_else(|| format!("{} leads nowhere", host(&url)))?;
+            continue;
+        }
+        if !answer.status().is_success() {
+            return Err(format!("{} answered {}", host(&url), answer.status().as_u16()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(part) = answer.chunk().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))? {
+            if bytes.len() + part.len() > MAX_PICTURE {
+                return Err(format!("a picture of {} is over {} MiB", host(&url), MAX_PICTURE >> 20));
+            }
+            bytes.extend_from_slice(&part);
+        }
+        let (kind, width, height) = measure(&bytes).ok_or_else(|| format!("what {} sent is not a picture this player draws", host(&url)))?;
+        if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(format!("a picture of {} is {width}x{height}", host(&url)));
+        }
+        return Ok(Picture { kind, bytes: bytes.into() });
+    }
+    Err(format!("{} leads on and on", host(&url)))
+}
+
+/// The innermost reason of a failed request, which names no address.
+fn cause(e: &reqwest::Error) -> String {
+    let mut at: &dyn std::error::Error = e;
+    while let Some(next) = at.source() {
+        at = next;
+    }
+    if std::ptr::eq(at as *const dyn std::error::Error as *const (), e as *const _ as *const ()) { "no answer".into() } else { at.to_string() }
+}
+
+/// What a file is and how large its picture, by its first bytes. A drawing (SVG) is none of these: its size
+/// says nothing of what drawing it costs.
+fn measure(b: &[u8]) -> Option<(&'static str, u32, u32)> {
+    let be = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let le16 = |at: usize| Some(u32::from(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?)));
+    let le24 = |at: usize| Some(u32::from_le_bytes([*b.get(at)?, *b.get(at + 1)?, *b.get(at + 2)?, 0]));
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some(("image/png", be(16)?, be(20)?));
+    }
+    if b.starts_with(b"\xff\xd8\xff") {
+        let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(b), image::ImageFormat::Jpeg).into_dimensions().ok()?;
+        return Some(("image/jpeg", w, h));
+    }
+    if b.starts_with(b"GIF8") {
+        return Some(("image/gif", le16(6)?, le16(8)?));
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12)? == b"WEBP" {
+        let (w, h) = match b.get(12..16)? {
+            b"VP8X" => (le24(24)? + 1, le24(27)? + 1),
+            b"VP8L" => {
+                let bits = u32::from_le_bytes(b.get(21..25)?.try_into().ok()?);
+                ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+            }
+            b"VP8 " => (le16(26)? & 0x3fff, le16(28)? & 0x3fff),
+            _ => return None,
+        };
+        return Some(("image/webp", w, h));
+    }
+    if b.get(4..8)? == b"ftyp" && matches!(b.get(8..12)?, b"avif" | b"avis" | b"mif1") {
+        // Every size the file names ("ispe": a box of a version and two numbers): the largest is judged.
+        let sizes = b.windows(4).enumerate().filter(|(_, w)| *w == b"ispe").filter_map(|(at, _)| Some((be(at + 8)?, be(at + 12)?)));
+        let (w, h) = sizes.max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))?;
+        return Some(("image/avif", w, h));
+    }
+    None
+}
+
+async fn serve_picture(mut stream: TcpStream, head: &Head) {
+    let asked = head.target.strip_prefix("/p/").and_then(|rest| rest.split_once('/'));
+    let found = asked.and_then(|(ticket, address)| Some((tickets().pictures.get(ticket)?.clone(), decoded(address)?)));
+    let Some((id, address)) = found.filter(|_| head.method == "GET") else {
+        return say(&mut stream, "404 Not Found", "").await;
+    };
+    let picture = match Store::of_app().allowed(&id, Permission::Net).map(|record| record.access()) {
+        Ok(access) => picture(&access, &id, &address, own_cookies).await,
+        Err(why) => Err(why),
+    };
+    let Picture { kind, bytes } = match picture {
+        Ok(picture) => picture,
+        Err(why) => {
+            note(&id, format!("a picture was not shown: {why}"));
+            return say(&mut stream, "502 Bad Gateway", "").await;
+        }
+    };
+    // Kept here and nowhere else: the page's own cache is on disk, under the address.
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", bytes.len());
+    if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(&bytes).await.is_ok() {
+        let _ = stream.shutdown().await;
+    }
+}
+
+/// One kept, or fetched and kept. What is kept is still only for an address the plugin may reach now.
+async fn picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
+    access.check(&Url::parse(address).map_err(|e| format!("not an address: {e}"))?)?;
+    if let Some(found) = kept().get(id, address) {
+        return Ok(found);
+    }
+    let found = fetch_picture(access, id, address, jar).await?;
+    kept().put(id, address, found.clone());
+    Ok(found)
+}
+
+/// `encodeURIComponent`, undone.
+fn decoded(text: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let pair = [bytes.next()?, bytes.next()?];
+        out.push(u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?);
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x18\x08\x02\0\0\0";
+
+    /// A server of one request to a connection: what it was asked is given to `answer`, whose words go back.
+    async fn server(answer: impl Fn(String) -> Vec<u8> + Send + Sync + 'static) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (answer, count) = (Arc::new(answer), asked.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (answer, count) = (answer.clone(), count.clone());
+                tokio::spawn(async move {
+                    let Some(head) = read_head(&mut stream).await else { return };
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let text = format!("{} {}\n{}", head.method, head.target, head.lines.join("\n"));
+                    let _ = stream.write_all(&answer(text)).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (origin, asked)
+    }
+
+    fn answer(status: &str, more: &str, body: &[u8]) -> Vec<u8> {
+        [format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat()
+    }
+
+    fn granted(origins: &[&str]) -> Access {
+        Access { hosts: Vec::new(), origins: origins.iter().map(|o| o.to_string()).collect() }
+    }
+
+    const NO_JAR: Jar = |_, _| None;
+
+    #[test]
+    fn a_name_leads_to_a_public_address_or_nowhere() {
+        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 443);
+        let private = [
+            "10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "198.18.0.1", "224.0.0.1", "255.255.255.255", "::1", "::",
+            "::ffff:192.168.1.1", "64:ff9b::c0a8:101", "2002:c0a8:0101::1", "2001::1", "fe80::1", "fd00::1", "ff02::1",
+        ];
+        for ip in private {
+            assert!(dialable("shelf.example", [at(ip)]).is_empty(), "{ip}");
+            // A public address beside it is the only one dialled.
+            assert_eq!(dialable("shelf.example", [at(ip), at("93.184.216.34")]), [at("93.184.216.34")]);
+        }
+        assert_eq!(dialable("shelf.example", [at("2606:2800:220:1::1")]).len(), 1);
+        assert_eq!(dialable("localhost", [at("127.0.0.1"), at("192.168.1.1"), at("93.184.216.34")]), [at("127.0.0.1")]);
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_followed_only_where_the_plugin_may_go() {
+        let (other, other_asked) = server(|_| answer("200 OK", "", PNG)).await;
+        let to = other.clone();
+        let (own, _) = server(move |head| match head.split([' ', '?', '\n']).nth(1).unwrap() {
+            "/here" => answer("302 Found", "Location: /poster.png\r\n", b""),
+            "/away" => answer("302 Found", &format!("Location: {to}/poster.png\r\n"), b""),
+            "/file" => answer("302 Found", "Location: file:///etc/hosts\r\n", b""),
+            "/round" => answer("302 Found", "Location: /round\r\n", b""),
+            "/page" => answer("200 OK", "Content-Type: image/png\r\n", b"<html>the router's page</html>"),
+            "/drawing" => answer("200 OK", "Content-Type: image/svg+xml\r\n", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+            "/huge" => answer("200 OK", "", &[&PNG[..16], &60_000u32.to_be_bytes(), &60_000u32.to_be_bytes(), &PNG[24..]].concat()),
+            "/heavy" => answer("200 OK", "", &[PNG, &vec![0; MAX_PICTURE]].concat()),
+            "/poster.png" if head.contains("cookie: session=1") => answer("200 OK", "", PNG),
+            _ => answer("403 Forbidden", "", b""),
+        })
+        .await;
+        let jar: Jar = |_, _| Some("session=1".into());
+        let access = granted(&[&own]);
+        let get = |path: &'static str, jar: Jar| {
+            let (access, own) = (access.clone(), own.clone());
+            async move { fetch_picture(&access, "org.example.gate", &format!("{own}{path}"), jar).await.map(|p| p.kind) }
+        };
+        assert_eq!(get("/poster.png", jar).await, Ok("image/png"));
+        assert_eq!(get("/here", jar).await, Ok("image/png"), "with the cookies at every hop");
+        assert!(get("/poster.png", NO_JAR).await.unwrap_err().contains("403"));
+        for path in ["/away", "/file", "/round", "/page", "/drawing", "/huge", "/heavy"] {
+            let why = get(path, jar).await.expect_err(path);
+            assert!(!why.contains('/') || path == "/heavy", "{why}: no address in it");
+        }
+        assert_eq!(other_asked.load(Ordering::SeqCst), 0, "the server it was led to was never asked");
+        // And once allowed there, it goes.
+        assert!(fetch_picture(&granted(&[&own, &other]), "org.example.gate", &format!("{own}/away"), jar).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_picture_is_asked_for_once_while_it_is_kept_and_allowed() {
+        let (own, asked) = server(|_| answer("200 OK", "", PNG)).await;
+        let address = format!("{own}/poster.png");
+        for _ in 0..3 {
+            picture(&granted(&[&own]), "org.example.kept", &address, NO_JAR).await.unwrap();
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(picture(&granted(&[]), "org.example.kept", &address, NO_JAR).await.is_err(), "the address was taken back");
+        // Another plugin's is another's.
+        picture(&granted(&[&own]), "org.example.other", &address, NO_JAR).await.unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn what_is_kept_has_an_end() {
+        let mut kept = Kept::default();
+        for n in 0..20 {
+            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into() });
+        }
+        assert_eq!((kept.pictures.len(), kept.size), (8, KEPT_BYTES));
+        kept.drop_of("a");
+        assert_eq!((kept.pictures.len(), kept.size), (0, 0));
+    }
+
+    async fn through(port: u16, ticket: Option<&str>, request: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let pass = ticket.map(|t| format!("Proxy-Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("film:{t}")))).unwrap_or_default();
+        stream.write_all(format!("{request}\r\n{pass}Range: bytes=0-\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_film_s_requests_reach_its_plugin_s_servers_and_no_others() {
+        let (own, _) = server(|head| answer("200 OK", "", head.as_bytes())).await;
+        let (other, other_asked) = server(|_| answer("200 OK", "", b"home")).await;
+        let port = port().unwrap();
+        let ticket = word();
+        tickets().films.push_back((ticket.clone(), "org.example.film".into(), granted(&[&own])));
+        let host = |origin: &str| origin.trim_start_matches("http://").to_string();
+
+        let got = through(port, Some(&ticket), &format!("GET {own}/a.mp4?x=1 HTTP/1.1\r\nHost: {}", host(&own))).await;
+        assert!(got.starts_with("HTTP/1.1 200") && got.contains("GET /a.mp4?x=1\n") && got.contains("Range: bytes=0-"), "{got}");
+        assert!(!got.to_lowercase().contains("proxy-") && !got.contains(&ticket), "what was said to the proxy stays here: {got}");
+
+        for request in [
+            format!("GET {other}/ HTTP/1.1"),
+            format!("CONNECT {} HTTP/1.1", host(&other)),
+            // Granted over plain HTTP: a tunnel there is another address.
+            format!("CONNECT {} HTTP/1.1", host(&own)),
+            "GET http://localhost/ HTTP/1.1".to_string(),
+            "GET http://192.168.1.1/ HTTP/1.1".to_string(),
+        ] {
+            assert!(through(port, Some(&ticket), &request).await.starts_with("HTTP/1.1 403"), "{request}");
+        }
+        assert!(through(port, None, &format!("GET {own}/a.mp4 HTTP/1.1")).await.starts_with("HTTP/1.1 407"));
+        assert!(through(port, Some("guessed"), &format!("GET {own}/a.mp4 HTTP/1.1")).await.starts_with("HTTP/1.1 407"));
+        for request in ["GET file:///etc/hosts HTTP/1.1", "GET ftp://example.org/ HTTP/1.1", "GET nothing HTTP/1.1"] {
+            assert!(through(port, Some(&ticket), request).await.starts_with("HTTP/1.1 400"), "{request}");
+        }
+        assert!(through(port, None, "GET /p/guessed/https%3A%2F%2Fexample.org%2Fa.png HTTP/1.1").await.starts_with("HTTP/1.1 404"));
+        assert_eq!(other_asked.load(Ordering::SeqCst), 0);
+        let notes = take_notes("org.example.film");
+        assert!(!notes.is_empty() && notes.iter().all(|n| !n.contains("a.mp4")));
+        assert!(take_notes("org.example.film").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_is_one_to_the_server_named() {
+        let (own, _) = server(|_| answer("200 OK", "", b"inside")).await;
+        let port = port().unwrap();
+        let ticket = word();
+        let secure = own.replace("http://", "https://");
+        tickets().films.push_back((ticket.clone(), "org.example.tunnel".into(), granted(&[&secure])));
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let pass = base64::engine::general_purpose::STANDARD.encode(format!("film:{ticket}"));
+        stream.write_all(format!("CONNECT {} HTTP/1.1\r\nProxy-Authorization: Basic {pass}\r\n\r\n", own.trim_start_matches("http://")).as_bytes()).await.unwrap();
+        let mut part = [0u8; 256];
+        let n = stream.read(&mut part).await.unwrap();
+        assert!(part[..n].starts_with(b"HTTP/1.1 200"));
+        stream.write_all(b"GET /x HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out).await.unwrap();
+        assert!(out.ends_with(b"inside"));
+    }
+
+    #[test]
+    fn a_picture_is_known_by_its_own_bytes() {
+        assert_eq!(measure(PNG), Some(("image/png", 16, 24)));
+        assert_eq!(measure(b"GIF89a\x10\0\x20\0"), Some(("image/gif", 16, 32)));
+        assert_eq!(measure(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x0f\0\0\x1f\0\0"), Some(("image/webp", 16, 32)));
+        for broken in [&b""[..], b"\x89PNG", b"\xff\xd8\xff", b"RIFF\0\0\0\0WEBP", b"GIF8", b"<svg/>", b"\0\0\0\x1cftypavif\0\0"] {
+            assert_eq!(measure(broken), None);
+        }
+        let mut jpeg = Vec::new();
+        image::RgbImage::new(20, 30).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(measure(&jpeg), Some(("image/jpeg", 20, 30)));
+    }
+
+    #[test]
+    fn an_address_comes_out_as_it_went_in() {
+        assert_eq!(decoded("https%3A%2F%2Fexample.org%2Fa%20b.png%3Fk%3D%D0%B8").as_deref(), Some("https://example.org/a b.png?k=и"));
+        assert_eq!(decoded("a%2"), None);
+        assert_eq!(decoded("a%zz"), None);
+        assert_eq!(decoded("%ff"), None);
+    }
+}

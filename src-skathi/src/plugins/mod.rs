@@ -7,7 +7,8 @@
 //! stores of its own (`values.rs`, under `plugin-data/<id>/`) and secrets in the system's store
 //! (`credentials.rs`, under `plugin.<id>`). The code runs in a Skathi isolate the page makes: the host
 //! hands it over as text and never executes it. Requests are the isolate's own `fetch`, granted from
-//! [`access::Access::patterns`].
+//! [`access::Access::patterns`]; what the player fetches for a plugin, its pictures and its films, goes
+//! through [`gate`].
 //!
 //! **A plugin that is off does nothing here either.** Every call but the list, the inspection of a
 //! package, the switches and the removal asks the record first: no store, no secret, no cookies for a
@@ -17,6 +18,7 @@
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
+pub mod gate;
 pub mod manifest;
 pub mod package;
 pub mod state;
@@ -360,6 +362,7 @@ impl Store {
             }
             Ok(s.plugins.remove(id))
         })?;
+        gate::forget(id);
         for key in record.map(|r| r.secrets).unwrap_or_default() {
             // A secret that cannot be removed does not keep the plugin installed.
             if let Err(e) = crate::credentials::delete(&secret_store(id), &key) {

@@ -126,6 +126,26 @@ impl PluginsModule {
         Ok(skathi::isolate_partition(&id)?.cookies.header_for(&url))
     }
 
+    /// Where the plugin's pictures are asked for (`plugins::gate`): the picture's address follows,
+    /// percent-encoded.
+    #[task]
+    pub fn pictures(&self, caller: skathi::Caller, id: String) -> Result<String, String> {
+        plugins::gate::pictures(&page_only(&caller)?, &id)
+    }
+
+    /// The proxy one film of the plugin's is opened through, for mpv's `http-proxy`.
+    #[task]
+    pub fn film_proxy(&self, caller: skathi::Caller, id: String) -> Result<String, String> {
+        plugins::gate::film(&page_only(&caller)?, &id)
+    }
+
+    /// Why pictures and films of the plugin's were refused since the last time this was asked.
+    #[task]
+    pub fn refusals(&self, caller: skathi::Caller, id: String) -> Result<Vec<String>, String> {
+        page_only(&caller)?;
+        Ok(plugins::gate::take_notes(&id))
+    }
+
     /// What this build decodes: `{video, audio, subtitle}`, FFmpeg's codec names.
     #[task]
     pub fn capabilities(&self, caller: skathi::Caller) -> Result<Value, String> {
