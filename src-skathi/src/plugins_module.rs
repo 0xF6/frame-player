@@ -87,6 +87,8 @@ struct CookieFile {
 /// less: it compares the end of the host's name, with its port when the address has one, and passes over
 /// `Secure`. So a line is there once more with the port, and a cookie FFmpeg would take to an address it
 /// is not of is left out. What it still gets wrong: a host's own cookie goes to the names under it too.
+/// And of a plain `http:` request sent to a proxy, as a plugin's film is (`plugins::gate`), it holds the
+/// cookie's path to the whole address: that is what the path is written as for it.
 fn cookie_file(addresses: &[Url], jar: impl Fn(&str) -> Vec<skathi::HostCookie>) -> Option<CookieFile> {
     let word = |text: &str| !text.contains(';') && text.bytes().all(|b| b.is_ascii_graphic());
     let mut found: Vec<(String, bool, String, skathi::HostCookie)> = Vec::new();
@@ -104,6 +106,7 @@ fn cookie_file(addresses: &[Url], jar: impl Fn(&str) -> Vec<skathi::HostCookie>)
             if addresses.iter().any(|to| strays(&domain, cookie.secure, to)) {
                 continue;
             }
+            let path = if cfg!(not(windows)) && address.scheme() == "http" { address.origin().ascii_serialization() + &path } else { path };
             let mut domains = vec![domain.trim_matches(['[', ']']).to_string()];
             domains.extend(address.port().map(|port| format!("{domain}:{port}")));
             for domain in domains {
@@ -386,15 +389,17 @@ mod tests {
         assert_eq!(cookie_file(&[Url::parse(film).unwrap()], |_| Vec::new()), None);
     }
 
+    /// FFmpeg asks a proxy for the whole address, and looks for the cookie's path at its beginning.
     #[test]
-    fn a_films_cookie_is_found_at_a_port() {
+    fn a_films_cookie_is_found_at_a_port_and_through_the_proxy() {
+        let [first, second] = if cfg!(windows) { ["", ""] } else { ["http://192.168.1.20:8420", "http://[fd00::1]:8420"] };
         assert_eq!(
             lines(&[("http://192.168.1.20:8420/1.mkv", cookie("sid", "a", None, "/", false)), ("http://[fd00::1]:8420/", cookie("sid", "b", None, "/", false))]),
             [
-                "192.168.1.20:8420 FALSE / FALSE 0 sid a",
-                "[fd00::1]:8420 FALSE / FALSE 0 sid b",
-                "192.168.1.20 FALSE / FALSE 0 sid a",
-                "fd00::1 FALSE / FALSE 0 sid b",
+                format!("192.168.1.20:8420 FALSE {first}/ FALSE 0 sid a"),
+                format!("[fd00::1]:8420 FALSE {second}/ FALSE 0 sid b"),
+                format!("192.168.1.20 FALSE {first}/ FALSE 0 sid a"),
+                format!("fd00::1 FALSE {second}/ FALSE 0 sid b"),
             ],
         );
     }
