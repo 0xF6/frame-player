@@ -286,7 +286,7 @@ export function selectTrack(kind: 'audio' | 'sub', track: Track | null) {
   } else {
     void mpvSelectTrack(kind, track, { osd: !quiet });
   }
-  const wish: TrackWish | null = player.filePath
+  const wish = player.filePath
     ? track
       ? describeTrack(track, kind === 'audio' ? player.audioTracks : player.subTracks)
       : 'no'

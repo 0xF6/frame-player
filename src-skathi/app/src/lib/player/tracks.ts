@@ -185,7 +185,7 @@ function normLang(lang: string | null): string | null {
   return LANG_ALIASES[code] ?? code;
 }
 
-export function describeTrack(track: Track, list: Track[]): TrackDesc {
+export function describeTrack(track: Track, list: Track[]): TrackDesc & { forced: boolean } {
   return {
     lang: track.lang,
     title: track.title,
