@@ -399,11 +399,27 @@ setCall('requestOrigin', async (plugin, address) => {
 
 // ---- Running ----
 
+/** Where each plugin's pictures are asked for, from its last start. */
+const pictures = new Map<string, string>();
+
+/** The address an `<img>` gets for a picture of a plugin's: the host's, which fetches it and checks every hop. */
+export function pictureAt(id: string, url: string): string | null {
+  const base = pictures.get(id);
+  return base ? base + encodeURIComponent(url) : null;
+}
+
+/** What the host refused this plugin goes to its log, where its author looks. */
+export async function logRefusals(id: string): Promise<void> {
+  for (const line of (await Promise.resolve(seam.host?.refusals(id)).catch(() => [])) ?? []) logLine(id, 'warn', line);
+}
+
 /** The hash of the files each running isolate was made from. */
 const running = new Map<string, string>();
+/** The plugin's own words in every language it has, from its last start; the record has the manifest's alone. */
+const words = new Map<string, Locales>();
 let appVersion = '';
 
-async function launch(id: string): Promise<Launch> {
+async function launch(id: string, apart: boolean): Promise<Launch> {
   const host = seam.host;
   const before = pluginById(id);
   if (!host || !before) throw new Error('this build cannot run plugins');
@@ -413,8 +429,10 @@ async function launch(id: string): Promise<Launch> {
   if (!record) throw new Error('the plugin is off');
   // A developer's folder changes under its record; for anything else the code is the code agreed to.
   if (source.hash !== record.hash) throw new Error('its files are not the ones that were agreed to');
+  if (may(record, 'net')) pictures.set(id, await host.pictures(id));
   running.set(id, record.hash);
-  const { player, ...grants } = grantsOf(record);
+  const { player, ...grants } = grantsOf(apart ? { ...record, level: 'process' } : record);
+  words.set(id, asLocales(source.locales));
   const origin = granted.get(id);
   granted.delete(id);
   return {
@@ -483,9 +501,8 @@ export function initPlugins(): void {
   void refreshPlugins();
   onLocale((next) => {
     for (const id of manager.ids()) {
-      const record = pluginById(id);
       const session = manager.live(id);
-      if (record && session) void session.ready.then(() => (session.can('fpLocale') ? session.call('fpLocale', [next, stringsOf(record.locales, next)]) : undefined)).catch(() => {});
+      if (session) void session.ready.then(() => (session.can('fpLocale') ? session.call('fpLocale', [next, stringsOf(words.get(id) ?? {}, next)]) : undefined)).catch(() => {});
     }
   });
 }

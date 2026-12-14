@@ -105,7 +105,7 @@
   </div>
 {:else if node.tag === 'fp-image'}
   {@const p = node.props as TagProps<'fp-image'>}
-  <Picture src={p.src} alt={p.alt} width={IMAGE_WIDTH[p.size ?? 'm']} ratio={RATIO[p.shape ?? 'wide']} />
+  <Picture src={surface.pictureAt(p.src)} alt={p.alt} width={IMAGE_WIDTH[p.size ?? 'm']} ratio={RATIO[p.shape ?? 'wide']} />
 {:else if node.tag === 'fp-progress'}
   {@const p = node.props as TagProps<'fp-progress'>}
   <div class="pprogress">
@@ -133,7 +133,7 @@
     {/if}
     <div class="pdetail-head">
       {#if p.image}
-        <Picture src={p.image} width={p.shape === 'wide' ? 228 : 150} ratio={RATIO[p.shape ?? 'poster']} />
+        <Picture src={surface.pictureAt(p.image)} width={p.shape === 'wide' ? 228 : 150} ratio={RATIO[p.shape ?? 'poster']} />
       {/if}
       <div class="pdetail-words">
         <h2 class="phead" style={letters(HEAD[1])}>{p.title ?? ''}</h2>

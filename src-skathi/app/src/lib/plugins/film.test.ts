@@ -57,19 +57,23 @@ describe('a film a plugin opens', () => {
 });
 
 describe('mpv’s options for it', () => {
+  const PROXY = 'http://fp:t@127.0.0.1:4000';
+  /** Through the host's gate, read by FFmpeg's demuxers alone, and only over the network. */
+  const GATED = 'http-proxy=%26%http://fp:t@127.0.0.1:4000,demuxer=%4%lavf,demuxer-lavf-o=%63%protocol_whitelist=%40%http,https,httpproxy,tcp,tls,crypto,data,tls-verify=%3%yes';
+
   it('carry every value as a value', () => {
     const title = 'x",script=/tmp/a.lua,%3%abc';
     const r = open({ title, audio: 2, subtitle: 3 });
-    expect(loadOptions(r, { 'X-Token': 'a,b\\c' })).toBe(
-      `force-media-title=%${title.length}%${title},ytdl=%2%no,http-header-fields=%16%X-Token: a\\,b\\\\c,aid=%1%2,sid=%1%3`,
+    expect(loadOptions(r, { 'X-Token': 'a,b\\c' }, PROXY)).toBe(
+      `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%16%X-Token: a\\,b\\\\c,aid=%1%2,sid=%1%3`,
     );
     expect(quoted('é')).toBe('%2%é');
   });
 
   it('say nothing about a track named by words, nor about where to start', () => {
-    const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), {});
-    expect(options).toBe('force-media-title=%6%A film,ytdl=%2%no');
-    expect(loadOptions(open({ subtitle: false }), {})).toContain('sid=%2%no');
+    const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), {}, PROXY);
+    expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED}`);
+    expect(loadOptions(open({ subtitle: false }), {}, PROXY)).toContain('sid=%2%no');
   });
 
   it('carry the plugin’s cookies, unless it set them itself', () => {

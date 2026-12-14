@@ -122,18 +122,33 @@ export function headerList(headers: Record<string, string>): string {
     .join(',');
 }
 
+/** What FFmpeg may open for a plugin's film: the network's own, and a key or a segment written in the playlist itself. */
+const PROTOCOLS = 'http,https,httpproxy,tcp,tls,crypto,data';
+
 /**
  * mpv's options for the one file, as `loadfile`'s fourth argument takes them (`name=value,…`).
  *
  * `ytdl=no`: the address is the film itself, and a failure to open it must not hand the address,
- * key and all, to yt-dlp to try as a web page. The place to start is not here: the player sets it
+ * key and all, to yt-dlp to try as a web page.
+ *
+ * `proxy` is the host's (`plugins::gate`): the check of the address in `readOpen` says nothing of
+ * where a redirect leads or what a playlist of segments names, and there every request is asked of
+ * the plugin's record. `demuxer=lavf` keeps the answer a film: mpv's own readers take a text for a list
+ * of other files (`#EXTM3U`, `.cue`, an edit list), each of which would be opened as the viewer's, without
+ * any of these options. FFmpeg reads a Matroska file as well as mpv does.
+ *
+ * The place to start is not here: the player sets it
  * for every file the same way (`prepareResume`), knob and all. A track asked for by words is found
  * once mpv has read the file (`tracks.svelte.ts`).
  */
-export function loadOptions(request: OpenRequest, headers: Record<string, string>): string {
+export function loadOptions(request: OpenRequest, headers: Record<string, string>, proxy: string): string {
   const options: [string, string][] = [
     ['force-media-title', request.title],
     ['ytdl', 'no'],
+    ['http-proxy', proxy],
+    ['demuxer', 'lavf'],
+    ['demuxer-lavf-o', `protocol_whitelist=${quoted(PROTOCOLS)}`],
+    ['tls-verify', 'yes'],
   ];
   if (Object.keys(headers).length) options.push(['http-header-fields', headerList(headers)]);
   if (typeof request.audio === 'number') options.push(['aid', String(request.audio)]);

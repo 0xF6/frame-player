@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FakeIsolator, type FakePlugin } from './fake-isolator';
-import { IDLE_MS, PluginManager, RESTART_WINDOW_MS, type State } from './manager';
-import { CALL_MS, START_MS } from './session';
+import { AT_ONCE, IDLE_MS, PluginManager, RESTART_WINDOW_MS, type State } from './manager';
+import { CALL_MS, GONE_MS, START_MS } from './session';
+import type { Level } from './types';
 
 const ID = 'org.example.shelf';
 const never = () => new Promise(() => {});
@@ -14,6 +15,7 @@ let lines: string[];
 let messages: unknown[];
 let readied: number;
 let launchDelay: number;
+let level: Level;
 let manager: PluginManager;
 
 const plugin = (over: FakePlugin = {}): FakePlugin => ({ fpStart: () => ({}), fpMount: () => undefined, fpPlayback: () => undefined, ...over });
@@ -29,13 +31,14 @@ beforeEach(() => {
   messages = [];
   readied = 0;
   launchDelay = 0;
+  level = 'vm';
   manager = new PluginManager({
     isolator: () => isolator,
     mayRun: (id) => on.has(id),
-    launch: async (id) => {
+    launch: async (id, apart) => {
       if (launchDelay) await new Promise((resolve) => setTimeout(resolve, launchDelay));
       return {
-        options: { level: 'vm', name: id, partition: id, modules: [], limits: { memory: 1, taskTime: 1 }, wasm: false, expose: { player: {} } },
+        options: { level: apart ? 'process' : level, name: id, partition: id, modules: [], limits: { memory: 1, taskTime: 1 }, wasm: false, expose: { player: {} } },
         code: 'code',
         init: { locale: 'en' },
       };
@@ -174,7 +177,8 @@ describe('an end nobody asked for', () => {
     isolator.made[0].finish({ reason, exitCode: -11 });
     await tick(1);
     expect(phases()).toEqual(['starting', 'ready', `failed ${reason} again`, 'starting', 'ready']);
-    expect(lines).toEqual([`error ended: ${reason} (exit code -11)`]);
+    expect(lines[0]).toBe(`error ended: ${reason} (exit code -11)`);
+    expect(lines).toHaveLength(reason === 'crashed' ? 1 : 2);
     expect(readied).toBe(2);
   });
 
@@ -298,5 +302,73 @@ describe('one that nothing uses', () => {
     await manager.ensure(ID);
     await tick(IDLE_MS - 1);
     expect(isolator.alive).toHaveLength(1);
+  });
+});
+
+describe('one that ran out of time or memory', () => {
+  const levels = () => isolator.made.map((i) => i.options.level);
+
+  it.each(['timeout', 'memory'] as const)('%s at vm: a process of its own from then on, also for the viewer’s Restart', async (reason) => {
+    manager.hold(ID, 'surface');
+    await manager.ensure(ID);
+    isolator.alive[0].finish({ reason });
+    await tick(1);
+    await manager.restart(ID);
+    expect(levels()).toEqual(['vm', 'process', 'process']);
+  });
+
+  it('a crash changes nothing, nor does a machine without processes', async () => {
+    manager.hold(ID, 'surface');
+    await manager.ensure(ID);
+    isolator.alive[0].finish({ reason: 'crashed' });
+    await tick(1);
+    isolator.supports = (l?: Level) => ({ available: l !== 'process' });
+    isolator.alive[0].finish({ reason: 'timeout' });
+    await tick(1000);
+    expect(levels()).toEqual(['vm', 'vm', 'vm']);
+  });
+
+  it('and one whose isolate never goes is not waited for without end', async () => {
+    isolator.exitDelay = 1e9;
+    await manager.ensure(ID);
+    void manager.stop(ID);
+    const next = manager.ensure(ID);
+    await tick(GONE_MS - 1);
+    expect(isolator.made).toHaveLength(1);
+    await tick(1);
+    await next;
+    expect(levels()).toEqual(['vm', 'process']);
+    expect(lines).toContain('warn it was ended and still runs');
+  });
+});
+
+describe('more than there is room for', () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `org.example.n${i}`);
+  beforeEach(() => ids.forEach((id) => on.add(id)));
+
+  it.each(['vm', 'process'] as const)('ends the one unheld longest, at %s', async (at) => {
+    level = at;
+    const room = AT_ONCE[at];
+    for (const id of ids.slice(0, room)) await manager.ensure(id);
+    manager.hold(ids[0], 'surface');
+    await manager.ensure(ids[1]);
+    await manager.ensure(ids[room]);
+    expect(isolator.alive).toHaveLength(room);
+    expect(manager.live(ids[0])).not.toBeNull();
+    expect(manager.live(ids[1])).not.toBeNull();
+    expect(manager.live(ids[2])).toBeNull();
+    expect(manager.live(ids[room])).not.toBeNull();
+  });
+
+  it('holds when all of them are asked for at once', async () => {
+    level = 'process';
+    isolator.createDelay = 50;
+    let most = 0;
+    const started = ids.map((id) => manager.ensure(id).then(() => (most = Math.max(most, isolator.alive.length)), (e) => e as Error));
+    await tick(10_000);
+    const answers = await Promise.all(started);
+    expect(answers.filter((a) => a instanceof Error)).toEqual([]);
+    expect(most).toBe(AT_ONCE.process);
+    expect(isolator.alive).toHaveLength(AT_ONCE.process);
   });
 });

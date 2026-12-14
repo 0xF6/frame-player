@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { grantsOf } from './grants';
 import { recordOf, type HostInfo } from './host-shape';
 import { readManifest } from './manifest';
-import { pluginDescription, pluginName, reasonWords, sectionTitle } from './words';
+import { pluginDescription, pluginName, reasonWords, sectionTitle, stringsOf } from './words';
 
 const info = (over: Partial<HostInfo> = {}): HostInfo => ({
   id: 'org.example.shelf', name: 'Shelf', version: '1.0.0', api: 1, author: 'An author', description: 'Films', hosts: ['media.example.org'], userHosts: true,
@@ -18,11 +18,17 @@ it('reads the host’s record as the page’s, its words and what the viewer wit
   expect(readManifest(record.manifest).id).toBe('org.example.shelf');
   expect(record).toMatchObject({ on: true, approved: true, refused: ['secrets'], from: 'shelf.fpplugin' });
   expect([pluginName(record, 'ru'), pluginDescription(record, 'ru'), sectionTitle(record, 'ru', 'home'), reasonWords(record, 'ru', 'why.net')]).toEqual(['Полка', 'Films', 'Фильмы', 'Списки фильмов']);
-  expect([pluginName(record, 'zh'), reasonWords(record, 'zh', 'why.net')]).toEqual(['Shelf', '']);
+  expect([pluginName(record, 'zh'), reasonWords(record, 'zh', 'why.net')]).toEqual(['Shelf', 'Списки фильмов']);
   expect(grantsOf(record).modules).not.toContain('native:pluginapi');
 });
 
 it('says what is wrong with a folder that is no plugin, and which is a developer’s', () => {
   expect(recordOf(info({ error: 'no plugin.json', permissions: [], sections: [] })).problem).toBe('no plugin.json');
   expect(recordOf(info({ source: { kind: 'dev', path: '/work/shelf' } }))).toMatchObject({ dev: true, from: '/work/shelf' });
+});
+
+it('says a word in the viewer’s language, then in English, then in whatever the package has', () => {
+  const locales = { en: { a: 'A', b: 'B' }, de: { a: 'Ä', c: 'C' }, ru: { a: 'А' } };
+  expect(stringsOf(locales, 'ru')).toEqual({ a: 'А', b: 'B', c: 'C' });
+  expect(stringsOf({ zh: { a: '甲' } }, 'ru')).toEqual({ a: '甲' });
 });

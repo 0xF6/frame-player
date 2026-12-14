@@ -16,7 +16,7 @@ import { cleanLine } from './film';
 import { accessOf } from './grants';
 import { logLine } from './log';
 import { mayReach } from './origin';
-import { manager, noteGesture, onPluginMessage, onPluginReady, pluginById } from './runtime.svelte';
+import { manager, noteGesture, onPluginMessage, onPluginReady, pictureAt, pluginById } from './runtime.svelte';
 import { seam, type SurfaceEvent, type SurfaceView } from './seam';
 import { PluginEndedError, type Session } from './session';
 import { pluginName } from './words';
@@ -93,6 +93,7 @@ function draw(surface: Surface, session: Session): void {
       const record = pluginById(plugin);
       return !!record && mayReach(accessOf(record), url);
     },
+    pictureAt: (url) => pictureAt(plugin, url),
     onstop: (fault, detail) => {
       if (surface.session === session) fail(surface, new Error(`what it drew could not be read (${fault}): ${detail}`));
     },

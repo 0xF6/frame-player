@@ -11,7 +11,9 @@
  * process crashed, the player stopped it), `ended` is told once, every call waiting is rejected, and
  * nothing the isolate still sends is listened to. `stop` works at any moment of the start, and its
  * promise is the isolate's actual end: the same plugin is not started again before that, or two
- * isolates would write one partition.
+ * isolates would write one partition. An end stopped code does not honour (argon-chat/skathi#443:
+ * at `vm` a loop over host constructors runs on after `terminate`) is waited for `GONE_MS` and no
+ * longer; `stuck` then says so, and `manager.ts` runs the plugin in a process of its own from there.
  *
  * No runes and no host: `seam.ts` hands it the isolator, the tests a pretended one.
  */
@@ -20,6 +22,8 @@ import type { CreateOptions, IsolateExit, IsolateLike, IsolatorLike, ModuleLike 
 
 /** To be created, loaded and through its own start. */
 export const START_MS = 20_000;
+/** How long after its end the isolate's last word is waited for (argon-chat/skathi#443: it may never come). */
+export const GONE_MS = 10_000;
 /** For one call to be answered. */
 export const CALL_MS = 30_000;
 /** How long after a refused call the isolate's own word of its end is waited for. */
@@ -73,13 +77,17 @@ const text = (e: unknown): string => cleanLine(e instanceof Error ? e.message : 
 export class Session {
   /** Resolves when the plugin is through its own start; rejects with the end when it never gets there. */
   readonly ready: Promise<void>;
-  /** Resolves when nothing of it runs any more. */
+  /** Resolves when nothing of it runs any more, or when that was waited for long enough. Never rejects. */
   readonly gone: Promise<void>;
+  /** It was ended and did not go: something of it may run on. */
+  stuck = false;
   end: SessionEnd | null = null;
   /** What `fpStart` answered: which of its parts the plugin has. */
   has: Record<string, unknown> = {};
 
   #created!: Promise<IsolateLike>;
+  #settle!: () => void;
+  #gone = false;
   #isolate: IsolateLike | null = null;
   #module: ModuleLike | null = null;
   #left!: (error: PluginEndedError) => void;
@@ -96,13 +104,17 @@ export class Session {
   ) {
     this.#over = new Promise<never>((_, reject) => (this.#left = reject));
     this.#over.catch(() => {});
-    let settle!: () => void;
-    this.gone = new Promise((resolve) => (settle = resolve));
+    this.gone = new Promise((resolve) => {
+      this.#settle = () => {
+        this.#gone = true;
+        resolve();
+      };
+    });
     const started = this.#start(isolator, launch);
     // The isolate's own end, when one was made; nothing to wait for when it never was.
     void started.created.then(
-      (isolate) => isolate.exited.then(settle, settle),
-      () => settle(),
+      (isolate) => isolate.exited.then(this.#settle, this.#settle),
+      () => this.#settle(),
     );
     this.ready = started.ready;
     this.ready.catch(() => {});
@@ -200,12 +212,19 @@ export class Session {
     this.end = end;
     this.#module = null;
     this.#left(new PluginEndedError(end));
+    setTimeout(() => {
+      if (this.#gone) return;
+      this.stuck = true;
+      this.hooks.log('warn', 'it was ended and still runs');
+      this.#settle();
+    }, GONE_MS);
     this.hooks.ended(end);
   }
 
   #kill(end: SessionEnd): Promise<void> {
     this.#finish(end);
-    return this.#terminate(this.#created).then(() => this.gone);
+    void this.#terminate(this.#created);
+    return this.gone;
   }
 
   /** Whether the plugin's module has this function. Known once it is ready. */

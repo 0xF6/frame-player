@@ -68,4 +68,10 @@ export const grantPluginOrigin = (id: string, address: string): Promise<string[]
 export const revokePluginOrigin = (id: string, origin: string): Promise<string[]> => ask('revokeOrigin', (h) => h.revokeOrigin(id, origin));
 /** The `Cookie` header of the plugin's own session for `url`, for mpv; null for none. */
 export const pluginCookieHeader = (id: string, url: string): Promise<string | null> => ask('cookieHeader', (h) => h.cookieHeader(id, url));
+/** Where its pictures are asked for: the address of one follows, percent-encoded. The host fetches it, and holds every hop to the plugin's addresses. */
+export const pluginPictures = (id: string): Promise<string> => ask('pictures', (h) => h.pictures(id));
+/** The proxy one film of the plugin's is opened through, for mpv's `http-proxy`: every request of the file is held to the plugin's addresses there. */
+export const pluginFilmProxy = (id: string): Promise<string> => ask('filmProxy', (h) => h.filmProxy(id));
+/** Why either was refused since the last time, for the plugin's own log. */
+export const pluginRefusals = (id: string): Promise<string[]> => ask('refusals', (h) => h.refusals(id));
 export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.capabilities());

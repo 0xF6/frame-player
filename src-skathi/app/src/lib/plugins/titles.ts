@@ -11,12 +11,14 @@
  */
 import type { NamedTitle } from '$lib/catalog-match';
 
+import { cleanLine } from './film';
+
 const MAX_NAME = 200;
 /** The first films, and far enough ahead for one that is only announced. */
 const FIRST_YEAR = 1870;
 const LAST_YEAR = 2200;
 
-const name = (v: unknown): string => (typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, MAX_NAME) : '');
+const name = (v: unknown): string => cleanLine(v, MAX_NAME);
 
 /** What the plugin sent, as a named title; throws when there is no name in it at all. */
 export function readNamedTitle(args: unknown): NamedTitle {

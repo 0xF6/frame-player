@@ -43,7 +43,7 @@
     onclick={() => surface.fire(node, 'press')}
   >
     <span class="pcard-pic" style="width: {cells.picture.width}px; height: {cells.picture.height}px">
-      <Picture src={p.image} width={cells.picture.width} height={cells.picture.height} name={row ? '' : p.title} />
+      <Picture src={surface.pictureAt(p.image)} width={cells.picture.width} height={cells.picture.height} name={row ? '' : p.title} />
       {#if p.badge}<span class="pcard-badge">{p.badge}</span>{/if}
       {#if p.watched}<span class="pcard-seen"><Glyph name="check" size={13} /></span>{/if}
       {#if done > 0 && !p.watched}

@@ -18,6 +18,7 @@
   import {
     canIsolate, installPluginFromFile, loadDevFolder, manager, mayRun, noteGesture, plugins, refreshPlugins, removePlugin,
     revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
+    logRefusals,
   } from '$lib/plugins/runtime.svelte';
   import type { Permission, PluginRecord } from '$lib/plugins/types';
   import { pluginDescription, pluginName } from '$lib/plugins/words';
@@ -65,6 +66,8 @@
     logShown = logShown === id ? null : id;
     log = logShown ? pluginLog(id) : '';
     copied = false;
+    // What the host refused it since: there once the host has answered.
+    if (logShown) void logRefusals(id).then(() => logShown === id && (log = pluginLog(id)));
   }
 
   async function copyLog() {

@@ -21,6 +21,8 @@ export interface SurfaceOptions {
   post: (event: SurfaceEvent) => void;
   /** Whether the plugin may show a picture from this address. */
   allowedImage: (url: string) => boolean;
+  /** Where the page loads that picture from; without it, from where it is. */
+  pictureAt?: (url: string) => string | null;
   /** The surface stopped: its stream was broken or over a limit. Nothing more is drawn or sent. */
   onstop?: (fault: WireFault, detail: string) => void;
 }
@@ -58,6 +60,12 @@ export class Surface {
 
   get dropped(): Dropped {
     return this.tree.dropped;
+  }
+
+  /** The address an `<img>` is given for a picture of the plugin's, or null for none. */
+  pictureAt(src: unknown): string | null {
+    if (typeof src !== 'string' || !src) return null;
+    return this.#options.pictureAt ? this.#options.pictureAt(src) : src;
   }
 
   apply(buffer: unknown): void {

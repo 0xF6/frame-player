@@ -72,7 +72,7 @@ export class FakeIsolator implements IsolatorLike {
 
   constructor(public plugin: () => FakePlugin = () => ({ fpStart: () => ({}) })) {}
 
-  supports() {
+  supports(_level?: string): { available: boolean; reason?: string } {
     return this.available ? { available: true } : { available: false, reason: 'not on this system' };
   }
 

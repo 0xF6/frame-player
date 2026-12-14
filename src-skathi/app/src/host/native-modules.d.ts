@@ -444,6 +444,12 @@ declare module 'native:plugins' {
   export function revokeOrigin(id: string, origin: string): Promise<string[]>;
   /** The `Cookie` header of the plugin's session for `url`, or null; rejects for an address it may not reach. */
   export function cookieHeader(id: string, url: string): Promise<string | null>;
+  /** Where the plugin's pictures are asked for (`plugins::gate`): a picture's address follows, percent-encoded. */
+  export function pictures(id: string): Promise<string>;
+  /** The proxy one film of the plugin's is opened through, for mpv's `http-proxy`. */
+  export function filmProxy(id: string): Promise<string>;
+  /** Why pictures and films of the plugin's were refused since the last time this was asked. */
+  export function refusals(id: string): Promise<string[]>;
   /** What this build decodes, by FFmpeg's codec names. */
   export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;
 }

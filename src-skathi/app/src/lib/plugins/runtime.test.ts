@@ -66,6 +66,9 @@ const host: PluginHost = {
   setLevel: async (id, level) => void (find(id).level = level),
   setPermission: async () => {},
   cookieHeader: async () => cookie,
+  pictures: async (id) => `http://127.0.0.1:9/p/${id}/`,
+  filmProxy: async () => 'http://fp:ticket@127.0.0.1:9',
+  refusals: async () => [],
   devFolder: async () => structuredClone(next),
 };
 
@@ -547,3 +550,27 @@ it('opens the player’s catalog from its page alone, and hears nothing of what 
   expect(raised).toMatchObject([{ title: 'A film', year: 1950 }]);
 });
 
+
+it('keeps its own words over a change of the language', async () => {
+  const before = host.source;
+  host.source = async (id) => ({ code: 'code', hash: find(id).hash, locales: { en: { hi: 'Hello' }, ru: { hi: 'Привет' } } });
+  const { setLocale } = await import('$lib/i18n.svelte');
+  Object.assign(document, { documentElement: { setAttribute() {} } });
+  try {
+    isolator.plugin = () => guest({ fpLocale: () => undefined });
+    await manager.ensure(ID);
+    setLocale('ru');
+    await settle();
+    expect(now().calls.filter(([n]) => n === 'fpLocale').at(-1)?.[1]).toEqual(['ru', { hi: 'Привет' }]);
+  } finally {
+    host.source = before;
+    setLocale('en');
+  }
+});
+
+it('draws pictures from the host’s own address, never from theirs', async () => {
+  await openPluginSection(ID, 'home');
+  await settle();
+  const at = views[0].options.pictureAt('https://media.example.org/a b.jpg?t=1');
+  expect(at).toBe(`http://127.0.0.1:9/p/${ID}/https%3A%2F%2Fmedia.example.org%2Fa%20b.jpg%3Ft%3D1`);
+});

@@ -26,6 +26,11 @@ import type { Level, Manifest, Permission, PluginRecord } from './types';
 const MIB = 1024 * 1024;
 const MEMORY: Record<Level, number> = { vm: 64 * MIB, process: 192 * MIB };
 const TASK_MS = 2000;
+/**
+ * The helper's JIT, off by default. On while argon-chat/skathi#450 stands: without one, calling
+ * something that is not a function kills the helper. Goes when a pin has the fix.
+ */
+const JIT_AT_PROCESS = true;
 
 /** Standard modules that compute and reach nothing. */
 export const PURE_MODULES = [
@@ -49,6 +54,7 @@ export interface Grants {
   net?: { fetch: string[]; cookies: 'own'; cache: true };
   limits: { memory: number; taskTime: number };
   wasm: false;
+  jit?: true;
   /** The functions of `host:player` this plugin gets. */
   player: PlayerCall[];
 }
@@ -117,6 +123,7 @@ export function grantsOf(record: PluginRecord): Grants {
     ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const } } : {}),
     limits: { memory: MEMORY[level], taskTime: TASK_MS },
     wasm: false,
+    ...(level === 'process' && JIT_AT_PROCESS ? { jit: true as const } : {}),
     player: playerCalls(manifest),
   };
 }

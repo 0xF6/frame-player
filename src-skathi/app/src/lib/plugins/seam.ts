@@ -26,6 +26,12 @@ export interface PluginHost {
   setPermission(id: string, permission: Permission, on: boolean): Promise<void>;
   /** The `Cookie` header of the plugin's own jar for an address; null for none. */
   cookieHeader(id: string, url: string): Promise<string | null>;
+  /** Where its pictures are asked for: the address of one follows, percent-encoded. */
+  pictures(id: string): Promise<string>;
+  /** mpv's `http-proxy` for one film of its. */
+  filmProxy(id: string): Promise<string>;
+  /** Why pictures and films were refused since this was last asked, in words for its author. */
+  refusals(id: string): Promise<string[]>;
   /** Installs a folder in place, for whoever is writing the plugin in it. */
   devFolder(path: string): Promise<unknown>;
 }
@@ -63,6 +69,7 @@ export interface CreateOptions {
   net?: { fetch: readonly string[]; cookies: 'own'; cache: true };
   limits: { memory: number; taskTime: number };
   wasm: false;
+  jit?: true;
   expose: { player: HostFunctions };
 }
 
@@ -97,6 +104,8 @@ export interface SurfaceOptions {
   post(event: SurfaceEvent): void;
   /** Whether a picture at this address may be drawn for this plugin. */
   allowedImage(url: string): boolean;
+  /** Where the page loads that picture from: never the address itself, which would be fetched with the page's own network. */
+  pictureAt(url: string): string | null;
   /** Its stream was broken or over a limit: nothing more is drawn or sent. */
   onstop?(fault: string, detail: string): void;
 }

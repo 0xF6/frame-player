@@ -12,19 +12,25 @@
  *   and a start under way asks again after every wait whether the plugin may still run.
  * - **One isolate of a plugin at a time**: the next is made when the last is gone, because both
  *   would write one partition.
+ * - **No more at once than the engine has room for** (`AT_ONCE`): one more ends the one unheld
+ *   longest, rather than failing to start.
+ * - **One that ran out of time or memory at `vm` runs in a process of its own from then on**, for as
+ *   long as the player runs: there the system ends it, where at `vm` a loop over host constructors
+ *   outlives its own end (argon-chat/skathi#443).
  *
  * No runes and no host, like `session.ts`.
  */
 import { PluginEndedError, Session, type EndReason, type Launch, type SessionEnd } from './session';
 import type { IsolatorLike } from './seam';
+import type { Level } from './types';
 
 export const IDLE_MS = 5 * 60_000;
 export const RESTARTS = 3;
 export const RESTART_WINDOW_MS = 10 * 60_000;
 /** Before each of them: a plugin that falls at once does not spend its three in a second. */
 const RESTART_DELAY_MS = [0, 1000, 5000];
-/** How long the next isolate waits for the last one to be gone. */
-const GONE_MS = 10_000;
+/** Isolates Skathi has room for, by level. */
+export const AT_ONCE: Record<Level, number> = { vm: 16, process: 8 };
 
 const AGAIN = new Set<EndReason>(['timeout', 'memory', 'crashed', 'silent', 'flood']);
 
@@ -37,8 +43,8 @@ export interface ManagerDeps {
   isolator(): IsolatorLike | null;
   /** Whether this plugin may run now: installed, agreed to, on. */
   mayRun(id: string): boolean;
-  /** Its code and its grants, read for each start. */
-  launch(id: string): Promise<Launch>;
+  /** Its code and its grants, read for each start. `apart`: in a process of its own, whatever the viewer chose. */
+  launch(id: string, apart: boolean): Promise<Launch>;
   message(id: string, data: unknown): void;
   log(id: string, level: 'info' | 'warn' | 'error', text: string): void;
   /** Null: neither running nor failed. */
@@ -56,6 +62,12 @@ interface Entry {
   idle: ReturnType<typeof setTimeout> | undefined;
   again: ReturnType<typeof setTimeout> | undefined;
   restarts: number[];
+  /** The level of the session. */
+  level: Level;
+  /** It ran out of time or memory, or did not go when ended, at `vm`. */
+  apart: boolean;
+  /** When it was last wanted, as a count. */
+  used: number;
   /** Moves on at each stop: a start begun before it does not go on. */
   turn: number;
 }
@@ -64,13 +76,14 @@ const offError = () => new Error('the plugin is off');
 
 export class PluginManager {
   #entries = new Map<string, Entry>();
+  #uses = 0;
 
   constructor(private deps: ManagerDeps) {}
 
   #entry(id: string): Entry {
     let entry = this.#entries.get(id);
     if (!entry) {
-      entry = { session: null, starting: null, gone: Promise.resolve(), holds: new Map(), idle: undefined, again: undefined, restarts: [], turn: 0 };
+      entry = { session: null, starting: null, gone: Promise.resolve(), holds: new Map(), idle: undefined, again: undefined, restarts: [], level: 'vm', apart: false, used: 0, turn: 0 };
       this.#entries.set(id, entry);
     }
     return entry;
@@ -113,17 +126,27 @@ export class PluginManager {
     try {
       const isolator = this.deps.isolator();
       if (!isolator) throw new Error('this build cannot run plugins');
-      await Promise.race([entry.gone, new Promise<void>((resolve) => setTimeout(resolve, GONE_MS))]);
+      await entry.gone;
       still();
-      const launch = await this.deps.launch(id);
+      const launch = await this.deps.launch(id, entry.apart && isolator.supports('process').available);
       still();
+      const { level } = launch.options;
+      // Asked again after each wait, and with nothing awaited between the last answer and the isolate.
+      for (let full = this.#full(id, level); full; full = this.#full(id, level)) {
+        await full;
+        still();
+      }
       session = new Session(isolator, launch, {
         message: (data) => this.deps.message(id, data),
         log: (level, text) => this.deps.log(id, level, text),
         ended: (end) => this.#ended(id, entry, session, end),
       });
-      entry.session = session;
-      entry.gone = session.gone;
+      const made = session;
+      entry.session = made;
+      entry.level = level;
+      entry.gone = made.gone.then(() => {
+        if (made.stuck && level === 'vm') entry.apart = true;
+      });
       await session.ready;
       still();
       this.deps.changed(id, { phase: 'ready' });
@@ -141,6 +164,17 @@ export class PluginManager {
     }
   }
 
+  /** Null when one more isolate fits, else what to wait for: the one unheld longest goes. With none to spare the engine has the last word. */
+  #full(id: string, level: Level): Promise<unknown> | null {
+    const others = [...this.#entries].filter(([other, e]) => other !== id && e.session && e.level === level);
+    if (others.length < AT_ONCE[level]) return null;
+    const idle = others.filter(([, e]) => !e.holds.size).sort(([, a], [, b]) => a.used - b.used);
+    const spare = idle.find(([, e]) => !e.starting);
+    if (spare) return this.stop(spare[0]);
+    // Whoever is still starting was asked for a moment ago: its turn first.
+    return idle.length ? Promise.race(idle.map(([, e]) => e.starting?.catch(() => {}))) : null;
+  }
+
   #ended(id: string, entry: Entry, session: Session | null, end: SessionEnd): void {
     // `session` is null only when a start fails before its constructor returned, which it cannot.
     if (session && entry.session !== session) return;
@@ -151,6 +185,10 @@ export class PluginManager {
       return;
     }
     this.deps.log(id, 'error', `ended: ${end.reason}${end.detail ? ` (${end.detail})` : ''}`);
+    if (entry.level === 'vm' && (end.reason === 'timeout' || end.reason === 'memory') && !entry.apart) {
+      entry.apart = true;
+      this.deps.log(id, 'info', 'runs in a process of its own from its next start on');
+    }
     const now = Date.now();
     entry.restarts = entry.restarts.filter((at) => now - at < RESTART_WINDOW_MS);
     const again = AGAIN.has(end.reason) && entry.holds.size > 0 && entry.restarts.length < RESTARTS && this.deps.mayRun(id);
@@ -223,6 +261,7 @@ export class PluginManager {
 
   /** It was just used: counted from now. */
   #touch(id: string, entry: Entry): void {
+    entry.used = ++this.#uses;
     clearTimeout(entry.idle);
     if (entry.holds.size) return;
     entry.idle = setTimeout(() => {

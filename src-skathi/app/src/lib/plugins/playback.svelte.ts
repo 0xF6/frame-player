@@ -202,11 +202,14 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   if (!allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
   // Its own session with its server, for mpv, which has none. Without one the film may still open.
   const cookie = await Promise.resolve(seam.host?.cookieHeader(id, request.url)).catch(() => null);
+  // Without it nothing is opened: the film would be fetched from wherever its server says.
+  const proxy = await seam.host?.filmProxy(id);
+  if (!proxy) throw new Error('player.open: this build cannot play it');
   const now = pluginById(id);
   // Switched off while the jar was read.
   if (!now || !mayRun(now) || !may(now, 'player.open')) throw new Error('player.open: the plugin is off');
   const headers = withCookies(request.headers, cookie);
-  noteCarried([...Object.values(headers), ...(cookie ? cookie.split('; ') : [])]);
+  noteCarried([proxy, ...Object.values(headers), ...(cookie ? cookie.split('; ') : [])]);
   const film = { plugin: id, source: request.source, key: request.key };
   const source: PluginSource = {
     ...film,
@@ -214,7 +217,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     url: request.url,
     title: request.title,
     session: ++opened,
-    options: loadOptions(request, headers),
+    options: loadOptions(request, headers, proxy),
     start: decideStart(request, ownRecordOf(pluginRef(film)), Date.now()),
     audio: request.audio,
     subtitle: request.subtitle,

@@ -1,10 +1,10 @@
 <script lang="ts">
   /// A plugin's picture in a box whose size is known before it arrives, and what stands there without it.
-  /// Its address was held to the plugin's hosts where it came in (`coerce`, schema.ts).
+  /// `src` is where the page loads it from (`Surface.pictureAt`), not the plugin's word for it.
   import { Glyph, type GlyphName } from './glyph';
 
   interface Props {
-    src: unknown;
+    src: string | null;
     width: number | string;
     height?: number;
     /// Instead of a fixed height.
@@ -18,7 +18,7 @@
   let { src, width, height, ratio, alt = '', name = '', glyph = 'film' }: Props = $props();
 
   let failed = $state<unknown>(null);
-  const shown = $derived(typeof src === 'string' && failed !== src ? src : null);
+  const shown = $derived(failed !== src ? src : null);
   const px = (v: number | string) => (typeof v === 'number' ? `${v}px` : v);
 </script>
 
