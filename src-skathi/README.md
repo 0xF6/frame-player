@@ -51,21 +51,30 @@ library build under `../scripts`, `../scripts/dmg-settings.py`, and `../.prototo
 
 ## Skathi
 
-Skathi 0.12.0 from the registries: `skathi = "0.12"` on the two `skathi` lines of `Cargo.toml`
-(crates.io) and `@skathi-native/runtime` and `@skathi-native/cli` at `0.12.0` in `app/package.json`
-(npm; the CLI ships its CSS checker). The host refuses a payload another Skathi version built, so the
-two numbers move together, and the build scripts hold them to each other (`skathi-version.mjs`,
-`check-payload.mjs`). To move: the version on both `skathi` lines and in `package.json`, `cargo update
--p skathi` (and, for each locked crate the new Skathi asks newer, `cargo update <crate>@<locked version>`),
-`bun install` in `app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs
---refresh-v2` at the repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json`
-snapshots and `THIRD-PARTY-NOTICES.md`. `[patch.crates-io]` carries Skathi's own `async-task` patch, as
-its embedding guide asks; the `skathi-taffy` patch went with the git pin (crates.io's 0.16.1 is the
-same source as the fork's commit it named).
+One pin, `rev` on the `skathi` line of `Cargo.toml`: upstream's master at `1b8e6308` (2026-12-14, 0.13
+unreleased), for the plugins' isolates (`skathi:isolator`). The Rust crate comes from it as a git
+dependency; `scripts/fetch-skathi.mjs` packs `@skathi-native/runtime` and `@skathi-native/cli` from cargo's
+own checkout of the same commit into `app/.skathi/` and builds the CLI's CSS checker there. Master keeps the
+number of its last release (0.12.0), so the number says nothing of the commit: the packed packages carry
+`skathiCommit`, and `skathi-version.mjs installed` holds the installed ones to it.
 
-Until 2026-12-09 Skathi was a git dependency pinned to upstream's master, and `scripts/fetch-skathi.mjs`
-packed the two JS packages from cargo's checkout of the same commit (and built the CSS checker for
-them); both went when 0.12.0 carried everything the pin did. The last pin was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
+To move the pin: change `rev`, and `skathi-taffy` under `[patch.crates-io]` to the commit of Skathi's
+`vendor/taffy` submodule; `cargo update -p skathi` (and, for each locked crate the new Skathi asks newer,
+`cargo update <crate>@<locked version>`); `node src-skathi/scripts/fetch-skathi.mjs --force --update-lock`;
+`bun install` in `app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs --refresh-v2`
+at the repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json` snapshots and
+`THIRD-PARTY-NOTICES.md`. **When 0.13 is released** this goes back to the registries, as it was from 2026-12-09
+to 2026-12-14 (commit `880f74d1` is that move): a version on the `skathi` line and in `package.json`, and
+`fetch-skathi.mjs`, the postinstall copy, the wasm32 target, the CI steps that pack and the `skathi-taffy` patch go.
+
+What the move from 0.12.0 took: the `native-dx12` feature is gone (Windows always draws with Direct3D 12), and
+with it the second `skathi` line; the `async-task` patch went (Skathi asks for 4.8, which has
+the fix, so the patched 4.7.1 is only an "unused patch" warning); the profile's lines for `skathi-gpui-{refineable,sum-tree,collections,util,scheduler}`
+went with those crates; `skathi-taffy` needs its patch, because master's taffy is past the 0.16.1 on crates.io
+under the same number. No line of Rust or of the page changed. `main` begins with
+`skathi::isolator::run_helper_if_requested()`.
+
+Until 2026-12-09 Skathi was pinned the same way; from then to 2026-12-14 it was 0.12.0 from the registries. The last pin before that was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
 `2bd4c632`, `9d8757e3` and `44b05b55` from 2026-12-04, `06671c4e` from 2026-12-03, `fcc2a198` from 2026-12-02, `1b22a3a3` from 2026-12-01
 and `6fad6815` from 2026-11-30; no crate asked newer and `vendor/taffy` unchanged at the last move). Since `fcc2a198` a
 context menu's level takes its look as an object (backdrop, corner, shadow) rather than a backdrop: `host/popup-menu.ts`.
@@ -496,8 +505,8 @@ JavaScriptCore's MAP_JIT alike (the file says how that was measured).
 Compiled and run on Windows for the first time on 2026-11-24 (beta.3). The crate built with no
 error and no warning; `cargo clippy` warns 8 times (KNOWN-ISSUES.md).
 
-1. `bun install --frozen-lockfile` in `app/`: the page's packages, Skathi's from npm at the crate's
-   version. (Until 0.12 they were packed from a git pin by `fetch-skathi.mjs`, KNOWN-ISSUES 5.)
+1. `node src-skathi/scripts/fetch-skathi.mjs`, then `bun install --frozen-lockfile` in `app/`: the page's
+   packages, Skathi's packed from the pinned commit (KNOWN-ISSUES 5).
 2. `FP_VERSION=2.0.0-beta.N bun run payload` in `app/` ("The version of a build" above; nothing is
    installed at the repository root for it: the page and its `tsconfig` are the app's own).
 3. `cargo build --release` in `src-skathi/`, with clang-cl on `PATH` for Skathi's C++ parts. The
