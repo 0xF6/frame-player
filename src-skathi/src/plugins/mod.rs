@@ -1,0 +1,850 @@
+//! Plugins: packages of somebody else's code the viewer installs into the player, kept in the data
+//! folder's `plugins/`, one folder each, named after the plugin's id.
+//!
+//! **Nothing in the player is written for a particular plugin.** The host knows a plugin by its
+//! manifest (`manifest.rs`), keeps its package (`package.rs`), keeps what the viewer decided about it
+//! (`state.rs`) and answers, for a plugin that is on, what its code cannot do for itself: two small
+//! stores of its own (`values.rs`, under `plugin-data/<id>/`) and secrets in the system's store
+//! (`credentials.rs`, under `plugin.<id>`). The code runs in a Skathi isolate the page makes: the host
+//! hands it over as text and never executes it. Requests are the isolate's own `fetch`, granted from
+//! [`access::Access::patterns`].
+//!
+//! **A plugin that is off does nothing here either.** Every call but the list, the inspection of a
+//! package, the switches and the removal asks the record first: no store, no secret, no cookies for a
+//! plugin the viewer has not switched on, or one that did not declare the permission.
+//!
+//! **Developer mode** (`Store::dev_folder`): a plugin run from its author's folder, never copied, its
+//! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
+//! manifest may name. Choosing the folder is the consent.
+pub mod access;
+pub mod manifest;
+pub mod package;
+pub mod state;
+pub mod values;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::Serialize;
+
+use manifest::{valid_id, Ask, Manifest, Permission, Section};
+use package::{Package, Texts};
+use state::{normal_origin, valid_secret_key, Level, Record, Source, State, MAX_ORIGINS, MAX_SECRETS};
+use values::Values;
+
+const MAX_SECRET: usize = 2 * 1024;
+
+/// Where plugins are kept. The installed player's is [`Store::of_app`]; a test has its own.
+#[derive(Debug, Clone)]
+pub struct Store {
+    /// `<data>/plugins`: a folder per plugin, and `state.json`.
+    pub root: PathBuf,
+    /// `<data>/plugin-data`: a folder per plugin for what it stores, apart from its package so that
+    /// an update replaces the one and keeps the other.
+    pub data: PathBuf,
+}
+
+/// A plugin as the settings list it: its manifest, and what the viewer decided.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Info {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub api: u32,
+    pub author: String,
+    pub description: String,
+    pub hosts: Vec<String>,
+    pub user_hosts: bool,
+    pub permissions: Vec<Asked>,
+    pub sections: Vec<Section>,
+    pub settings: bool,
+    /// The plugin's own mark, the path data of a line glyph in a 24 by 24 box; null without one.
+    pub glyph: Option<String>,
+    /// The package's own words for its name, its description, its sections and its reasons, by language.
+    pub labels: BTreeMap<String, Labels>,
+    pub hash: String,
+    pub enabled: bool,
+    /// The viewer approved exactly these files. False for a folder put there by hand, and for one
+    /// changed since; always true in developer mode.
+    pub approved: bool,
+    pub origins: Vec<String>,
+    pub level: Level,
+    /// Where it was installed from; null for a folder put there by hand and for a package not installed.
+    pub source: Option<Source>,
+    /// What the isolate's `net.fetch` is granted: the hosts and the granted addresses as URLPatterns.
+    pub fetch: Vec<String>,
+    /// Why the folder is not a plugin that can run, in words; the other fields are then the folder's name.
+    pub error: Option<String>,
+}
+
+/// A permission of the manifest, and whether the plugin has it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Asked {
+    #[serde(flatten)]
+    pub ask: Ask,
+    pub granted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Labels {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub sections: BTreeMap<String, String>,
+    /// By the key a permission's `reason` names.
+    pub reasons: BTreeMap<String, String>,
+}
+
+/// A package looked at before it is installed: what it is, and what it would replace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspection {
+    pub plugin: Info,
+    pub installed: Option<Info>,
+}
+
+/// The code of a plugin that is on, for the page to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Code {
+    pub main: String,
+    pub locales: BTreeMap<String, Texts>,
+    pub hash: String,
+}
+
+fn labels_of(locales: &BTreeMap<String, Texts>, manifest: &Manifest) -> BTreeMap<String, Labels> {
+    locales
+        .iter()
+        .map(|(lang, texts)| {
+            let sections = manifest.sections.iter().filter_map(|s| Some((s.id.clone(), texts.get(&format!("section.{}", s.id))?.clone()))).collect();
+            let reasons = manifest.permissions.iter().filter_map(|p| p.reason.as_ref()).filter_map(|key| Some((key.clone(), texts.get(key)?.clone()))).collect();
+            (lang.clone(), Labels { name: texts.get("manifest.name").cloned(), description: texts.get("manifest.description").cloned(), sections, reasons })
+        })
+        .collect()
+}
+
+fn info_of(package: &Package, record: Option<&Record>) -> Info {
+    let m = &package.manifest;
+    let hash = package.hash();
+    let approved = record.is_some_and(|r| r.approved == hash || r.dev().is_some());
+    // What was granted says nothing of files nobody approved.
+    let granted = record.filter(|_| approved);
+    Info {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        version: m.version.clone(),
+        api: m.api,
+        author: m.author.clone(),
+        description: m.description.clone(),
+        hosts: m.hosts.clone(),
+        user_hosts: m.user_hosts,
+        permissions: m.permissions.iter().map(|ask| Asked { ask: ask.clone(), granted: granted.is_some_and(|r| r.may(ask.name)) }).collect(),
+        sections: m.sections.clone(),
+        settings: m.settings,
+        glyph: (!m.glyph.is_empty()).then(|| m.glyph.clone()),
+        labels: labels_of(&package.locales(), m),
+        enabled: approved && record.is_some_and(|r| r.enabled),
+        approved,
+        origins: record.map(|r| r.origins.clone()).unwrap_or_default(),
+        level: record.map(|r| r.level).unwrap_or_default(),
+        source: record.and_then(|r| r.source.clone()),
+        fetch: granted.map(|r| r.access().patterns()).unwrap_or_default(),
+        hash,
+        error: None,
+    }
+}
+
+/// One change at a time, whichever store it is for: a test's stores take turns with the same lock.
+/// Never held over the system's secret store, which can wait on a prompt.
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn locked() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Store {
+    pub fn of_app() -> Store {
+        let data = crate::commands::data_dir();
+        Store { root: data.join("plugins"), data: data.join("plugin-data") }
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.root.join("state.json")
+    }
+
+    fn state(&self) -> State {
+        let _held = locked();
+        State::load(&self.state_file())
+    }
+
+    fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
+        let _held = locked();
+        let mut state = State::load(&self.state_file());
+        let out = f(&mut state)?;
+        state.save(&self.state_file())?;
+        Ok(out)
+    }
+
+    fn dir_of(&self, id: &str) -> Result<PathBuf, String> {
+        // The id becomes a path and the name of a keychain service: nothing but a checked id gets that far.
+        valid_id(id).then(|| self.root.join(id)).ok_or_else(|| format!("not a plugin id: {id}"))
+    }
+
+    /// The package a record is of: the author's folder in developer mode, its own folder otherwise.
+    fn package(&self, id: &str, record: Option<&Record>) -> Result<Package, String> {
+        let dir = self.dir_of(id)?;
+        let dev = record.and_then(Record::dev);
+        let package = Package::read_dir(dev.unwrap_or(&dir), dev.is_some())?;
+        if package.manifest.id != id {
+            return Err(format!("the folder is for {id} and its plugin is {}: a plugin's folder carries its id", package.manifest.id));
+        }
+        Ok(package)
+    }
+
+    /// The record of a plugin that may act now.
+    fn active(&self, id: &str) -> Result<Record, String> {
+        allowed(&self.state(), id, None)
+    }
+
+    /// The same, for a plugin that also declared `permission` and has it.
+    fn allowed(&self, id: &str, permission: Permission) -> Result<Record, String> {
+        allowed(&self.state(), id, Some(permission))
+    }
+
+    /// Every folder of the plugins folder, a plugin or not (one that cannot be read is listed with
+    /// the reason, so a viewer who put it there sees why nothing came of it), and the plugins in
+    /// developer mode.
+    pub fn list(&self) -> Vec<Info> {
+        let state = self.state();
+        let mut names: Vec<String> = std::fs::read_dir(&self.root)
+            .map(|entries| entries.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.retain(|n| !n.starts_with('.'));
+        names.extend(state.plugins.iter().filter(|(_, r)| r.dev().is_some()).map(|(id, _)| id.clone()));
+        names.sort();
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| {
+                let record = state.plugins.get(&name);
+                match self.package(&name, record) {
+                    Ok(package) => info_of(&package, record),
+                    Err(error) => Info { id: name.clone(), name, source: record.and_then(|r| r.source.clone()), error: Some(error), ..Info::default() },
+                }
+            })
+            .collect()
+    }
+
+    /// A package at `path` (a `.fpplugin` file or a folder), read and not installed.
+    pub fn inspect(&self, path: &Path) -> Result<Inspection, String> {
+        let package = Package::read(path)?;
+        let id = &package.manifest.id;
+        let record = self.state().plugins.remove(id);
+        let installed = record.as_ref().and_then(|r| self.package(id, Some(r)).ok()).map(|p| info_of(&p, record.as_ref()));
+        // What is asked about is this package: whether the one installed was approved says nothing of it.
+        Ok(Inspection { plugin: info_of(&package, None), installed })
+    }
+
+    /// Installs the package at `path`, which must still be the one the viewer was shown (`hash`,
+    /// from [`Store::inspect`]). Installing is approving: the sheet they confirmed named its hosts
+    /// and its permissions. A new plugin is installed switched off; an update keeps the switch, the
+    /// level, the store and the granted addresses. It takes the place of one in developer mode.
+    pub fn install(&self, path: &Path, hash: &str) -> Result<Info, String> {
+        let package = Package::read(path)?;
+        if package.hash() != hash {
+            return Err("the package changed since it was looked at".into());
+        }
+        speaks(&package.manifest)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let dir = self.dir_of(&package.manifest.id)?;
+        let record = self.change(|s| {
+            package.write_to(&dir)?;
+            s.approve(&package.manifest, hash);
+            let record = s.plugins.entry(package.manifest.id.clone()).or_default();
+            record.enabled &= record.dev().is_none();
+            record.source = Some(Source::File { name });
+            Ok(record.clone())
+        })?;
+        Ok(info_of(&package, Some(&record)))
+    }
+
+    /// Runs a plugin from its author's folder, switched on. Called again for the same folder it
+    /// reads the manifest again. Refused for a plugin that is installed: its store and its secrets
+    /// would be handed to other files under the same name.
+    pub fn dev_folder(&self, path: &Path) -> Result<Info, String> {
+        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let package = Package::read_dir(&path, true)?;
+        speaks(&package.manifest)?;
+        let id = package.manifest.id.clone();
+        let dir = self.dir_of(&id)?;
+        let record = self.change(|s| {
+            if dir.exists() {
+                return Err(format!("the plugin {id} is installed: remove it to run it from a folder"));
+            }
+            s.approve(&package.manifest, &package.hash());
+            let record = s.plugins.entry(id).or_default();
+            record.enabled = true;
+            record.source = Some(Source::Dev { path });
+            Ok(record.clone())
+        })?;
+        Ok(info_of(&package, Some(&record)))
+    }
+
+    /// Switches a plugin on or off. On, `hash` is the package the viewer agreed to: the files on
+    /// disk must still be it, and it becomes the approved one (a folder put there by hand is
+    /// approved here, by the same sheet an installation shows).
+    pub fn set_enabled(&self, id: &str, on: bool, hash: &str) -> Result<Info, String> {
+        if !on {
+            // Off whatever became of the files: a package that cannot be read is still switched off.
+            self.change(|s| {
+                if let Some(record) = s.plugins.get_mut(id) {
+                    record.enabled = false;
+                }
+                Ok(())
+            })?;
+            return self.list().into_iter().find(|p| p.id == id).ok_or_else(|| "no such plugin".into());
+        }
+        let package = self.package(id, self.state().plugins.get(id))?;
+        let record = self.change(|s| {
+            speaks(&package.manifest)?;
+            if package.hash() != hash && s.plugins.get(id).and_then(Record::dev).is_none() {
+                return Err("the plugin's files changed since they were looked at".into());
+            }
+            s.approve(&package.manifest, &package.hash());
+            let record = s.plugins.entry(id.to_string()).or_default();
+            record.enabled = true;
+            Ok(record.clone())
+        })?;
+        Ok(info_of(&package, Some(&record)))
+    }
+
+    /// The level the plugin's next isolate runs at.
+    pub fn set_level(&self, id: &str, level: Level) -> Result<(), String> {
+        self.change(|s| {
+            s.plugins.get_mut(id).ok_or("no such plugin")?.level = level;
+            Ok(())
+        })
+    }
+
+    /// The viewer's answer about a permission the plugin marked optional.
+    pub fn set_permission(&self, id: &str, permission: Permission, on: bool) -> Result<(), String> {
+        let package = self.package(id, self.state().plugins.get(id))?;
+        self.change(|s| {
+            let record = allowed(s, id, None)?;
+            if record.dev().is_none() && package.hash() != record.approved {
+                return Err("the plugin's files changed since they were approved".into());
+            }
+            if !package.manifest.permissions.iter().any(|p| p.name == permission && p.optional) {
+                return Err("the plugin does not ask for this as an optional permission".into());
+            }
+            let held = &mut s.plugins.get_mut(id).ok_or("no such plugin")?.permissions;
+            held.retain(|p| *p != permission);
+            if on {
+                held.push(permission);
+            }
+            Ok(())
+        })
+    }
+
+    /// Removes a plugin and everything kept for it: its package (never an author's folder), its
+    /// stores, its secrets, what was granted to it. May block on the system's secret store. Its
+    /// partition is the caller's to delete (`plugins_module.rs`): only a running app has any.
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let dir = self.dir_of(id)?;
+        let record = self.change(|s| {
+            for folder in [&dir, &self.data.join(id)] {
+                match std::fs::remove_dir_all(folder) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("removing the plugin: {e}")),
+                    _ => {}
+                }
+            }
+            Ok(s.plugins.remove(id))
+        })?;
+        for key in record.map(|r| r.secrets).unwrap_or_default() {
+            // A secret that cannot be removed does not keep the plugin installed.
+            if let Err(e) = crate::credentials::delete(&secret_store(id), &key) {
+                eprintln!("[plugins] {id}: a secret was not removed: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The code to run: only for a plugin that is on, and only while its files are the approved
+    /// ones. In developer mode the files as they are now, whose manifest becomes the record.
+    pub fn source(&self, id: &str) -> Result<Code, String> {
+        let record = self.active(id)?;
+        let package = self.package(id, Some(&record))?;
+        let hash = package.hash();
+        if hash != record.approved {
+            if record.dev().is_none() {
+                return Err("the plugin's files changed since they were approved".into());
+            }
+            speaks(&package.manifest)?;
+            self.change(|s| {
+                allowed(s, id, None)?;
+                s.approve(&package.manifest, &hash);
+                Ok(())
+            })?;
+        }
+        Ok(Code { main: package.script().to_string(), locales: package.locales(), hash })
+    }
+
+    /// Lets a plugin reach an address the viewer gave it. The page asks the viewer first, in the
+    /// player's own words; here only a plugin whose approved manifest says `userHosts` is granted any.
+    pub fn grant_origin(&self, id: &str, address: &str) -> Result<Vec<String>, String> {
+        let origin = normal_origin(address)?;
+        self.change(|s| {
+            allowed(s, id, Some(Permission::Net))?;
+            let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
+            if !record.user_hosts {
+                return Err("this plugin did not ask for addresses of the viewer's".into());
+            }
+            if !record.origins.contains(&origin) {
+                if record.origins.len() >= MAX_ORIGINS {
+                    return Err(format!("no more than {MAX_ORIGINS} addresses for a plugin"));
+                }
+                record.origins.push(origin);
+            }
+            Ok(record.origins.clone())
+        })
+    }
+
+    pub fn revoke_origin(&self, id: &str, origin: &str) -> Result<Vec<String>, String> {
+        self.change(|s| {
+            let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
+            record.origins.retain(|o| o != origin);
+            Ok(record.origins.clone())
+        })
+    }
+
+    /// Whether the plugin's cookies may go to `address`: one it may reach itself.
+    pub fn may_reach(&self, id: &str, address: &str) -> Result<(), String> {
+        let url = reqwest::Url::parse(address).map_err(|e| format!("not an address: {e}"))?;
+        self.allowed(id, Permission::Net)?.access().check(&url).map(|_| ())
+    }
+
+    /// Reads or changes one of the plugin's stores, the record asked under the same lock: a plugin
+    /// removed meanwhile does not get its folder back.
+    fn values<R>(&self, id: &str, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
+        let _held = locked();
+        allowed(&State::load(&self.state_file()), id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
+        self.dir_of(id)?;
+        let dir = self.data.join(id);
+        let mut values = Values::load(&dir, synced)?;
+        let out = f(&mut values)?;
+        if change {
+            values.save(&dir)?;
+        }
+        Ok(out)
+    }
+
+    pub fn store_get(&self, id: &str, synced: bool, key: &str) -> Result<Option<String>, String> {
+        self.values(id, synced, false, |v| Ok(v.get(key).map(str::to_string)))
+    }
+
+    pub fn store_set(&self, id: &str, synced: bool, key: &str, value: String) -> Result<(), String> {
+        self.values(id, synced, true, |v| v.set(key, value))
+    }
+
+    pub fn store_remove(&self, id: &str, synced: bool, key: &str) -> Result<(), String> {
+        self.values(id, synced, true, |v| {
+            v.remove(key);
+            Ok(())
+        })
+    }
+
+    pub fn store_all(&self, id: &str, synced: bool) -> Result<BTreeMap<String, String>, String> {
+        self.values(id, synced, false, |v| Ok(v.all().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+    }
+
+    /// A secret of the plugin's, from the system's store. May block (a keychain prompt).
+    pub fn secret_get(&self, id: &str, key: &str) -> Result<Option<String>, String> {
+        check_secret_key(key)?;
+        // One the record does not name is not asked for: the keychain is slow, and may prompt.
+        if !self.allowed(id, Permission::Secrets)?.secrets.iter().any(|k| k == key) {
+            return Ok(None);
+        }
+        crate::credentials::get(&secret_store(id), key)
+    }
+
+    pub fn secret_set(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
+        check_secret_key(key)?;
+        if value.len() > MAX_SECRET {
+            return Err(format!("a secret holds {} KiB", MAX_SECRET / 1024));
+        }
+        // The name is recorded first: a secret the record does not know would outlive the plugin.
+        self.change(|s| {
+            allowed(s, id, Some(Permission::Secrets))?;
+            let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
+            if !record.secrets.iter().any(|k| k == key) {
+                if record.secrets.len() >= MAX_SECRETS {
+                    return Err(format!("no more than {MAX_SECRETS} secrets for a plugin"));
+                }
+                record.secrets.push(key.to_string());
+            }
+            Ok(())
+        })?;
+        crate::credentials::set(&secret_store(id), key, value)?;
+        // Removed while the system's store was being written: nobody is left to delete this one.
+        if !self.state().plugins.contains_key(id) {
+            crate::credentials::delete(&secret_store(id), key)?;
+            return Err(format!("the plugin {id} is not on"));
+        }
+        Ok(())
+    }
+
+    pub fn secret_remove(&self, id: &str, key: &str) -> Result<(), String> {
+        check_secret_key(key)?;
+        self.allowed(id, Permission::Secrets)?;
+        crate::credentials::delete(&secret_store(id), key)?;
+        self.change(|s| {
+            if let Some(record) = s.plugins.get_mut(id) {
+                record.secrets.retain(|k| k != key);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// The record of a plugin that is on and approved and, with `permission`, has it.
+fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Record, String> {
+    let record = state.active(id).ok_or_else(|| format!("the plugin {id} is not on"))?;
+    match permission {
+        Some(p) if !record.may(p) => Err(format!("the plugin {id} has no permission {}", serde_json::to_string(&p).unwrap_or_default())),
+        _ => Ok(record.clone()),
+    }
+}
+
+fn speaks(manifest: &Manifest) -> Result<(), String> {
+    (manifest.api <= manifest::API).then_some(()).ok_or_else(|| format!("the plugin is written for API {}, this player speaks {}", manifest.api, manifest::API))
+}
+
+fn check_secret_key(key: &str) -> Result<(), String> {
+    valid_secret_key(key).then_some(()).ok_or_else(|| format!("not a secret's name: {key}"))
+}
+
+/// The part of the system's service name a plugin's secrets are filed under (`credentials.rs`).
+fn secret_store(id: &str) -> String {
+    format!("plugin.{id}")
+}
+
+/// What this build of the player can decode, by FFmpeg's own codec names: what a plugin tells a
+/// media server so that the server sends a stream the player can play, and transcodes only what it
+/// cannot. mpv decodes with the same libraries the host links.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    pub video: Vec<String>,
+    pub audio: Vec<String>,
+    pub subtitle: Vec<String>,
+}
+
+pub fn capabilities() -> Capabilities {
+    use ffmpeg_the_third::sys;
+    let mut out = Capabilities::default();
+    let mut cursor: *mut std::ffi::c_void = std::ptr::null_mut();
+    loop {
+        // SAFETY: `av_codec_iterate` walks FFmpeg's static codec table with `cursor` as its place;
+        // what it returns lives for the process, and `avcodec_get_name` answers a static string.
+        let (kind, name) = unsafe {
+            let Some(codec) = sys::av_codec_iterate(&mut cursor).as_ref() else { break };
+            if sys::av_codec_is_decoder(codec) == 0 {
+                continue;
+            }
+            (codec.type_, std::ffi::CStr::from_ptr(sys::avcodec_get_name(codec.id)).to_string_lossy().into_owned())
+        };
+        match kind {
+            sys::AVMediaType::VIDEO => out.video.push(name),
+            sys::AVMediaType::AUDIO => out.audio.push(name),
+            sys::AVMediaType::SUBTITLE => out.subtitle.push(name),
+            _ => {}
+        }
+    }
+    for list in [&mut out.video, &mut out.audio, &mut out.subtitle] {
+        list.sort();
+        list.dedup();
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::package::tests::{temp_dir, zip_of};
+    use super::*;
+
+    const ALL: &str = r#"[{"name":"net"},{"name":"storage","reason":"why.storage"},{"name":"storage.synced"},{"name":"secrets"}]"#;
+
+    fn manifest(id: &str, hosts: &str, user_hosts: bool, permissions: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","name":"Shelf","version":"1.0.0","api":1,"hosts":{hosts},"userHosts":{user_hosts},"permissions":{permissions},"sections":[{{"id":"library","title":"Library"}}]}}"#
+        )
+    }
+
+    fn store(tag: &str) -> (Store, PathBuf) {
+        let dir = temp_dir(tag);
+        (Store { root: dir.join("plugins"), data: dir.join("plugin-data") }, dir)
+    }
+
+    fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
+        let file = dir.join(name);
+        let texts = br#"{"manifest.name":"Polka","section.library":"Biblioteka","why.storage":"Dlya polki"}"#;
+        std::fs::write(&file, zip_of(&[("plugin.json", manifest.as_bytes()), ("main.js", script.as_bytes()), ("locales/ru.json", texts)])).unwrap();
+        file
+    }
+
+    /// Installed and switched on.
+    fn running(store: &Store, dir: &Path, id: &str, user_hosts: bool, permissions: &str) -> String {
+        let hosts = if permissions.contains("\"net\"") { r#"["api.example.com"]"# } else { "[]" };
+        let file = package_file(dir, &format!("{id}.fpplugin"), &manifest(id, hosts, user_hosts, permissions), "1");
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+        store.install(&file, &hash).unwrap();
+        store.set_enabled(id, true, &hash).unwrap();
+        hash
+    }
+
+    #[test]
+    fn a_package_is_installed_off_and_runs_only_once_switched_on() {
+        let (store, dir) = store("install");
+        let id = "org.example.install";
+        let file = package_file(&dir, "a.fpplugin", &manifest(id, r#"["api.example.com"]"#, true, ALL), "1");
+        let seen = store.inspect(&file).unwrap();
+        assert!(seen.installed.is_none() && !seen.plugin.approved && !seen.plugin.enabled && seen.plugin.fetch.is_empty());
+        assert!(seen.plugin.permissions.iter().all(|p| !p.granted));
+        let ru = &seen.plugin.labels["ru"];
+        assert_eq!((ru.name.as_deref(), ru.sections["library"].as_str(), ru.reasons["why.storage"].as_str()), (Some("Polka"), "Biblioteka", "Dlya polki"));
+
+        assert!(store.install(&file, "not the hash").is_err());
+        let info = store.install(&file, &seen.plugin.hash).unwrap();
+        assert!(info.approved && !info.enabled);
+        assert_eq!(info.source, Some(Source::File { name: "a.fpplugin".into() }));
+        assert_eq!(info.fetch, ["https://api.example.com/*"]);
+        assert_eq!(store.list(), vec![info.clone()]);
+        assert!(store.source(id).is_err(), "off: no code is handed out");
+        assert!(store.store_get(id, false, "a").is_err() && store.store_set(id, true, "a", "1".into()).is_err());
+        assert!(store.secret_get(id, "token").is_err() && store.secret_set(id, "token", "x").is_err());
+        assert!(store.may_reach(id, "https://api.example.com/").is_err());
+
+        let on = store.set_enabled(id, true, &info.hash).unwrap();
+        assert!(on.enabled && on.permissions.iter().all(|p| p.granted));
+        assert_eq!(store.source(id).unwrap().main, "1");
+        assert!(store.may_reach(id, "https://api.example.com/stream").is_ok());
+        assert!(store.may_reach(id, "https://example.com/").is_err());
+
+        let off = store.set_enabled(id, false, "").unwrap();
+        assert!(!off.enabled && off.approved);
+        assert!(store.source(id).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_was_not_declared_is_refused() {
+        let (store, dir) = store("declared");
+        let none = "org.example.none";
+        running(&store, &dir, none, false, "[]");
+        for refused in [
+            store.store_get(none, false, "a").map(|_| ()),
+            store.store_all(none, true).map(|_| ()),
+            store.store_set(none, false, "a", "1".into()),
+            store.store_remove(none, true, "a"),
+            store.secret_get(none, "a").map(|_| ()),
+            store.secret_set(none, "a", "1"),
+            store.secret_remove(none, "a"),
+            store.may_reach(none, "https://api.example.com/"),
+            store.grant_origin(none, "http://192.168.1.20").map(|_| ()),
+        ] {
+            assert!(refused.unwrap_err().contains("no permission"));
+        }
+        assert!(!store.data.join(none).exists());
+        let local = "org.example.local";
+        running(&store, &dir, local, false, r#"[{"name":"storage"}]"#);
+        store.store_set(local, false, "a", "1".into()).unwrap();
+        assert!(store.store_set(local, true, "a", "1".into()).is_err(), "the synced store is its own permission");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_optional_permission_waits_for_the_viewer() {
+        let (store, dir) = store("optional");
+        let id = "org.example.optional";
+        running(&store, &dir, id, false, r#"[{"name":"storage"},{"name":"secrets","optional":true}]"#);
+        assert!(store.secret_set(id, "token", "x").is_err());
+        store.set_permission(id, Permission::Secrets, true).unwrap();
+        store.secret_set(id, "token", "x").unwrap();
+        assert!(store.list()[0].permissions.iter().all(|p| p.granted));
+        store.set_permission(id, Permission::Secrets, false).unwrap();
+        assert!(store.secret_get(id, "token").is_err());
+        assert!(store.set_permission(id, Permission::Storage, false).is_err(), "a required one is not switched");
+        assert!(store.set_permission(id, Permission::Playback, true).is_err(), "nor one it never named");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_changed_on_disk_stop_a_plugin_until_they_are_approved() {
+        let (store, dir) = store("changed");
+        let id = "org.example.changed";
+        let hash = running(&store, &dir, id, false, ALL);
+        std::fs::write(store.root.join(id).join("main.js"), "2").unwrap();
+        let listed = &store.list()[0];
+        assert!(!listed.approved && !listed.enabled && listed.hash != hash && listed.fetch.is_empty());
+        assert!(store.source(id).unwrap_err().contains("changed"));
+        assert!(store.set_enabled(id, true, &hash).is_err(), "the old approval is not for these files");
+        assert!(store.set_enabled(id, true, &listed.hash).unwrap().enabled);
+        assert_eq!(store.source(id).unwrap().main, "2");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_folder_put_there_by_hand_is_listed_and_not_approved_and_a_broken_one_says_why() {
+        let (store, dir) = store("byhand");
+        let id = "org.example.byhand";
+        for (folder, of) in [(id, id), ("misnamed", "org.example.other")] {
+            std::fs::create_dir_all(store.root.join(folder)).unwrap();
+            std::fs::write(store.root.join(folder).join("plugin.json"), manifest(of, "[]", false, "[]")).unwrap();
+            std::fs::write(store.root.join(folder).join("main.js"), "1").unwrap();
+        }
+        std::fs::create_dir_all(store.root.join("empty")).unwrap();
+        std::fs::create_dir_all(store.root.join(".incoming-x-1")).unwrap();
+        let list = store.list();
+        assert_eq!(list.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["empty", "misnamed", id]);
+        assert!(list[0].error.as_deref().unwrap().contains("plugin.json"));
+        assert!(list[1].error.as_deref().unwrap().contains("carries its id"));
+        assert!(list[2].error.is_none() && !list[2].approved && !list[2].enabled && list[2].source.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_update_keeps_the_switch_the_level_the_stores_and_the_grants() {
+        let (store, dir) = store("update");
+        let id = "org.example.update";
+        let h1 = running(&store, &dir, id, true, ALL);
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        store.store_set(id, true, "a", "2".into()).unwrap();
+        store.set_level(id, Level::Process).unwrap();
+        assert_eq!(store.grant_origin(id, "http://192.168.1.20:8096/web/").unwrap(), ["http://192.168.1.20:8096"]);
+
+        let v2 = package_file(&dir, "2.fpplugin", &manifest(id, r#"["api.example.com","*.example.net"]"#, true, ALL), "2");
+        let seen = store.inspect(&v2).unwrap();
+        assert_eq!(seen.installed.as_ref().unwrap().hash, h1);
+        assert_eq!(seen.plugin.hosts.len(), 2);
+        let info = store.install(&v2, &seen.plugin.hash).unwrap();
+        assert!(info.enabled && info.approved);
+        assert_eq!(info.level, Level::Process);
+        assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8096/*"]);
+        assert_eq!(store.store_get(id, false, "a").unwrap().as_deref(), Some("1"));
+        assert_eq!(store.store_all(id, true).unwrap()["a"], "2");
+        assert_eq!(store.source(id).unwrap().main, "2");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_address_is_granted_only_to_a_plugin_that_asked_for_the_viewers_and_only_so_many() {
+        let (store, dir) = store("grant");
+        let closed = "org.example.closed";
+        running(&store, &dir, closed, false, ALL);
+        assert!(store.grant_origin(closed, "http://192.168.1.20:8096").unwrap_err().contains("did not ask"));
+        let open = "org.example.open";
+        let hash = running(&store, &dir, open, true, ALL);
+        store.set_enabled(open, false, "").unwrap();
+        assert!(store.grant_origin(open, "http://192.168.1.20:8096").is_err(), "off");
+        store.set_enabled(open, true, &hash).unwrap();
+        assert!(store.grant_origin(open, "ftp://192.168.1.20").is_err());
+        for n in 0..MAX_ORIGINS {
+            store.grant_origin(open, &format!("http://192.168.1.{n}:8096")).unwrap();
+        }
+        assert_eq!(store.grant_origin(open, "http://192.168.1.0:8096").unwrap().len(), MAX_ORIGINS, "granted twice is granted once");
+        assert!(store.grant_origin(open, "http://192.168.1.99:8096").is_err());
+        assert!(store.may_reach(open, "http://192.168.1.0:8096/stream").is_ok());
+        assert_eq!(store.revoke_origin(open, "http://192.168.1.0:8096").unwrap().len(), MAX_ORIGINS - 1);
+        assert!(store.may_reach(open, "http://192.168.1.0:8096/stream").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn removing_a_plugin_removes_everything_kept_for_it() {
+        let (store, dir) = store("remove");
+        let id = "org.example.remove";
+        running(&store, &dir, id, true, ALL);
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        store.secret_set(id, "token", "s3").unwrap();
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
+        assert!(store.secret_set(id, "Bad Key", "x").is_err());
+        assert!(store.secret_set(id, "long", &"x".repeat(MAX_SECRET + 1)).is_err());
+
+        store.remove(id).unwrap();
+        assert!(store.list().is_empty());
+        assert!(!store.data.join(id).exists());
+        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
+        assert!(store.state().plugins.is_empty());
+        assert!(store.store_set(id, false, "a", "1".into()).is_err() && !store.data.join(id).exists());
+        store.remove(id).unwrap();
+        assert!(store.remove("../escape").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_removed_secret_is_forgotten_by_the_record() {
+        let (store, dir) = store("secret");
+        let id = "org.example.secret";
+        running(&store, &dir, id, false, ALL);
+        store.secret_set(id, "token", "a").unwrap();
+        store.secret_set(id, "token", "b").unwrap();
+        assert_eq!(store.state().plugins[id].secrets, ["token"]);
+        store.secret_remove(id, "token").unwrap();
+        assert_eq!(store.secret_get(id, "token").unwrap(), None);
+        assert!(store.state().plugins[id].secrets.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_authors_folder_runs_as_it_is_and_is_never_copied_or_deleted() {
+        let (store, dir) = store("dev");
+        let id = "org.example.dev";
+        let folder = dir.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        let hosts = r#"["http://localhost:8080"]"#;
+        std::fs::write(folder.join("plugin.json"), manifest(id, hosts, false, r#"[{"name":"net"}]"#)).unwrap();
+        std::fs::write(folder.join("main.js"), "1").unwrap();
+        assert!(store.inspect(&folder).is_err(), "plain HTTP is a developer's alone");
+        let info = store.dev_folder(&folder).unwrap();
+        assert!(info.enabled && info.approved && matches!(info.source, Some(Source::Dev { .. })));
+        assert_eq!(info.fetch, ["http://localhost:8080/*"]);
+        assert!(!store.root.join(id).exists());
+
+        std::fs::write(folder.join("main.js"), "2").unwrap();
+        std::fs::write(folder.join("plugin.json"), manifest(id, hosts, false, r#"[{"name":"net"},{"name":"storage"}]"#)).unwrap();
+        let listed = &store.list()[0];
+        assert!(listed.enabled && listed.hash != info.hash);
+        assert!(store.store_set(id, false, "a", "1".into()).is_err(), "not before the new files run");
+        assert_eq!(store.source(id).unwrap().main, "2");
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        store.set_enabled(id, false, "").unwrap();
+        assert!(store.source(id).is_err());
+        assert!(store.dev_folder(&folder).unwrap().enabled);
+
+        store.remove(id).unwrap();
+        assert!(store.list().is_empty() && folder.join("main.js").exists() && !store.data.join(id).exists());
+
+        running(&store, &dir, id, false, "[]");
+        assert!(store.dev_folder(&folder).unwrap_err().contains("installed"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_for_a_later_player_is_shown_and_not_run() {
+        let (store, dir) = store("later");
+        let id = "org.example.later";
+        let text = manifest(id, "[]", false, "[]").replace("\"api\":1", "\"api\":2");
+        let file = package_file(&dir, "a.fpplugin", &text, "1");
+        let seen = store.inspect(&file).unwrap();
+        assert_eq!(seen.plugin.api, 2);
+        assert!(store.install(&file, &seen.plugin.hash).unwrap_err().contains("API 2"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_build_says_what_it_decodes() {
+        let found = capabilities();
+        assert!(found.video.iter().any(|c| c == "h264"), "{:?}", found.video);
+        assert!(found.audio.iter().any(|c| c == "aac"), "{:?}", found.audio);
+        assert!(found.subtitle.iter().any(|c| c == "subrip" || c == "ass"), "{:?}", found.subtitle);
+    }
+}

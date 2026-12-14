@@ -39,6 +39,7 @@ library build under `../scripts`, `../scripts/dmg-settings.py`, and `../.prototo
 | `src/catalog.rs`, `src/catalog_module.rs` | `native:catalog`: the catalog, as version 1 has it (`.claude/rules/catalog.md`, which holds for both): `catalog.rs` is version 1's file without Tauri (the metadata proxy's trending, search and details, the remote configuration, the release search over Torznab or the jacred API and its filtering, a release's `.torrent`, the update check), `catalog_module.rs` the module, which also asks a web video's own site for its title (`oembed.rs`, YouTube and Vimeo, for the watch history). Every call is started and answered with the module's `done` event on `net_runtime.rs`, as `native:torrents`'s are. A `.torrent` fetched for a release is cached where adding a torrent looks first (`torrent::cache_metadata`). `chost:` and `clog` of `FPUI_GLASS_SEQ` drive the page's own path |
 | `src/opensubtitles.rs`, `src/subtitles_module.rs`, `src/credentials.rs` | `native:subtitles`: subtitle search on OpenSubtitles, as version 1 has it (`.claude/rules/tracks-and-subtitles.md`, which holds for both): `opensubtitles.rs` is version 1's file without Tauri (the key's lookup order, the hash search then the title, the account, a download beside the video, deleting a file it downloaded), `subtitles_module.rs` the module, `credentials.rs` the session and the remembered password in the login keychain or the Credential Manager under `app.frameplayer2.opensubtitles` (a run with `FPUI_DATA_DIR` under a service of its own). Every call to the API is started and answered with the module's `done` event on `net_runtime.rs`; a failure carries `kind` (`quota` for a spent day's allowance) and `reset` beside its words. The key: `opensubtitles.key` in the data folder, then `src-skathi/.opensubtitles-key` (ignored; debug builds), then `FP_OPENSUBTITLES_KEY` at build time (`release-v2.yml`) |
 | `src/ytdlp.rs` | `native:ytdlp`: yt-dlp, as version 1's commands have it: where it is (the player's own copy in the data folder's `bin/` first, then `PATH` and the usual places; looked at, never run), downloading that copy from yt-dlp's latest GitHub release with the percent as the `progress` event (checked against the release's `SHA2-256SUMS`, run once beside the copy and only then moved over it), updating it with its own `-U`. The page gives mpv the path (`ytdl_hook-ytdl_path`, `lib/player/ytdlp.svelte.ts`); `PATH` is not changed. On Windows yt-dlp runs without a console window |
+| `src/plugins_module.rs`, `src/plugins/` | Plugins, packages of somebody else's code run in Skathi isolates the page makes (`app/src/host/isolator.ts`). `native:plugins` is the page's: the list, the installation, the viewer's decisions, the code as text, the cookies of a plugin's partition for mpv. `native:pluginapi` is a plugin's: its local store (1 MiB), its synced one (64 KiB, local until there is a sync), its secrets; the caller is known by the isolate's name (`skathi::Caller`), and each module refuses the other's callers. `manifest.rs` reads `plugin.json`, `package.rs` a `.fpplugin` (zip) or a folder, `access.rs` the addresses (`access-vectors.txt`), `state.rs` the record (`plugins/state.json`), `values.rs` the stores (`plugin-data/<id>/`) |
 | `src/import_v1.rs` | `native:importv1`: version 1's data for the import (`docs/v2-beta-release.md`, "Migration"). Finds a copy of version 1 (the installed one; on Windows also a portable copy, by its shell registration or a folder the viewer chooses), says whether it is running (macOS: the bundle identifier among running applications; Windows: its store's `LOCK` cannot be opened unshared), and reads the page's stored `frameplayer.*` entries from a copy of the web view's store: WebKit's SQLite file through the system's `libsqlite3` (macOS), WebView2's LevelDB through `rusty-leveldb` (Windows). The store is never opened in place: its folder is copied into the data folder's `import/<time>/`, the copy is read and deleted. Copies the files: subtitle fonts, the active lines of mpv.conf that this player's file does not set (not those about version 1's own window and folders, such as `wid`, `vo` and `log-file`, nor those that run something, write a file or are not a plain option's name: the whole list is in "Migration"), the viewer's own OpenSubtitles key. What is done with the entries is the page's (`app/src/lib/import-v1/`). `src/import-fixture/` is a store Chromium wrote, for the tests. Not here: the torrents, the OpenSubtitles sign-in |
 | `src/relaunch.rs` | The player started again once this process has ended, the restart an import from version 1 ends with (`mpv.restart`, `host/app.ts` `restartApp`). Skathi's `app.restart` refuses in an embedded host, so the host starts its own executable with `FP_AFTER_EXIT=<pid>`; that process waits first thing in `main` for this one to end. With an update downloaded, the quit applies it and Velopack starts the player instead |
 | `app/src/shell/{Root.svelte,Overrides.svelte,fonts.ts}` | The video surfaces under the page (`Root.svelte`), and where Skathi's page differs from a browser's: the CSS restated for it (`Overrides.svelte`, global rules over the page's classes; KNOWN-ISSUES 10–13), Rubik's `unicode-range` faces loaded at start (`fonts.ts`) |
@@ -51,21 +52,30 @@ library build under `../scripts`, `../scripts/dmg-settings.py`, and `../.prototo
 
 ## Skathi
 
-Skathi 0.12.0 from the registries: `skathi = "0.12"` on the two `skathi` lines of `Cargo.toml`
-(crates.io) and `@skathi-native/runtime` and `@skathi-native/cli` at `0.12.0` in `app/package.json`
-(npm; the CLI ships its CSS checker). The host refuses a payload another Skathi version built, so the
-two numbers move together, and the build scripts hold them to each other (`skathi-version.mjs`,
-`check-payload.mjs`). To move: the version on both `skathi` lines and in `package.json`, `cargo update
--p skathi` (and, for each locked crate the new Skathi asks newer, `cargo update <crate>@<locked version>`),
-`bun install` in `app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs
---refresh-v2` at the repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json`
-snapshots and `THIRD-PARTY-NOTICES.md`. `[patch.crates-io]` carries Skathi's own `async-task` patch, as
-its embedding guide asks; the `skathi-taffy` patch went with the git pin (crates.io's 0.16.1 is the
-same source as the fork's commit it named).
+One pin, `rev` on the `skathi` line of `Cargo.toml`: upstream's master at `1b8e6308` (2026-12-14, 0.13
+unreleased), for the plugins' isolates (`skathi:isolator`). The Rust crate comes from it as a git
+dependency; `scripts/fetch-skathi.mjs` packs `@skathi-native/runtime` and `@skathi-native/cli` from cargo's
+own checkout of the same commit into `app/.skathi/` and builds the CLI's CSS checker there. Master keeps the
+number of its last release (0.12.0), so the number says nothing of the commit: the packed packages carry
+`skathiCommit`, and `skathi-version.mjs installed` holds the installed ones to it.
 
-Until 2026-12-09 Skathi was a git dependency pinned to upstream's master, and `scripts/fetch-skathi.mjs`
-packed the two JS packages from cargo's checkout of the same commit (and built the CSS checker for
-them); both went when 0.12.0 carried everything the pin did. The last pin was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
+To move the pin: change `rev`, and `skathi-taffy` under `[patch.crates-io]` to the commit of Skathi's
+`vendor/taffy` submodule; `cargo update -p skathi` (and, for each locked crate the new Skathi asks newer,
+`cargo update <crate>@<locked version>`); `node src-skathi/scripts/fetch-skathi.mjs --force --update-lock`;
+`bun install` in `app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs --refresh-v2`
+at the repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json` snapshots and
+`THIRD-PARTY-NOTICES.md`. **When 0.13 is released** this goes back to the registries, as it was from 2026-12-09
+to 2026-12-14 (commit `880f74d1` is that move): a version on the `skathi` line and in `package.json`, and
+`fetch-skathi.mjs`, the postinstall copy, the wasm32 target, the CI steps that pack and the `skathi-taffy` patch go.
+
+What the move from 0.12.0 took: the `native-dx12` feature is gone (Windows always draws with Direct3D 12), and
+with it the second `skathi` line; the `async-task` patch went (Skathi asks for 4.8, which has
+the fix, so the patched 4.7.1 is only an "unused patch" warning); the profile's lines for `skathi-gpui-{refineable,sum-tree,collections,util,scheduler}`
+went with those crates; `skathi-taffy` needs its patch, because master's taffy is past the 0.16.1 on crates.io
+under the same number. No line of Rust or of the page changed. `main` begins with
+`skathi::isolator::run_helper_if_requested()`.
+
+Until 2026-12-09 Skathi was pinned the same way; from then to 2026-12-14 it was 0.12.0 from the registries. The last pin before that was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
 `2bd4c632`, `9d8757e3` and `44b05b55` from 2026-12-04, `06671c4e` from 2026-12-03, `fcc2a198` from 2026-12-02, `1b22a3a3` from 2026-12-01
 and `6fad6815` from 2026-11-30; no crate asked newer and `vendor/taffy` unchanged at the last move). Since `fcc2a198` a
 context menu's level takes its look as an object (backdrop, corner, shadow) rather than a backdrop: `host/popup-menu.ts`.
@@ -243,7 +253,7 @@ Devtools: `cargo build --release --no-default-features --features devtools` with
 
 | | |
 |---|---|
-| Data (Skathi's storage, `config/mpv.conf`, `cache/`, `subtitle-fonts/`, `screenshots/`) | `~/Library/Application Support/app.frameplayer2`, `%APPDATA%\app.frameplayer2`; a Windows portable copy (Velopack's `Portable.zip`: the executable in `current\`, `.portable` and `Update.exe` at the root) keeps it, caches included, in `FramePlayer2-data` at its root (`commands::portable_root`); `FPUI_DATA_DIR` overrides both. An installed copy also logs there: `velopack.log` (Velopack's hooks — on macOS only first run and restart — and its own lines) and `frameplayer.log` (stderr, when nothing redirected it: on macOS, when it is `/dev/null`, as for a start from Finder; the previous start's is `frameplayer.prev.log`) |
+| Data (Skathi's storage, `config/mpv.conf`, `cache/`, `subtitle-fonts/`, `screenshots/`, `plugins/` and `plugin-data/`) | `~/Library/Application Support/app.frameplayer2`, `%APPDATA%\app.frameplayer2`; a Windows portable copy (Velopack's `Portable.zip`: the executable in `current\`, `.portable` and `Update.exe` at the root) keeps it, caches included, in `FramePlayer2-data` at its root (`commands::portable_root`); `FPUI_DATA_DIR` overrides both. An installed copy also logs there: `velopack.log` (Velopack's hooks — on macOS only first run and restart — and its own lines) and `frameplayer.log` (stderr, when nothing redirected it: on macOS, when it is `/dev/null`, as for a start from Finder; the previous start's is `frameplayer.prev.log`) |
 | Logs in the issue report | The native log is the tail of `frameplayer.log` (256 KiB, 1 MiB while the verbose log is on, from a whole line); a run whose stderr is a terminal or a pipe has none, and the report says so. Libraries' `log` lines go to stderr at warn and above, debug while the verbose log is on (`logs::install_logger`); Velopack's stay in `velopack.log`. mpv's log is `logs/mpv.log` in the cache folder (`~/Library/Caches/app.frameplayer2`, `%LOCALAPPDATA%\app.frameplayer2\cache`; the previous session's is `mpv.prev.log`), set as `log-file` before mpv starts — on the first open, so a session that opens nothing writes none and leaves the previous one's `mpv.log` in place, and its report has no mpv log; a `log-file` in `mpv.conf` wins. The file read is the one mpv was started with, recorded by the host once mpv has started (its `log-file` through mpv's own `expand-path`, so `~~/` means what it means to mpv), never re-read from `mpv.conf` afterwards. Settings → Report a problem → "Open folder" shows `frameplayer.log`, or `mpv.log` when there is no host log |
 | The context menu in the verbose log | With the verbose log on, every opening and closing of the context menu is written with its reason (issue #140): the page's lines are `HH:MM:SS.mmm [menu] page …` (`lib/menu-log.ts`: a level shown or gone and whether the page asked for it or the engine closed it, with what the page saw just before — an Escape, a press, the window's blur; `close: <reason>` from each way the page closes it, `overlays.svelte.ts` `closeContextMenu`; `pointerdown`/`pointerup`/`click` on a row, named `<level>#<place>:<glyph>`, never by its label), and on macOS the host's are `[menu] DEBUG host …` (`src/macos/menu_watch.{m,rs}`, from the first level to the last: the app becoming active or not and which application is in front then, which of our windows became or stopped being key or main, and every mouse press and release the app receives with the window it is for, `player`, `menu<N>`, `settings` or none, or that it went to another application). Nothing is written, and no monitor is installed, while the verbose log is off. On Windows only the page's lines |
 | Resources (`lua/`, `shaders/`, the notices) | `Contents/Resources` of an app bundle (macOS), `resources/` beside the exe (Windows), else `src-skathi/resources` (`scripts/stage.mjs`); `FPUI_RESOURCES` overrides |
@@ -496,8 +506,8 @@ JavaScriptCore's MAP_JIT alike (the file says how that was measured).
 Compiled and run on Windows for the first time on 2026-11-24 (beta.3). The crate built with no
 error and no warning; `cargo clippy` warns 8 times (KNOWN-ISSUES.md).
 
-1. `bun install --frozen-lockfile` in `app/`: the page's packages, Skathi's from npm at the crate's
-   version. (Until 0.12 they were packed from a git pin by `fetch-skathi.mjs`, KNOWN-ISSUES 5.)
+1. `node src-skathi/scripts/fetch-skathi.mjs`, then `bun install --frozen-lockfile` in `app/`: the page's
+   packages, Skathi's packed from the pinned commit (KNOWN-ISSUES 5).
 2. `FP_VERSION=2.0.0-beta.N bun run payload` in `app/` ("The version of a build" above; nothing is
    installed at the repository root for it: the page and its `tsconfig` are the app's own).
 3. `cargo build --release` in `src-skathi/`, with clang-cl on `PATH` for Skathi's C++ parts. The

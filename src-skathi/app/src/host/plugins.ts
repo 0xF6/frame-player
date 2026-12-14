@@ -1,0 +1,71 @@
+// Plugins: packages of somebody else's code, installed, approved and kept by the host
+// (`src-skathi/src/plugins/`, `native:plugins`). What runs one is `host/isolator.ts`. A plugin itself
+// has another module, `native:pluginapi` (its stores and its secrets), which this page is refused by,
+// as a plugin is by this one.
+//
+// Every call is a task: a moment of the disk. A failure is a sentence of the host's.
+import type { Info as NativeInfo, Labels, Level, Permission } from 'native:plugins';
+
+import { call } from './calls';
+import { plugins } from './native';
+
+export type PluginInfo = NativeInfo;
+export type PluginLabels = Labels;
+export type PluginLevel = Level;
+export type PluginPermission = Permission;
+export interface PluginInspection {
+  plugin: PluginInfo;
+  /** What it would replace. */
+  installed: PluginInfo | null;
+}
+export interface PluginCode {
+  main: string;
+  locales: Record<string, Record<string, string>>;
+  hash: string;
+}
+/** What this build decodes, by FFmpeg's codec names. */
+export interface Codecs {
+  video: string[];
+  audio: string[];
+  subtitle: string[];
+}
+
+type Module = NonNullable<typeof plugins>;
+
+function ask<T>(name: string, run: (host: Module) => Promise<T>): Promise<T> {
+  return call(`plugins.${name}`, async () => {
+    if (!plugins) throw 'plugins need the player\'s own host';
+    try {
+      return await run(plugins);
+    } catch (e) {
+      // As the rest of the host layer fails: with its message.
+      throw e instanceof Error ? e.message : String(e);
+    }
+  });
+}
+
+/** Every plugin, a folder that is not one included (`error`); none without a host. */
+export const listPlugins = (): Promise<PluginInfo[]> => (plugins ? ask('list', (h) => h.list()) : Promise.resolve([]));
+/** A package looked at, for the consent sheet: nothing is installed. */
+export const inspectPlugin = (path: string): Promise<PluginInspection> => ask('inspect', (h) => h.inspect(path));
+/** Installs the package whose sheet the viewer confirmed (`hash`). A new one is off. */
+export const installPlugin = (path: string, hash: string): Promise<PluginInfo> => ask('install', (h) => h.install(path, hash));
+/** Developer mode: a plugin run from its author's folder, on from the start, read again by `pluginCode`. */
+export const devPluginFolder = (path: string): Promise<PluginInfo> => ask('devFolder', (h) => h.devFolder(path));
+/** On approves the files `hash` names. */
+export const setPluginEnabled = (id: string, on: boolean, hash: string): Promise<PluginInfo> => ask('setEnabled', (h) => h.setEnabled(id, on, hash));
+/** For the next isolate: the one that runs keeps its level. */
+export const setPluginLevel = (id: string, level: PluginLevel): Promise<void> => ask('setLevel', (h) => h.setLevel(id, level));
+/** The viewer's answer about a permission the plugin marked optional. A running isolate keeps its grants. */
+export const setPluginPermission = (id: string, permission: PluginPermission, on: boolean): Promise<void> =>
+  ask('setPermission', (h) => h.setPermission(id, permission, on));
+/** Everything kept for the plugin goes. Its isolate is ended first, or its partition is only emptied. */
+export const removePlugin = (id: string): Promise<void> => ask('remove', (h) => h.remove(id));
+/** The code and the words of a plugin that is on. */
+export const pluginCode = (id: string): Promise<PluginCode> => ask('source', (h) => h.source(id));
+/** The plugin's addresses with one more. Grants are fixed when an isolate is made: the next one has it. */
+export const grantPluginOrigin = (id: string, address: string): Promise<string[]> => ask('grantOrigin', (h) => h.grantOrigin(id, address));
+export const revokePluginOrigin = (id: string, origin: string): Promise<string[]> => ask('revokeOrigin', (h) => h.revokeOrigin(id, origin));
+/** The `Cookie` header of the plugin's own session for `url`, for mpv; null for none. */
+export const pluginCookieHeader = (id: string, url: string): Promise<string | null> => ask('cookieHeader', (h) => h.cookieHeader(id, url));
+export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.capabilities());

@@ -376,6 +376,78 @@ declare module 'native:subtitles' {
   ): () => void;
 }
 
+/** The page's module for plugins (src/plugins_module.rs). An isolate is refused by it, whatever it was granted. */
+declare module 'native:plugins' {
+  interface Section {
+    id: string;
+    title: string;
+    search: boolean;
+  }
+  type Permission = 'net' | 'storage' | 'storage.synced' | 'secrets' | 'player.open' | 'playback' | 'catalog.open' | 'toast' | 'image';
+  type Level = 'vm' | 'process';
+  /** The package's own words, for one language. */
+  interface Labels {
+    name: string | null;
+    description: string | null;
+    sections: Record<string, string>;
+    /** By the key a permission's `reason` names. */
+    reasons: Record<string, string>;
+  }
+  /** A plugin: its manifest and the viewer's decisions (`plugins::Info`). */
+  interface Info {
+    id: string;
+    name: string;
+    version: string;
+    api: number;
+    author: string;
+    description: string;
+    hosts: string[];
+    userHosts: boolean;
+    /** What it asks for, and what it has now; an optional one is granted by `setPermission`. */
+    permissions: { name: Permission; reason?: string; optional: boolean; granted: boolean }[];
+    sections: Section[];
+    settings: boolean;
+    /** The plugin's own mark: the path data of a line glyph in a 24 by 24 box, or null. */
+    glyph: string | null;
+    labels: Record<string, Labels>;
+    hash: string;
+    enabled: boolean;
+    /** The viewer approved exactly these files; always true for a developer's folder. */
+    approved: boolean;
+    /** Addresses of their own the viewer let it reach, `scheme://host:port`. */
+    origins: string[];
+    level: Level;
+    /** Where it was installed from; null for a folder put there by hand and for a package not installed. */
+    source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
+    /** What its isolate's `fetch` is granted, as URLPatterns: the hosts and the origins. */
+    fetch: string[];
+    /** Why the folder is not a plugin that can run. */
+    error: string | null;
+  }
+  export function list(): Promise<Info[]>;
+  /** The package at `path` (a `.fpplugin` file or a folder), looked at and not installed. */
+  export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
+  /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. */
+  export function install(path: string, hash: string): Promise<Info>;
+  /** Runs a plugin from its author's folder, switched on (developer mode). */
+  export function devFolder(path: string): Promise<Info>;
+  /** Switches a plugin on, approving the files `hash` names, or off. */
+  export function setEnabled(id: string, on: boolean, hash: string): Promise<Info>;
+  export function setLevel(id: string, level: Level): Promise<void>;
+  export function setPermission(id: string, permission: Permission, on: boolean): Promise<void>;
+  /** The plugin, its stores, its secrets, its grants and its partition. Its isolate has ended first. */
+  export function remove(id: string): Promise<void>;
+  /** The code of a plugin that is on and whose files are the approved ones. */
+  export function source(id: string): Promise<{ main: string; locales: Record<string, Record<string, string>>; hash: string }>;
+  /** The addresses the plugin has after one more is granted. */
+  export function grantOrigin(id: string, address: string): Promise<string[]>;
+  export function revokeOrigin(id: string, origin: string): Promise<string[]>;
+  /** The `Cookie` header of the plugin's session for `url`, or null; rejects for an address it may not reach. */
+  export function cookieHeader(id: string, url: string): Promise<string | null>;
+  /** What this build decodes, by FFmpeg's codec names. */
+  export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;
+}
+
 declare module 'native:importv1' {
   /** A copy of version 1 found on this computer (import_v1.rs). */
   interface Source {
