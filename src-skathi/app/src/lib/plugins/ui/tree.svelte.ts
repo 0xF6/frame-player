@@ -98,6 +98,9 @@ export class UiNode {
   live = true;
   /** In the announcement the batch under way will make, and whether its children changed. */
   dirty: 0 | 1 | 2 = 0;
+  /** The text it holds (`LIMITS.textUnits`), and what of it the plugin gave as the owned value. */
+  units = 0;
+  given = 0;
 
   #version = $state(0);
   #text = '';
@@ -146,6 +149,11 @@ export class UiNode {
     this.#text = text;
   }
 
+  /** A prop as it stands within a batch, read by no component. */
+  held(name: string): PropValue | undefined {
+    return this.#props[name];
+  }
+
   setProp(name: string, value: PropValue | undefined): void {
     if (value === undefined) delete this.#props[name];
     else this.#props[name] = value;
@@ -171,6 +179,14 @@ export function textOf(node: UiNode): string {
   return out.trim();
 }
 
+function unitsOf(value: PropValue | undefined): number {
+  if (typeof value === 'string') return value.length;
+  if (!Array.isArray(value)) return 0;
+  let sum = 0;
+  for (const entry of value) sum += typeof entry === 'string' ? entry.length : entry.value.length + entry.label.length;
+  return sum;
+}
+
 /** Why things were not drawn, for the plugin's log: `prop fp-card.colour` → how many times. */
 export type Dropped = Map<string, number>;
 /** A hostile stream names as many things as it likes. */
@@ -182,6 +198,8 @@ export class UiTree implements WireSink {
   readonly #nodes = new Map<number, UiNode>([[ROOT_ID, this.root]]);
   readonly #owners = new Set<OwnedValue>();
   #lastId = ROOT_ID;
+  /** The text of all its nodes. */
+  #units = 0;
   #dirty: UiNode[] = [];
   /** Something other than a card changed its place among its siblings since this was last asked. */
   #reordered = false;
@@ -282,13 +300,25 @@ export class UiTree implements WireSink {
   }
 
   text(id: number, text: string, parent: number, before: number): void {
-    this.#add(id, null, parent, before).setText(cleanText(text, LIMITS.stringUnits));
+    this.#write(this.#add(id, null, parent, before), text);
+  }
+
+  #write(node: UiNode, text: string): void {
+    const clean = cleanText(text, LIMITS.stringUnits);
+    this.#weigh(node, clean.length - node.units);
+    node.setText(clean);
+  }
+
+  #weigh(node: UiNode, more: number): void {
+    node.units += more;
+    this.#units += more;
+    if (this.#units > LIMITS.textUnits) throw new WireError('text', `over ${LIMITS.textUnits}`);
   }
 
   setText(id: number, text: string): void {
     const node = this.#get(id);
     if (node.tag !== null) throw new WireError('tree', `${id} is no text`);
-    node.setText(cleanText(text, LIMITS.stringUnits));
+    this.#write(node, text);
     this.#touch(node, 1);
   }
 
@@ -310,10 +340,14 @@ export class UiTree implements WireSink {
   }
 
   #set(node: UiNode, name: string, value: PropValue | undefined): void {
+    const units = unitsOf(value);
     if (name === node.ownedName) {
+      this.#weigh(node, units - node.given);
+      node.given = units;
       node.owned?.assign(typeof value === 'string' || typeof value === 'boolean' ? value : typeof node.owned.value === 'boolean' ? false : '');
       return;
     }
+    this.#weigh(node, units - unitsOf(node.held(name)));
     node.setProp(name, value);
     this.#touch(node, 1);
   }
@@ -343,6 +377,7 @@ export class UiTree implements WireSink {
     node.live = false;
     node.parent = null;
     this.#nodes.delete(node.id);
+    this.#units -= node.units;
     if (node.owned) this.#owners.delete(node.owned);
     for (let n = node.first; n; n = n.next) this.#free(n);
   }

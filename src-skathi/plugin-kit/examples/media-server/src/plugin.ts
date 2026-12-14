@@ -14,6 +14,8 @@ export default definePlugin({
     // Of a server they have since left.
     if (source !== server.id) return;
     const item = await server.call<Item>(`/api/items/${key}`);
+    // Or left while it answered: `film` would name the new one's address.
+    if (source !== server.id) return;
     return { key, title: item.title, group: item.group, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
   },
 

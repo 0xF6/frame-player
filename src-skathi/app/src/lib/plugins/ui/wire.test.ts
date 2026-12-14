@@ -137,6 +137,40 @@ describe('a hostile stream', () => {
     });
   }
 
+  it('more text than a surface may hold stops it, wherever it stands, and what goes makes room', () => {
+    const long = 'x'.repeat(LIMITS.stringUnits);
+    const full = LIMITS.textUnits / LIMITS.stringUnits;
+    const t = tree();
+    t.element(2, 'fp-text', ROOT_ID, 0);
+    for (let i = 0; i < full; i++) t.text(3 + i, long, 2, 0);
+    // The same again in place of itself, and one for another.
+    t.setText(3, long);
+    t.remove(4);
+    t.text(1000, long, 2, 0);
+    expect(() => t.text(1001, 'x', 2, 0)).toThrow(WireError);
+
+    for (const [tag, prop, value] of [['fp-detail', 'text', long], ['fp-input', 'value', long], ['fp-select', 'choices', [{ value: 'a', label: 'b'.repeat(99) }]]] as const) {
+      const s = tree();
+      let id = 1;
+      const fill = () => {
+        // A prop set again is not counted twice, nor one taken away.
+        for (let i = 0; i < 3; i++) s.element(++id, tag, ROOT_ID, 0), s.prop(id, prop, value), s.prop(id, prop, value);
+        s.unprop(id, prop);
+      };
+      fill();
+      const one = s.node(2)!.units;
+      expect(one).toBe(tag === 'fp-select' ? 100 : tag === 'fp-detail' ? 4000 : 4096);
+      expect(s.node(4)!.units).toBe(0);
+      s.remove(2);
+      s.remove(3);
+      s.element(++id, 'fp-text', ROOT_ID, 0);
+      const room = id;
+      for (let i = 0; i < full; i++) s.text(++id, long, room, 0);
+      s.element(++id, tag, ROOT_ID, 0);
+      expect(() => s.prop(id, prop, value), tag).toThrow(WireError);
+    }
+  });
+
   it('what is unknown is counted and not drawn, and nothing of an object is reached through a name', () => {
     const t = tree();
     const names = ['script', 'fp-stack', 'style', '__proto__', 'constructor', 'onclick', 'fp-card', 'fp-text'];

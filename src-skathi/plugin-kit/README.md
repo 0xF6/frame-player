@@ -70,7 +70,9 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
   each request. A value cannot end in a backslash, nor hold a control character.
 - **The address of a film is never kept.** The history has `key` and `source`; when the viewer chooses the film there, `open`
   is called and the film it *returns* is played. It may return nothing, and the player says the film could not be opened.
-- **An optional permission starts off**, and the viewer may take it back at any time. What it gave is then refused or absent.
+- **An optional permission starts off**, and the viewer may take it back at any time. Until they allow it, a call of `storage`,
+  `secrets`, `toast`, `player` or `catalog` is a rejected promise and everything else of the plugin works: catch it. Without
+  `net` there is no `fetch`. `image` cannot be optional: without it `skathi:image` is not there to import.
 - **Stopped for silence.** Code that runs for 2 seconds without a pause, more than 3000 messages in a second, or
   calls left unanswered for 30 seconds three times in a row end the plugin; what it drew says why. It is also stopped
   after five minutes without anything on screen or playing: keep what must last in `storage`.
@@ -81,7 +83,7 @@ The settings have the plugin's log, with what was refused and why.
 
 | | |
 |---|---|
-| `fp-plugin dev` | builds into `dist/plugin` at every change, which the player takes when the plugin is next switched on or the player starts; `localhost` hosts are allowed |
+| `fp-plugin dev` | builds into `dist/plugin` at every change of `plugin.json`, `locales/`, `src/` or what that imports from elsewhere, which the player takes when the plugin is next switched on or the player starts; `localhost` hosts are allowed |
 | `fp-plugin build` | the same, once |
 | `fp-plugin validate` | says what is wrong, writes nothing |
 | `fp-plugin pack` | `<id>-<version>.fpplugin`, the file a viewer installs. The same sources give the same bytes |

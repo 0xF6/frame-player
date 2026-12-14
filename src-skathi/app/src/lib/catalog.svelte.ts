@@ -1029,6 +1029,8 @@ export async function runSearch() {
  */
 export async function pickTitle(item: CatalogItem) {
   const run = searches.begin();
+  // The last title's releases, still on their way, are not this one's.
+  releaseReads.begin();
   catalog.picked = { ...item, seasons: [], runtime: null, genres: [] };
   catalog.tracks = {};
   catalog.releases = [];
@@ -1161,6 +1163,8 @@ export async function playRelease(release: Release, close: () => void) {
   const picked = catalog.picked;
   const query = catalog.query;
   const season = catalog.season;
+  // Back forgets it, and the release opens all the same.
+  const handedOver = onHandedOver;
   try {
     // Before the panel closes, so a link that fails leaves the viewer on the
     // list with the row still there to pick another.
@@ -1171,7 +1175,6 @@ export async function playRelease(release: Release, close: () => void) {
       showOsd(t('catalog.torrent_failed'), { sub: describe(e) });
       return;
     }
-    const handedOver = onHandedOver;
     close();
     handedOver?.();
     // **Raised before the magnet is handed over, not after.** Closing the panel

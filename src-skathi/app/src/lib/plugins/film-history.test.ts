@@ -39,7 +39,7 @@ import { parseTorrentUrl, sourceId } from '$lib/source';
 import { contentOf } from '$lib/sync/content';
 
 import { BEGINNING } from './resume-decision';
-import { addPluginSource, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
 
 const dropped = forgetPoster as unknown as ReturnType<typeof vi.fn>;
 const purged = purgeLinkPosters as unknown as ReturnType<typeof vi.fn>;
@@ -193,9 +193,36 @@ describe('what is kept of a plugin’s film', () => {
     history.prefs.allowLinks = false;
   });
 
+  it('is private by its address alone, where a reload lost whose film it is', async () => {
+    const url = addressOfOpening('https://media.example.com/3.mkv?key=s3cret');
+    expect(refOf(url)).toBeNull();
+    expect(isPrivatePath(url)).toBe(true);
+    persistPosition(url, 600, 6000, 'A film');
+    expect(stored()).not.toContain('3.mkv');
+    expect(await contentOf(url, { title: 'A film', duration: 6000, torrent: null })).toEqual({ kind: 'hidden' });
+  });
+
   it('is not told to a room, which gets a file with no name', async () => {
     expect(await contentOf(URL_OF_FILM, { title: 'A film', duration: 6000, torrent: null })).toEqual({ kind: 'hidden' });
     expect(await contentOf('https://media.example.com/another.mkv', { title: 'B', duration: 1, torrent: null })).toMatchObject({ kind: 'url' });
+  });
+
+  it('is a film whatever its key ends in', () => {
+    const url = 'https://media.example.com/7.mkv';
+    addPluginSource(film({ key: 'preview.mp3', url }));
+    persistPosition(url, 590, 600, 'A short film');
+    expect(JSON.parse(localStorage.getItem('frameplayer.seen') ?? '{}')['plugin://org.example.shelf/home/preview.mp3']).toMatchObject({ done: true });
+  });
+
+  it('has its tracks under its own group when its address looks like a torrent’s', () => {
+    const hash = 'a'.repeat(40);
+    const of = (key: string) => film({ key, url: `http://127.0.0.1:8000/t/${hash}/${key}`, group: 'season-1' });
+    addPluginSource(of('0'));
+    addPluginSource(of('1'));
+    const wish = { lang: 'de', title: 'Main', codec: 'aac', forced: false, index: 1 };
+    rememberTrack(of('0').url, 'audio', wish);
+    expect(trackWishFor(of('1').url, 'audio')).toEqual(wish);
+    expect(stored()).not.toContain(hash);
   });
 
   it('is not told to a room either when its address looks like a torrent’s', async () => {

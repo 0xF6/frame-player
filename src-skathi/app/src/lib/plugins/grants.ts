@@ -109,7 +109,9 @@ export function grantsOf(record: PluginRecord): Grants {
   const manifest = asGranted(record);
   const level: Level = record.level === 'process' ? 'process' : 'vm';
   const modules: string[] = [...PURE_MODULES];
-  if (has(manifest, 'storage') || has(manifest, 'storage.synced') || has(manifest, 'secrets')) modules.push('native:pluginapi');
+  // By what is declared, and not by what the viewer gives of it: the code names the module in an import, which does
+  // not link without it. The host asks the record at every call and refuses what is withheld.
+  if ((['storage', 'storage.synced', 'secrets'] as const).some((name) => has(record.manifest, name))) modules.push('native:pluginapi');
   if (has(manifest, 'image')) modules.push('skathi:image');
   const access = accessOf(record);
   const fetch = has(manifest, 'net')

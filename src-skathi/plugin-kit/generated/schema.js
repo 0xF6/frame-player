@@ -763,5 +763,6 @@ export const LIMITS = {
  "nodes": 10000,
  "depth": 64,
  "stringUnits": 32768,
+ "textUnits": 4194304,
  "batchBytes": 2097152
 };

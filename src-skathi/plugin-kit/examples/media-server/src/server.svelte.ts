@@ -32,6 +32,8 @@ export interface Episode {
 export class SignedOut extends Error {}
 
 class Server {
+  /** Moves on as the server or the viewer changes: what was asked for before is nobody's. */
+  #session = 0;
   address = $state('');
   /** The server's own name for itself, the same at every address. */
   id = '';
@@ -43,7 +45,8 @@ class Server {
   async load(): Promise<void> {
     const address = (await storage.get('address')) ?? '';
     // The viewer may have taken the address back in the player's settings: then the page asks for one again.
-    this.address = app.origins.includes(address) ? address : '';
+    // `app.origins` always have their port, which `origin` leaves out where it is the usual one.
+    this.address = app.origins.some((o) => new URL(o).origin === address) ? address : '';
     this.id = (await storage.get('id')) ?? '';
     this.name = (await storage.get('name')) ?? '';
     this.hideWatched = (await storage.get('hideWatched')) ?? false;
@@ -83,8 +86,14 @@ class Server {
    */
   async connect(address: string): Promise<void> {
     const { origin } = new URL(address);
+    this.#session++;
     // The token is one server's, and is not shown to another.
-    if (origin !== (await storage.get('address'))) await this.signOut();
+    if (origin !== (await storage.get('address'))) {
+      this.address = '';
+      this.id = '';
+      await this.signOut();
+      await storage.remove('id');
+    }
     await storage.set('address', origin);
     try {
       if (await requestOrigin(origin)) this.address = origin;
@@ -94,21 +103,25 @@ class Server {
   }
 
   async forgetAddress(): Promise<void> {
+    this.#session++;
     this.address = '';
     await storage.remove('address');
   }
 
   async signIn(name: string, password: string): Promise<void> {
+    const mine = ++this.#session;
     const { token, server, id } = await this.call<{ token: string; server: string; id: string }>('/api/login', { method: 'POST', body: JSON.stringify({ name, password }) });
-    await secrets.set('token', token);
-    await storage.set('name', server);
-    await storage.set('id', id);
+    // They went to another server while this one answered, and its token is not for that one.
+    if (mine !== this.#session) return;
     this.id = id;
     this.name = server;
     this.token = token;
+    // All asked for at once, so that a sign-out right after this comes after all of it.
+    await Promise.all([secrets.set('token', token), storage.set('name', server), storage.set('id', id)]);
   }
 
   async signOut(): Promise<void> {
+    this.#session++;
     this.token = '';
     await secrets.remove('token');
   }

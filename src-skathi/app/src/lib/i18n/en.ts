@@ -1784,6 +1784,7 @@ export const en = {
   'plugin.from': 'Installed from',
   'plugin.remove': 'Remove',
   'plugin.remove_confirm': 'Remove it with its settings and its sign-in?',
+  'plugin.history_kept': 'The history of a removed plugin’s films could not be deleted yet',
   'plugin.cancel': 'Cancel',
   'plugin.log': 'Log',
   'plugin.log_empty': 'Nothing written yet',

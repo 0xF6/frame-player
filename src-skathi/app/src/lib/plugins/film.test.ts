@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addressesOf, cleanLine, headerList, loadOptions, quoted, readOpen } from './film';
+import { addressesOf, cleanLine, headerList, loadOptions, loggedForms, quoted, readOpen } from './film';
 
 const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8420'] };
 const open = (over: Record<string, unknown> = {}) => readOpen({ key: 'k', url: 'https://media.example.com/a.mkv', title: 'A film', ...over }, access, 'Plugin');
@@ -59,26 +59,40 @@ describe('a film a plugin opens', () => {
 describe('mpv’s options for it', () => {
   const PROXY = 'http://fp:t@127.0.0.1:4000';
   /** Through the host's gate, read by FFmpeg's demuxers alone, and only over the network. */
-  const GATED = 'http-proxy=%26%http://fp:t@127.0.0.1:4000,demuxer=%4%lavf,demuxer-lavf-o=%63%protocol_whitelist=%40%http,https,httpproxy,tcp,tls,crypto,data,tls-verify=%3%yes';
+  const GATED = 'http-proxy=%26%http://fp:t@127.0.0.1:4000,demuxer=%4%lavf,demuxer-lavf-o=%63%protocol_whitelist=%40%http,https,httpproxy,tcp,tls,crypto,data,tls-verify=%3%yes,stream-lavf-o=%0%';
 
   it('carry every value as a value', () => {
     const title = 'x",script=/tmp/a.lua,%3%abc';
     const r = open({ title, audio: 2, subtitle: 3, headers: { 'X-Token': 'a,b\\c' } });
     expect(loadOptions(r, PROXY, null)).toBe(
-      `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%15%X-Token: a\\,b\\c,aid=%1%2,sid=%1%3`,
+      `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%15%X-Token: a\\,b\\c,cookies=%2%no,aid=%1%2,sid=%1%3`,
     );
     expect(quoted('é')).toBe('%2%é');
   });
 
   it('say nothing about a track named by words, nor about where to start', () => {
     const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), PROXY, null);
-    expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED}`);
+    expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED},http-header-fields=%0%,cookies=%2%no`);
     expect(loadOptions(open({ subtitle: false }), PROXY, null)).toContain('sid=%2%no');
   });
 
   it('carry the cookies as the list the host made of them, apart from the headers', () => {
-    expect(loadOptions(open({ headers: { A: '1', B: '2' } }), PROXY, 'hex://61')).toContain(',cookies=%3%yes,cookies-file=%8%hex://61,http-header-fields=%9%A: 1,B: 2');
+    expect(loadOptions(open({ headers: { A: '1', B: '2' } }), PROXY, 'hex://61')).toContain(',http-header-fields=%9%A: 1,B: 2,cookies=%3%yes,cookies-file=%8%hex://61');
     expect(headerList({ A: '1', B: '2' })).toBe('A: 1,B: 2');
+  });
+
+  // What mpv sends with every request from the viewer's mpv.conf: a file's own value replaces it, an empty one too.
+  it('undo what the viewer’s own configuration would send, with or without a value of the plugin’s', () => {
+    const bare = loadOptions(open(), PROXY, null);
+    for (const own of ['http-header-fields=%0%', 'stream-lavf-o=%0%', 'cookies=%2%no']) expect(bare).toContain(own);
+    expect(loadOptions(open({ headers: { A: '1' } }), PROXY, null)).toContain('http-header-fields=%4%A: 1,cookies=%2%no');
+  });
+
+  it('are in mpv’s log in three spellings of a header, each to be blanked', () => {
+    const value = 'k="a,b"';
+    const option = headerList({ A: value });
+    expect(loggedForms(value)).toEqual([value, 'k="a\\,b"', 'k=\\"a\\\\,b\\"']);
+    expect(option).toContain(loggedForms(value)[1]);
   });
 });
 

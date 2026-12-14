@@ -39,12 +39,15 @@
     }
   }
 
+  let lists = 0;
   async function list() {
+    const mine = ++lists;
     listFailed = false;
     try {
-      kept = (await ask('/list')).films;
+      const { films } = await ask('/list');
+      if (mine === lists) kept = films;
     } catch {
-      listFailed = true;
+      if (mine === lists) listFailed = true;
     }
   }
 

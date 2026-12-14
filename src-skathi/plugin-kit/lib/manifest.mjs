@@ -59,7 +59,7 @@ export function checkManifest(m, { dev = false } = {}) {
   for (const key of Object.keys(m)) if (!FIELDS.includes(key)) warnings.push(`plugin.json: "${key}" is nothing the player knows`);
   if (!isText(m.id) || !/^[a-z0-9](?:[a-z0-9]|[.-](?=[a-z0-9])){1,62}[a-z0-9]$/.test(m.id) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/.test(m.id)) {
     bad('"id" must be 3 to 64 lower-case letters and digits, with single dots and hyphens between them');
-  }
+  } else if (/^state\.json(\.|$)/.test(m.id)) bad(`"id": the player keeps "${m.id}" for a file of its own`);
   text(m.name, '"name"', 60, true);
   if (!isText(m.version) || !SEMVER.test(m.version)) bad('"version" must be like 1.2.3');
   if (m.api !== API) bad(`"api" must be ${API}`);
@@ -92,6 +92,8 @@ export function checkManifest(m, { dev = false } = {}) {
       asked.add(name);
       if (ask.reason !== undefined && !/^[A-Za-z0-9._-]{1,100}$/.test(ask.reason)) bad(`the reason of "${name}" must be the key of a text in locales/`);
       if (ask.optional !== undefined && typeof ask.optional !== 'boolean') bad(`"optional" of "${name}" must be true or false`);
+      // Its import would not link while the viewer has not allowed it, and the plugin would not start.
+      if (name === 'image' && ask.optional === true) bad('"image" cannot be optional: a plugin that imports skathi:image does not start without it');
     }
     if (asked.has('net') !== ((Array.isArray(hosts) && hosts.length > 0) || m.userHosts === true)) {
       bad('the permission "net" goes with "hosts" or "userHosts", and they with it');
@@ -130,6 +132,12 @@ export function readLocales(dir) {
       errors.push(`${name}: a locale file is named by its language, like en.json or pt-BR.json`);
       continue;
     }
+    // One file where a disk ignores case.
+    const twin = Object.keys(locales).find((l) => l.toLowerCase() === lang.toLowerCase());
+    if (twin) {
+      errors.push(`${name} and locales/${twin}.json are the same language`);
+      continue;
+    }
     let texts;
     try {
       texts = JSON.parse(readFileSync(join(folder, file), 'utf8'));
@@ -149,6 +157,7 @@ export function readLocales(dir) {
     locales[lang] = texts;
   }
   const langs = Object.keys(locales);
+  if (langs.length > 32) errors.push('locales: more than 32 languages');
   if (langs.length && !locales.en) errors.push('locales/en.json is missing: it is what a viewer whose language the plugin lacks reads');
   for (const key of new Set(langs.flatMap((l) => Object.keys(locales[l])))) {
     const missing = langs.filter((l) => !Object.hasOwn(locales[l], key));

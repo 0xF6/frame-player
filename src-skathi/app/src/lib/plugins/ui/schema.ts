@@ -22,6 +22,8 @@ export const LIMITS = {
   depth: 64,
   /** One string: 64 KB of UTF-16. */
   stringUnits: 32_768,
+  /** All the texts a surface holds, its props' included, in UTF-16 units. */
+  textUnits: 4 * 1024 * 1024,
   /** One batch. */
   batchBytes: 2 * 1024 * 1024,
 } as const;

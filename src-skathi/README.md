@@ -508,7 +508,9 @@ Compiled and run on Windows for the first time on 2026-11-24 (beta.3). The crate
 error and no warning; `cargo clippy` warns 8 times (KNOWN-ISSUES.md).
 
 1. `node src-skathi/scripts/fetch-skathi.mjs`, then `bun install --frozen-lockfile` in `app/`: the page's
-   packages, Skathi's packed from the pinned commit (KNOWN-ISSUES 5).
+   packages, Skathi's packed from the pinned commit (KNOWN-ISSUES 5). Then `node
+   src-skathi/scripts/skathi-version.mjs installed`: bun may have put another checkout's copy of them there.
+   When it says so, `node src-skathi/scripts/skathi-version.mjs drop` and the install once more.
 2. `FP_VERSION=2.0.0-beta.N bun run payload` in `app/` ("The version of a build" above; nothing is
    installed at the repository root for it: the page and its `tsconfig` are the app's own).
 3. `cargo build --release` in `src-skathi/`, with clang-cl on `PATH` for Skathi's C++ parts. The

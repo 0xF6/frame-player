@@ -78,6 +78,10 @@ describe('a start', () => {
     ['code that is not a plugin', () => (isolator.plugin = () => ({})), 'failed start'],
     ['a start that throws', () => (isolator.plugin = () => plugin({ fpStart: () => { throw new Error('bad'); } })), 'failed start'],
     ['a start that never ends', () => (isolator.plugin = () => plugin({ fpStart: never })), 'failed start'],
+    ['one that is slow at every step', () => {
+      isolator.createDelay = START_MS * 0.6;
+      isolator.plugin = () => plugin({ fpStart: () => new Promise((done) => setTimeout(() => done({}), START_MS * 0.6)) });
+    }, 'failed start'],
     ['an isolate that is never made', () => (isolator.createDelay = START_MS * 2), 'failed start'],
   ])('fails for %s, says so, is not tried again by itself and leaves nothing running', async (_, arrange, phase) => {
     arrange();
@@ -274,6 +278,15 @@ describe('an end nobody asked for', () => {
     expect(session.end?.reason).toBe('timeout');
   });
 
+  it('is one that had long been left alone when its page came up', async () => {
+    const session = await manager.ensure(ID);
+    await tick(2 * 60_000);
+    isolator.made[0].spins = true;
+    manager.hold(ID, 'surface');
+    await tick(HELD_BEAT_MS + 2 * BEAT_WAIT_MS);
+    expect(session.end?.reason).toBe('timeout');
+  });
+
   it('is not looked for where nothing uses the plugin', async () => {
     const session = await manager.ensure(ID);
     const asked = vi.spyOn(isolator.made[0], 'import');
@@ -404,6 +417,19 @@ describe('more than there is room for', () => {
     expect(manager.live(ids[1])).not.toBeNull();
     expect(manager.live(ids[2])).toBeNull();
     expect(manager.live(ids[room])).not.toBeNull();
+  });
+
+  it('counts one that was ended until it is gone', async () => {
+    level = 'process';
+    const room = AT_ONCE.process;
+    for (const id of ids.slice(0, room)) await manager.ensure(id);
+    for (const isolate of isolator.made) Object.assign(isolate, { exitDelay: 500 });
+    const both = [manager.ensure(ids[room]), manager.ensure(ids[room + 1])];
+    await tick(400);
+    expect(isolator.made).toHaveLength(room);
+    await tick(2000);
+    await Promise.all(both);
+    expect(isolator.alive).toHaveLength(room);
   });
 
   it('holds when all of them are asked for at once', async () => {

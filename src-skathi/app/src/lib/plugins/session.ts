@@ -102,9 +102,8 @@ export class Session {
   #gone = false;
   #isolate: IsolateLike | null = null;
   #module: ModuleLike | null = null;
-  #left!: (error: PluginEndedError) => void;
-  /** Rejects at the end: raced by everything that waits. */
-  #over: Promise<never>;
+  /** Everything that waits, rejected at the end. */
+  #waits = new Set<(error: Error) => void>();
   #unanswered = 0;
   #second = 0;
   #count = 0;
@@ -117,8 +116,6 @@ export class Session {
     launch: Launch,
     private hooks: SessionHooks,
   ) {
-    this.#over = new Promise<never>((_, reject) => (this.#left = reject));
-    this.#over.catch(() => {});
     this.gone = new Promise((resolve) => {
       this.#settle = () => {
         this.#gone = true;
@@ -144,8 +141,11 @@ export class Session {
       : Promise.reject(Object.assign(new Error(support.reason ?? 'not available here'), { code: 'unsupported' }));
     const ready = (async () => {
       let stage: EndReason = 'start';
+      // One time for all of it, not one for each step.
+      const until = performance.now() + START_MS;
+      const left = () => Math.max(0, until - performance.now());
       try {
-        const isolate = await this.#within(created, START_MS, 'was not created in time');
+        const isolate = await this.#within(created, left(), 'was not created in time');
         this.#isolate = isolate;
         isolate.onmessage = (event) => this.#hear(event.data);
         isolate.onerror = (event) => {
@@ -156,10 +156,10 @@ export class Session {
           (e) => this.#finish({ reason: 'crashed', detail: text(e) }),
         );
         isolate.define('plugin', { source: code, url: `plugin://${options.name}/main.js` });
-        this.#module = await this.#within(isolate.import('plugin'), START_MS, 'its code did not load in time');
+        this.#module = await this.#within(isolate.import('plugin'), left(), 'its code did not load in time');
         if (!this.#module.exports.includes('fpStart')) throw new Error('its code is not a plugin built for this player (no fpStart)');
         this.#watch();
-        this.has = asObject(await this.#within(this.#module.call('fpStart', init), START_MS, 'its start did not end in time'));
+        this.has = asObject(await this.#within(this.#module.call('fpStart', init), left(), 'its start did not end in time'));
         this.#check();
       } catch (e) {
         if (e instanceof PluginEndedError) throw e;
@@ -197,16 +197,18 @@ export class Session {
   async #within<T>(work: Promise<T>, ms: number, late: string): Promise<T> {
     // The work may settle after nobody waits for it.
     work.catch(() => {});
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const out = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new LateError(late)), ms);
-    });
+    this.#check();
+    let out!: (error: Error) => void;
+    const ended = new Promise<never>((_, reject) => (out = reject));
+    this.#waits.add(out);
+    const timer = setTimeout(() => out(new LateError(late)), ms);
     try {
-      const value = await Promise.race([work, out, this.#over]);
+      const value = await Promise.race([work, ended]);
       this.#check();
       return value;
     } finally {
       clearTimeout(timer);
+      this.#waits.delete(out);
     }
   }
 
@@ -229,7 +231,7 @@ export class Session {
     this.end = end;
     this.#module = null;
     clearTimeout(this.#beat);
-    this.#left(new PluginEndedError(end));
+    for (const reject of this.#waits) reject(new PluginEndedError(end));
     setTimeout(() => {
       if (this.#gone) return;
       this.#settle();
@@ -273,6 +275,17 @@ export class Session {
         },
       );
     }, resting ? HELD_BEAT_MS : BEAT_MS);
+  }
+
+  /** Something of the player's began to use it: from now on it is looked after, with nothing asked of it. */
+  held(): void {
+    // One that is starting is asked when it is through.
+    if (this.#module) this.#watch(true);
+  }
+
+  /** Whether something of it may run still, after its end. */
+  get going(): boolean {
+    return !this.#gone;
   }
 
   /** Whether the plugin's module has this function. Known once it is ready. */

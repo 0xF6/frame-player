@@ -26,6 +26,7 @@ export function watchView(el: HTMLElement, set: (seen: Seen) => void): () => voi
   const box = scrollerOf(el);
   let last: Seen = { width: -1, from: 0, to: 0 };
   let top = 0;
+  let height = -1;
   const measure = () => {
     top = box.scrollTop;
     const mine = el.getBoundingClientRect();
@@ -49,7 +50,12 @@ export function watchView(el: HTMLElement, set: (seen: Seen) => void): () => voi
     let more = false;
     for (const e of entries) {
       const size = observedSize(e);
-      if (e.target === el) next.width = size.width;
+      if (e.target === el) {
+        next.width = size.width;
+        // Longer or shorter with the page as long as it was: cards went over to it from a list above.
+        if (size.height !== height) more = true;
+        height = size.height;
+      }
       else if (e.target === box) next.to = next.from + size.height;
       else more = true;
     }

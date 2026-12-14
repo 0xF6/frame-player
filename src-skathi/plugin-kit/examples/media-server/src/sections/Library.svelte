@@ -18,33 +18,44 @@
 
   const shown = (items: Item[]) => (server.hideWatched ? items.filter((i) => i.position < i.minutes * 57) : items);
 
-  async function guarded(work: () => Promise<void>) {
+  // Each question has a number: an answer that is not the last one's is nobody's, as after a change of server.
+  let asked = 0;
+  async function ask<T>(path: string, take: (answer: T) => void) {
+    const mine = ++asked;
     loading = true;
     failed = false;
     place.busy(true);
     try {
-      await work();
+      const answer = await server.call<T>(path);
+      if (mine === asked) take(answer);
     } catch (e) {
+      if (mine !== asked) return;
       if (e instanceof SignedOut) await server.signOut();
       else failed = true;
     } finally {
-      loading = false;
-      place.busy(false);
+      if (mine === asked) idle();
     }
   }
+  function idle() {
+    loading = false;
+    place.busy(false);
+  }
 
-  const home = () => guarded(async () => void (shelves = (await server.call<{ shelves: typeof shelves }>('/api/home')).shelves));
+  const home = () => ask<{ shelves: typeof shelves }>('/api/home', (page) => (shelves = page.shelves));
 
-  function search(from: number) {
-    return guarded(async () => {
-      const page = await server.call<{ total: number; items: Item[] }>(`/api/items?q=${encodeURIComponent(query)}&from=${from}`);
+  const search = (from: number) =>
+    ask<{ total: number; items: Item[] }>(`/api/items?q=${encodeURIComponent(query)}&from=${from}`, (page) => {
       total = page.total;
       found = from ? [...found, ...page.items] : page.items;
     });
-  }
 
   $effect(() => {
-    if (server.signedIn) void (query ? search(0) : home());
+    if (server.signedIn) return void (query ? search(0) : home());
+    // Nothing of the server they left is shown under the next one.
+    asked++;
+    open = shelves = null;
+    found = [];
+    idle();
   });
   $effect(() => place.title(open?.title ?? (server.name || t('library'))));
 </script>

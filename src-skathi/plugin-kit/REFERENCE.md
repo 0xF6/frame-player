@@ -6,7 +6,8 @@ Everything a plugin shows is written with these tags; the player draws them with
 no `style`, no `class` and no HTML: a tag or a prop that is not here stops `fp-plugin build`, and is not drawn
 when it reaches the player some other way. A prop marked * has to be there.
 
-One surface holds up to 10,000 tags and texts, 64 deep, and one text up to 32,768 characters.
+One surface holds up to 10,000 tags and texts, 64 deep, one text up to 32,768 characters, and
+4,194,304 characters in all its texts and props together.
 Over that the player stops drawing the surface and says so. A list in a prop may be as long as one text, written as
 JSON; a longer one is left out, and the plugin’s log says so.
 

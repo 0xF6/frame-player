@@ -50,6 +50,13 @@ describe('the options an isolate is created with', () => {
     for (const name of ['net', 'playback']) expect(of(name)).toEqual(grantsOf(record()));
   });
 
+  it('keep the module of the values where the viewer withholds it, for the host to refuse the calls', () => {
+    const permissions = [{ name: 'secrets', optional: true }, { name: 'toast', optional: true }];
+    const of = grantsOf(record({ permissions }, { refused: ['secrets', 'toast'] }));
+    expect(of.modules).toEqual([...PURE_MODULES, 'native:pluginapi']);
+    expect(of.player).toEqual(['log']);
+  });
+
   it('never grant a module of the host’s own', () => {
     const all = grantsOf(record({ permissions: perms(...PERMISSIONS), userHosts: true }));
     expect(all.modules.filter((m) => m.startsWith('native:'))).toEqual(['native:pluginapi']);
