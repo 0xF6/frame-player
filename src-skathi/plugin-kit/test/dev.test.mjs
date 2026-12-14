@@ -15,6 +15,13 @@ async function until(what) {
   assert.fail(`never: ${what}`);
 }
 
+const running = (dir, ...more) => {
+  const dev = spawn(process.execPath, [fileURLToPath(new URL('../bin/fp-plugin.mjs', import.meta.url)), 'dev', dir, ...more]);
+  const it = { said: '', kill: () => dev.kill(), builds: () => it.said.split(' in ').length - 1 };
+  for (const from of [dev.stdout, dev.stderr]) from.on('data', (data) => (it.said += data));
+  return it;
+};
+
 test('dev takes a new locales folder, a manifest replaced more than once, and one that was no object', async () => {
   const dir = folder({ 'src/Section.svelte': '<fp-text>hi</fp-text>' });
   const at = (...parts) => join(dir, ...parts);
@@ -24,11 +31,9 @@ test('dev takes a new locales folder, a manifest replaced more than once, and on
     writeFileSync(at('plugin.json.new'), JSON.stringify(value));
     renameSync(at('plugin.json.new'), at('plugin.json'));
   };
-  let said = '';
-  const dev = spawn(process.execPath, [fileURLToPath(new URL('../bin/fp-plugin.mjs', import.meta.url)), 'dev', dir]);
-  for (const from of [dev.stdout, dev.stderr]) from.on('data', (data) => (said += data));
+  const dev = running(dir);
   try {
-    await until(() => said.includes('watching'));
+    await until(() => dev.said.includes('watching'));
     mkdirSync(at('locales'));
     writeFileSync(at('locales', 'en.json'), '{"a":"one"}');
     await until(() => built('locales', 'en.json').includes('one'));
@@ -39,9 +44,28 @@ test('dev takes a new locales folder, a manifest replaced more than once, and on
       await until(() => built('plugin.json').includes(version));
     }
     replace(null);
-    await until(() => said.includes('plugin.json is not an object'));
+    await until(() => dev.said.includes('plugin.json is not an object'));
     replace({ ...manifest, version: '1.0.3' });
     await until(() => built('plugin.json').includes('1.0.3'));
+  } finally {
+    dev.kill();
+  }
+});
+
+test('dev follows what the code imports from beside the plugin, and not what it writes into the sources itself', async () => {
+  const beside = folder({ 'words.js': "export const word = 'first';" });
+  const dir = folder({ 'src/Section.svelte': `<script>import { word } from '../../${beside.split(/[\\/]/).at(-1)}/words.js';</script><fp-text>{word}</fp-text>` });
+  const out = join(dir, 'src', 'output');
+  const script = () => (existsSync(join(out, 'main.js')) ? readFileSync(join(out, 'main.js'), 'utf8') : '');
+  const dev = running(dir, '--out', out);
+  try {
+    await until(() => dev.said.includes('watching'));
+    writeFileSync(join(dir, 'src', 'extra.js'), '');
+    await until(() => dev.builds() > 1);
+    await new Promise((done) => setTimeout(done, 1500));
+    assert.ok(dev.builds() < 4, dev.said);
+    writeFileSync(join(beside, 'words.js'), "export const word = 'second';");
+    await until(() => script().includes("'second'") || script().includes('"second"'));
   } finally {
     dev.kill();
   }

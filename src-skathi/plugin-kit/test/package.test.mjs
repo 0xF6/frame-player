@@ -1,9 +1,11 @@
 // The package: what goes in, that it is the same bytes each time, and what is refused.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { build, BuildError, pack } from '../lib/build.mjs';
 import { folder } from './run.mjs';
 
@@ -31,6 +33,31 @@ test('a manifest that is not right is refused with what is wrong', async () => {
   await refused(Section, { hosts: ['*'] }, /hosts/);
   await refused(Section, { permissions: [{ name: 'everything' }] }, /everything/);
   await refused(Section, { sections: ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, title: id })) }, /sections/);
+});
+
+test('what the player would refuse at the install is refused here', async () => {
+  for (const id of ['state.json', 'state.json.backup']) await refused(Section, { id }, /"id"/);
+  await build(folder(Section, { id: 'state.jsonx' }));
+  await refused(Section, { permissions: [{ name: 'image', optional: true }] }, /"image" cannot be optional/);
+  const langs = (n) => Object.fromEntries(['en', ...Array.from({ length: n - 1 }, (_, i) => `x${String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26))}`)].map((l) => [`locales/${l}.json`, '{}']));
+  await build(folder({ ...Section, ...langs(32) }));
+  await refused({ ...Section, ...langs(33) }, {}, /more than 32 languages/);
+});
+
+test('one language in two files is refused, where a disk can hold both', async (t) => {
+  const dir = folder({ ...Section, 'locales/en.json': '{}', 'locales/pt-BR.json': '{}', 'locales/pt-br.json': '{}' });
+  if (readdirSync(join(dir, 'locales')).length < 3) return t.skip('this disk ignores case');
+  await assert.rejects(build(dir), /pt-br\.json and locales\/pt-BR\.json are the same language/);
+});
+
+test('the types take an import of a module by its whole name', () => {
+  const kit = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
+  const dir = folder({
+    'tsconfig.json': JSON.stringify({ extends: kit('tsconfig.plugin.json'), include: ['src'] }),
+    'src/value.svelte.ts': 'export const value = 1;',
+    'src/plugin.ts': "import { value } from './value.svelte.ts';\nexport default value;",
+  });
+  execFileSync(process.execPath, [kit('node_modules/typescript/bin/tsc'), '-p', dir], { encoding: 'utf8' });
 });
 
 test('a manifest that is no object is said to be wrong, as every other', async () => {

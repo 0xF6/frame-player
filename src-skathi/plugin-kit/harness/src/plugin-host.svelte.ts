@@ -1,4 +1,5 @@
 import { isolator, IsolateLevel, type Isolate } from 'skathi:isolator';
+import { mayReach } from '$lib/plugins/origin';
 import { mountSurface, type MountedSurface } from '$lib/plugins/ui/mount';
 
 interface Manifest {
@@ -31,6 +32,8 @@ class Harness {
   #plugin: any = null;
   #surfaces = new Map<number, MountedSurface>();
   #last = 0;
+  /** Of the manifest. */
+  #hosts: string[] = [];
   #start: { from: string; level: keyof typeof LEVELS; target: Target; locale: string } | null = null;
 
   /** Takes a built plugin from `from`, starts it and draws `target`. */
@@ -49,7 +52,8 @@ class Harness {
     const texts = async (lang: string) => (await fetch(`${from}/locales/${lang}.json`)).json().catch(() => ({}));
     const strings = Object.assign({}, await texts('en'), await texts(locale)) as Record<string, string>;
     lap('fetched');
-    const hosts = [...(manifest.hosts ?? []), ...this.granted];
+    this.#hosts = manifest.hosts ?? [];
+    const hosts = [...this.#hosts, ...this.granted];
     const isolate = await isolator.create({
       level: LEVELS[level],
       name: manifest.id,
@@ -122,7 +126,7 @@ class Harness {
           this.posted.push({ at: performance.now(), e: event.e });
           this.#isolate?.postMessage(event);
         },
-        allowedImage: (url) => /^https?:\/\/localhost[:/]/.test(url),
+        allowedImage: (url) => /^https?:\/\/localhost[:/]/.test(url) || mayReach({ hosts: this.#hosts, origins: this.granted }, url),
         onstop: (fault, detail) => this.errors.push({ message: `${fault}: ${detail}`, stack: '', fatal: true }),
       }),
     );

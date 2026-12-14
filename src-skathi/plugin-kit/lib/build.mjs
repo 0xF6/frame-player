@@ -2,8 +2,9 @@
 // plugin, Svelte and the kit in it) and `locales/`.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import remapping from '@jridgewell/remapping';
 import * as esbuild from 'esbuild';
 import { compile, compileModule, parse } from 'svelte/compiler';
 import { checkManifest, readLocales } from './manifest.mjs';
@@ -161,8 +162,12 @@ function sveltePlugin(dir, manifest, seen) {
         const source = readFileSync(args.path, 'utf8');
         seen.sources.push(source);
         try {
-          const js = args.path.endsWith('.ts') ? (await esbuild.transform(source, { loader: 'ts', target: 'esnext' })).code : source;
-          return { contents: withMap(compileModule(js, { filename: posix(relative(dir, args.path)), generate: 'client', dev: false }).js), loader: 'js' };
+          const options = { filename: posix(relative(dir, args.path)), generate: 'client', dev: false };
+          if (!args.path.endsWith('.ts')) return { contents: withMap(compileModule(source, options).js), loader: 'js' };
+          const plain = await esbuild.transform(source, { loader: 'ts', target: 'esnext', sourcemap: 'external', sourcefile: basename(args.path) });
+          const { code, map } = compileModule(plain.code, options).js;
+          // The types are gone before Svelte reads it, and its map is of what was left.
+          return { contents: withMap({ code, map: remapping([map, plain.map], () => null) }), loader: 'js' };
         } catch (error) {
           if (error.errors) return { errors: error.errors };
           if (!error.code) throw error;
@@ -204,7 +209,8 @@ function readManifest(dir, dev) {
 }
 
 /**
- * Builds the plugin in `dir`: `{ manifest, files, map, warnings }`, `files` being the package's, in memory.
+ * Builds the plugin in `dir`: `{ manifest, files, map, warnings, inputs }`, `files` being the package's, in
+ * memory, and `inputs` the author's own that are in the script.
  * Throws a `BuildError` with everything that is wrong. `dev`: hosts that only a folder may name (`localhost`).
  */
 export async function build(dir, { dev = false, minify = false } = {}) {
@@ -265,7 +271,8 @@ export async function build(dir, { dev = false, minify = false } = {}) {
     return length > max * 1024 ? [`${name} is ${Math.ceil(length / 1024)} KiB, and the player takes ${max}`] : [];
   });
   if (over.length) throw new BuildError(over);
-  return { manifest, files, map: Buffer.from(map.contents), warnings };
+  const own = [...inputs].map((i) => resolve(dir, i)).filter((i) => existsSync(i) && !i.startsWith(KIT + sep + 'guest') && !i.includes(`${sep}node_modules${sep}`));
+  return { manifest, files, map: Buffer.from(map.contents), warnings, inputs: own };
 }
 
 /** Writes a build into a folder the player can be pointed at. The map stands beside it and is never packed. */

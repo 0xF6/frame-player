@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { build, BuildError, pack, writeBuild } from '../lib/build.mjs';
 import { trace } from '../lib/trace.mjs';
@@ -42,17 +42,21 @@ async function once(dev) {
   return built;
 }
 
+const outFolder = () => (values.out ? resolve(values.out) : join(dir, 'dist', 'plugin'));
+const within = (folder, path) => path === folder || path.startsWith(folder + sep);
+
 async function intoFolder(dev) {
   const started = performance.now();
   const built = await once(dev);
-  const out = values.out ? resolve(values.out) : join(dir, 'dist', 'plugin');
+  const out = outFolder();
   writeBuild(built, out);
   console.log(`${built.manifest.id} ${built.manifest.version}: main.js ${size(built.files['main.js'].length)} in ${here(out)} (${Math.round(performance.now() - started)} ms)`);
+  return built;
 }
 
 try {
   if (command === 'trace') {
-    const map = join(values.out ? resolve(values.out) : join(dir, 'dist', 'plugin'), 'main.js.map');
+    const map = join(outFolder(), 'main.js.map');
     if (!existsSync(map)) throw new BuildError([`there is no ${here(map)}: build the plugin first, from the sources the error came from`]);
     process.stdout.write(trace(readFileSync(0, 'utf8'), readFileSync(map, 'utf8')));
   } else if (command === 'validate') {
@@ -67,22 +71,41 @@ try {
     writeFileSync(join(out, name), bytes);
     console.log(`${here(join(out, name))}  ${size(bytes.length)}\nsha256 of its files, as the player shows it: ${hash}`);
   } else {
-    await intoFolder(true).catch(problems);
-    console.log('watching for changes');
+    const out = outFolder();
     let timer;
     let running = Promise.resolve();
     const again = () => {
       clearTimeout(timer);
       // An editor writes a file in several steps: after the last of them.
-      timer = setTimeout(() => (running = running.then(() => intoFolder(true).catch(problems))), 60);
+      timer = setTimeout(() => (running = running.then(make)), 60);
     };
     const folders = new Map();
     const follow = (name) => {
       folders.get(name)?.close();
       folders.delete(name);
       // An error is a folder that went: the plugin's own folder tells when there is another.
-      if (existsSync(join(dir, name))) folders.set(name, watch(join(dir, name), { recursive: true }, again).on('error', () => {}));
+      if (!existsSync(join(dir, name))) return;
+      const watcher = watch(join(dir, name), { recursive: true }, (_, file) => {
+        // Not for what the build itself writes there.
+        if (!file || !within(out, join(dir, name, file))) again();
+      });
+      folders.set(name, watcher.on('error', () => {}));
     };
+    // What the code imports from elsewhere, and the folders it is in.
+    let used = new Set();
+    const outside = new Set();
+    const make = async () => {
+      const built = await intoFolder(true).catch(problems);
+      if (!built) return;
+      used = new Set(built.inputs.filter((file) => !within(join(dir, 'src'), file)));
+      for (const folder of new Set([...used].map(dirname))) {
+        if (outside.has(folder)) continue;
+        outside.add(folder);
+        watch(folder, (_, name) => used.has(join(folder, name ?? '')) && again()).on('error', () => outside.delete(folder));
+      }
+    };
+    await make();
+    console.log('watching for changes');
     // The plugin's folder itself, for what is made or replaced in it: a watch on a file ends with that file.
     watch(dir, (_, name) => {
       if (name === 'src' || name === 'locales') follow(name);

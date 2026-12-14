@@ -5,6 +5,7 @@
     "": {
       "name": "@frameplayer/plugin",
       "dependencies": {
+        "@jridgewell/remapping": "^2.3.5",
         "esbuild": "0.28.2",
         "svelte": "5.59.0",
       },
