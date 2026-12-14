@@ -118,3 +118,12 @@ export function covered(hosts: readonly string[], host: string): boolean {
   // `*.cdn.example.com` is inside `*.example.com`, and so is `cdn.example.com`; `example.com` is not.
   return hosts.some((h) => h.startsWith('*.') && bare.endsWith(h.slice(1)));
 }
+
+const letters = ([name, version]: [string, string]): string => name.replace(version, '').replace(/[^\p{L}]/gu, '').toLowerCase();
+
+/**
+ * Whether two files are named as two versions of one: everything but the version, the digits (a browser's
+ * "(1)") and the signs between them is the same. Each version of a plugin comes in a file of another name,
+ * which is not "from another place".
+ */
+export const sameFile = (a: [string, string], b: [string, string]): boolean => letters(a) === letters(b);

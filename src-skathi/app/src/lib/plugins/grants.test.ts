@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import VECTORS from './access-vectors.txt?raw';
 
 import { accessOf, grantsOf, hostPattern, originPattern, PURE_MODULES } from './grants';
+import { sameFile } from './permissions';
 import { readHost, readManifest, ManifestError } from './manifest';
 import { PERMISSIONS, type PluginRecord } from './types';
 
@@ -194,4 +195,10 @@ describe('a hostile manifest', () => {
   it('may name a permission this player does not know, when it says it can do without', () => {
     expect(manifest({ permissions: [{ name: 'subtitles', optional: true }, { name: 'toast' }, { name: 'toast' }] }).permissions).toEqual([{ name: 'toast' }]);
   });
+});
+
+it('an update in a file of another version is from the same place', () => {
+  const was: [string, string] = ['org.example.shelf-1.0.0.fpplugin', '1.0.0'];
+  for (const [name, version] of [['org.example.shelf-1.1.0.fpplugin', '1.1.0'], ['org.example.shelf-2.0.0-beta.1 (2).fpplugin', '2.0.0-beta.1']]) expect(sameFile(was, [name, version]), name).toBe(true);
+  for (const name of ['other.example.shelf-1.1.0.fpplugin', 'download.fpplugin']) expect(sameFile(was, [name, '1.1.0']), name).toBe(false);
 });

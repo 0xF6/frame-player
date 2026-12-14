@@ -13,7 +13,7 @@
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { APP_NAME } from '$lib/app-name';
   import { locale, t } from '$lib/i18n.svelte';
-  import { consentChange, consentLines, offline } from '$lib/plugins/permissions';
+  import { consentChange, consentLines, offline, sameFile } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
   import { pluginName } from '$lib/plugins/words';
 
@@ -33,7 +33,7 @@
   const asked = $derived(change ? change.added : consentLines(manifest));
   const weighty = $derived(asked.filter((l) => l.tier !== 'info'));
   const small = $derived(asked.filter((l) => l.tier === 'info'));
-  const moved = $derived(was?.from && pack.from && was.from !== pack.from ? pack.from : null);
+  const moved = $derived(was?.from && pack.from && !sameFile([was.from, was.manifest.version], [pack.from, pack.manifest.version]) ? pack.from : null);
   const title = $derived(
     ask.kind === 'origin' ? t('plugin.ask_origin_title', { name })
     : ask.kind === 'enable' ? t('plugin.ask_enable_title', { name })
