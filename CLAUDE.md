@@ -171,7 +171,7 @@ are under "Commands" in its `.claude/rules/` file.
 | `site/` | The landing page, its own bun project | site |
 | `src-skathi/app/src/{lib,routes}/`, `src-skathi/app/src/app.css` | **Version 2's page**: the same file names as `src/`, a separate copy | the chapter of the same file in `src/`, where it says "Two generations"; v2-host |
 | `src-skathi/src/`, `src-skathi/app/src/{host,shell,dev}/`, `src-skathi/{scripts,patches,lua,shaders,icons,dmg}/` | **Version 2's host**, the layer the page reaches it through, what stands around the page, the developer drivers, its build | v2-host |
-| `src-skathi/src/plugins/`, `src-skathi/app/src/lib/plugins/`, `src-skathi/plugin-kit/` | **Version 2's plugins**: packages of somebody else's code, their isolates, their drawing, the authoring kit | plugins |
+| `src-skathi/src/plugins/`, `src-skathi/app/src/lib/plugins/`, `src-skathi/plugin-kit/` | **Version 2's plugins**: packages of somebody else's code, their isolates, their drawing, the authoring kit (the kit is MIT: a plugin may have any licence; the player itself is GPL-3.0-or-later) | plugins |
 
 ## Critical gotchas (violating these causes crashes or subtle breakage)
 

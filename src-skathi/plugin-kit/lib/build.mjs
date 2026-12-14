@@ -18,6 +18,28 @@ const OWN = {
   '@frameplayer/plugin/renderer': guest('renderer.js'),
 };
 const MAX_SCRIPT = 4 * 1024 * 1024;
+/**
+ * The notices of everybody's code in the bundle that is not the author's: the kit's and each package's, Svelte's
+ * first among them. Their licences ask for it in every copy. At the end, so that no line of the map moves.
+ */
+function notices(dir, inputs) {
+  const found = new Map([['@frameplayer/plugin', readFileSync(join(KIT, 'LICENSE'), 'utf8')]]);
+  for (const input of inputs) {
+    const path = resolve(dir, input);
+    const at = path.lastIndexOf(`${sep}node_modules${sep}`);
+    if (at < 0) continue;
+    const parts = path.slice(at + 14).split(sep);
+    const name = parts.slice(0, parts[0].startsWith('@') ? 2 : 1).join('/');
+    if (found.has(name)) continue;
+    const root = join(path.slice(0, at + 14), name);
+    const file = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'license.md', 'LICENCE'].find((f) => existsSync(join(root, f)));
+    const { license = 'no licence named' } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    found.set(name, file ? readFileSync(join(root, file), 'utf8') : `Licence: ${license}`);
+  }
+  const text = [...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, licence]) => `${name}\n\n${licence.trim().replace(/\r/g, '').replace(/\*\//g, '* /')}`);
+  return `/*!\nThis file contains code of these packages, each under its own licence.\n\n${text.join('\n\n----\n\n')}\n*/\n`;
+}
+
 const posix = (path) => path.split(sep).join('/');
 
 /** What stops a build: `problems` are lines for the author, each with its place. */
@@ -226,7 +248,7 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   // esbuild names each file over its code, by its way from the plugin's folder: a package would tell where
   // on its author's disk the kit lies, and be other bytes from another folder. The lines stay, for the map.
   const inputs = new Set(Object.keys(result.metafile.inputs));
-  const code = script.text.replace(/^\/\/ (.*)$/gm, (whole, name) => (inputs.has(name) ? '//' : whole));
+  const code = script.text.replace(/^\/\/ (.*)$/gm, (whole, name) => (inputs.has(name) ? '//' : whole)) + notices(dir, inputs);
 
   const used = new Set(seen.sources.flatMap((s) => [...textKeys(s)]));
   for (const key of used) {

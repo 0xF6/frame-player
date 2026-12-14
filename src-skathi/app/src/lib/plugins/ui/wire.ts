@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// The plugin authors' kit (`plugin-kit/`, MIT) is generated from this file; the rest of `app/` is GPL-3.0-or-later.
 /**
  * The stream a plugin's interface crosses in, and its reader.
  *

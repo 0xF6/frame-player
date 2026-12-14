@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Write a plugin for Frame Player 2 in Svelte: the components, the player's handles, and the fp-plugin command.",
   "type": "module",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "private": true,
   "engines": {
     "node": ">=22"
@@ -28,7 +28,8 @@
     "types",
     "tsconfig.plugin.json",
     "README.md",
-    "REFERENCE.md"
+    "REFERENCE.md",
+    "LICENSE"
   ],
   "scripts": {
     "generate": "node scripts/generate.mjs",

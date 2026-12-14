@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// The plugin authors' kit (`plugin-kit/`, MIT) is generated from this file; the rest of `app/` is GPL-3.0-or-later.
 /**
  * The interface a plugin may draw, as data: every tag, its props with their types and limits, its
  * events, and what may stand inside it.

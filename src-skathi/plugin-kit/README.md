@@ -6,6 +6,10 @@ HTML and no styles, and looks like the player under every theme.
 
 The kit is not published to a registry yet: the examples use it from this folder.
 
+The kit is MIT ([LICENSE](LICENSE)): your plugin may have any licence; the player itself is GPL-3.0-or-later.
+`fp-plugin build` writes the notices of what it puts into `main.js` (the kit, Svelte) at that file's end: leave them
+there. `harness/` builds the player's own components, so it is GPL as they are, and is not part of the kit.
+
 ## A plugin
 
 ```
@@ -122,7 +126,7 @@ node scripts/record.mjs       # the streams that the page's tests replay
 
 ### The harness
 
-`harness/` is a Skathi app with nothing in it but one plugin, for measuring the two sides without the player. It
+`harness/` (GPL-3.0-or-later, never published) is a Skathi app with nothing in it but one plugin, for measuring the two sides without the player. It
 borrows the page's packages and public folder by two links that are not tracked:
 
 ```bash
