@@ -9,9 +9,13 @@
   /// A card the cover lookup found a title for has that title's poster in its top-left corner
   /// (`cover`), over the frame, and a series' card has its bar in segments, one per episode of the
   /// season (`segments`). A film's bar is the same bar in one piece, so every card of a rail matches.
+  import { locale } from '$lib/i18n.svelte';
   import { isNetworkSource } from '$lib/player.svelte';
   import { notePosterFailed, notePosterOk, proxiedImage } from '$lib/catalog.svelte';
   import type { Segment } from '$lib/covers/covers.svelte';
+  import { parsePluginRef } from '$lib/plugins/sources';
+  import { pluginById } from '$lib/plugins/runtime.svelte';
+  import { pluginName } from '$lib/plugins/words';
   import { linkHost, type RecentItem } from '$lib/recents';
   import { parseTorrentUrl } from '$lib/source';
   import Blurred from '$lib/components/Blurred.svelte';
@@ -29,6 +33,10 @@
   let { item, cover = null, segments = null }: Props = $props();
 
   const torrent = $derived(parseTorrentUrl(item.path) !== null);
+  /// A plugin's film (its card is filed under a reference, not an address): the plugin it is from,
+  /// when that plugin is still installed.
+  const film = $derived(parsePluginRef(item.path));
+  const plugin = $derived(film ? pluginById(film.plugin) : undefined);
   const done = $derived(item.dur > 0 ? Math.min(100, (item.pos / item.dur) * 100) : 0);
   /// The bar's pieces: a season's episodes, or the one piece of this file.
   const pieces = $derived<Segment[]>(segments?.length ? segments : done > 0 ? [{ fill: done / 100, dim: false }] : []);
@@ -75,6 +83,12 @@
     <span class="still-tile">
       <Glyph name="link" size={22} />
       <span class="still-host">{linkHost(item.path)}</span>
+    </span>
+  {:else if film}
+    <!-- No frame was kept of it: the plugin's mark and name stand for one, as a link's host does. -->
+    <span class="still-tile">
+      <Glyph name="grid" size={22} path={plugin?.manifest.glyph} />
+      <span class="still-host">{plugin ? pluginName(plugin, locale()) : film.plugin}</span>
     </span>
   {/if}
   {#if cover && coverSrc && !item.missing}
