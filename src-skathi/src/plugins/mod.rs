@@ -23,7 +23,7 @@ pub mod package;
 pub mod state;
 pub mod values;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -179,6 +179,23 @@ impl Store {
             eprintln!("[plugins] {e}");
             State::default()
         })
+    }
+
+    /// Every plugin with a record or a folder here, for deciding what else may go: an error where
+    /// either cannot be read, and a folder counts because a broken state begins empty.
+    pub fn ids(&self) -> Result<BTreeSet<String>, String> {
+        let _held = locked();
+        let mut ids: BTreeSet<String> = State::load(&self.state_file())?.plugins.into_keys().collect();
+        match std::fs::read_dir(&self.root) {
+            Ok(entries) => {
+                for entry in entries {
+                    ids.insert(entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        Ok(ids)
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
@@ -701,6 +718,20 @@ mod tests {
         assert!(store.set_enabled(id, true, &listed.hash).unwrap().enabled);
         assert_eq!(store.source(id).unwrap().main, "2");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_may_go_is_decided_by_records_and_folders_and_by_neither_when_the_state_is_unreadable() {
+        let root = temp_dir("ids");
+        let store = Store { root: root.join("plugins"), data: root.join("plugin-data") };
+        assert!(store.ids().unwrap().is_empty());
+        std::fs::create_dir_all(store.root.join("org.example.shelf")).unwrap();
+        std::fs::write(store.state_file(), "{ not json").unwrap();
+        assert!(store.ids().unwrap().contains("org.example.shelf"));
+        // A folder where the file should be: an error on every system, and not "nothing is here".
+        std::fs::create_dir_all(store.state_file()).unwrap();
+        assert!(store.ids().is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
