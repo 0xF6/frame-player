@@ -13,6 +13,8 @@
 //   plog=<id>                         the plugin's own log
 //   gap                               the longest the page's thread and its frames stood still since the last `gap`
 //   scroll=<ms>                       the section's page scrolled down by 24 px a frame for so long, with its frames' intervals
+//   where                             the page shown: how far it is scrolled, the strip over it, the cards in the page, what has the keyboard
+//   focus=<text>                      the keyboard to the card that says this; key=<Key>  that key pressed on what has it
 //   report                            the issue report with the debug log on, a `[report]` line for each of its lines
 //   reload                            the page loaded again, as after its own failure
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
@@ -26,6 +28,13 @@ import { buildReport, setDebugLog } from '$lib/report.svelte';
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
 
+/** The box the section's page scrolls in. */
+function scrollerOfPage(): HTMLElement | null {
+  let page = document.querySelector<HTMLElement>('.plugin-surface');
+  while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement;
+  return page;
+}
+
 const worst = { timer: 0, frame: 0, frames: 0, watching: false };
 
 /** A timer and the frames, each asked how late it came: the timer is right on a desktop nobody looks at as well. */
@@ -34,7 +43,9 @@ function watchGaps(): void {
   let timer = performance.now();
   let frame = timer;
   setInterval(() => {
-    worst.timer = Math.max(worst.timer, performance.now() - timer - 4);
+    const late = performance.now() - timer - 4;
+    worst.timer = Math.max(worst.timer, late);
+    if (late > 100) console.log(`[plugin-seq] t=${Math.round(performance.now())} stall: the page's thread stood for ${Math.round(late)} ms`);
     timer = performance.now();
   }, 4);
   const draw = () => {
@@ -94,8 +105,7 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         if (!worst.watching) watchGaps();
         return;
       case 'scroll': {
-        let page = document.querySelector<HTMLElement>('.plugin-surface');
-        while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement;
+        const page = scrollerOfPage();
         if (!page) return say('scroll: no page');
         const from = performance.now();
         const gaps: number[] = [];
@@ -113,6 +123,27 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         requestAnimationFrame(step);
         return;
       }
+      case 'where': {
+        const page = scrollerOfPage();
+        if (!page) return say('where: no page');
+        const strip = document.querySelector<HTMLElement>('.ps-whose');
+        const box = strip?.getBoundingClientRect();
+        const cards = [...document.querySelectorAll<HTMLElement>('.plugin-surface [data-at]')].map((c) => Number(c.dataset.at));
+        const title = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        const top = page.getBoundingClientRect().top;
+        say(
+          `where ${Math.round(page.scrollTop)} of ${page.scrollHeight - page.clientHeight}, strip ${JSON.stringify(title(strip))} at ${box ? `${Math.round(box.top)}..${Math.round(box.bottom)}` : '-'} over ${Math.round(top)}, ` +
+            `cards ${cards.length} ${Math.min(...cards)}..${Math.max(...cards)}, keyboard ${title(document.activeElement?.closest('[data-at]')) || '-'}`,
+        );
+        return;
+      }
+      case 'focus': {
+        const card = [...document.querySelectorAll<HTMLElement>('.plugin-surface [data-at]')].find((c) => c.textContent?.includes(value));
+        (card?.matches('button') ? card : card?.querySelector<HTMLElement>('button'))?.focus();
+        if (!card) say(`focus ${value}: not there`);
+        return;
+      }
+      case 'key': document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: value, code: value, bubbles: true, cancelable: true })); return;
       case 'report': {
         await setDebugLog(true);
         for (const line of JSON.stringify(await buildReport(), null, 1).split(/\n|\\n/)) console.log(`[report] ${line}`);
