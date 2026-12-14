@@ -242,8 +242,11 @@ export async function installPluginFromFile(): Promise<void> {
 /** "Load a developer's folder…": the folder itself, read again at each start of the plugin. */
 export async function loadDevFolder(): Promise<void> {
   const path = await openDialog({ directory: true }).catch(() => null);
-  if (!path) return;
-  await guarded(async () => {
+  if (path) await loadDevPlugin(path);
+}
+
+export function loadDevPlugin(path: string): Promise<void> {
+  return guarded(async () => {
     const record = readRecord(await seam.host?.devFolder(path));
     await stopPlugin(record.manifest.id);
     put(record);
