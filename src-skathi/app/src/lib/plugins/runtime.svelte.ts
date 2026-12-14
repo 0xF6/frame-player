@@ -380,10 +380,14 @@ export function removePlugin(record: PluginRecord): Promise<void> {
     noteGone(id);
     if (playsFilmOf(id)) await backToStart();
     // Its partition is deleted with it, which nothing may hold.
-    await stopPlugin(id);
-    setLeaving([...leaving(), id]);
-    // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
-    await settled(seam.host?.remove(id));
+    await settled(
+      (async () => {
+        await stopPlugin(id);
+        setLeaving([...leaving(), id]);
+        // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
+        await seam.host?.remove(id);
+      })(),
+    );
     const clean = purgePluginHistory(id);
     if (clean) setLeaving(leaving().filter((other) => other !== id));
     await refreshPlugins();
@@ -441,9 +445,9 @@ export function revokePluginOrigin(record: PluginRecord, origin: string): Promis
 /** Ends what runs with a right it has no more, has the host write that down, and starts it again if it is on screen. */
 async function endedFor(id: string, write: () => Promise<unknown> | undefined): Promise<void> {
   const was = runs(id);
-  await stopPlugin(id);
   try {
-    await settled(write());
+    // Under way from here on, the wait for the isolate too: a list read meanwhile is of before it.
+    await settled(stopPlugin(id).then(write));
   } finally {
     if (was) await resume(id);
   }

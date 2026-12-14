@@ -63,6 +63,8 @@ let reporting = false;
 /** When a film of this plugin's last ended, by plugin. */
 const endedAt = new Map<string, number>();
 let opened = 0;
+/** The film asked for and not loaded yet: another plugin's that ends meanwhile is not followed over it. */
+let coming: { plugin: string; run: Attempt } | null = null;
 
 /** Tells the film's plugin. One that went idle or fell is not started again for it: it is held while its film plays. */
 function send(source: PluginSource, type: PlaybackEvent, ms?: number): Promise<void> {
@@ -123,6 +125,7 @@ function leave(): void {
 /** A file opened in mpv (`file-loaded`, from the bridge). */
 export function pluginFileLoaded(): void {
   const source = pluginSourceOf(player.filePath);
+  coming = null;
   if (playing && playing !== source) leave();
   if (!source) {
     // Something else plays now (a file dropped over a plugin's section, a link).
@@ -191,7 +194,7 @@ export function pluginPropertyChanged(name: string, data?: unknown): void {
       if (player.eofReached && !ended) {
         ended = true;
         if (duration > 0) position = duration;
-        endedAt.set(playing.plugin, Date.now());
+        if (!coming || coming.run.stale || coming.plugin === playing.plugin) endedAt.set(playing.plugin, Date.now());
         sayStarted();
         tell('ended');
       } else if (!player.eofReached) {
@@ -231,6 +234,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   turnedTo(id);
   const film = { plugin: id, source: request.source, key: request.key };
   const run = asked.get(pluginRef(film)) ?? beginOpen();
+  coming = { plugin: id, run };
   const still = () => {
     if (run.stale) throw new Error('player.open: the viewer opened something else');
   };
@@ -267,6 +271,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     if (!(await loadFiles([source.url], run))) still();
     return { session: source.session };
   } catch (e) {
+    if (coming?.run === run) coming = null;
     // The busy state is this open's to take down, unless a newer one has it.
     if (!run.stale) opening.busy = false;
     throw e;
@@ -296,6 +301,7 @@ async function openFilm(ref: string): Promise<void> {
   turnedTo(film.plugin);
   const run = beginOpen();
   asked.set(ref, run);
+  coming = { plugin: film.plugin, run };
   // Said before it starts: the plugin asks its server before anything reaches mpv.
   opening.busy = true;
   const before = opened;
@@ -323,8 +329,11 @@ async function openFilm(ref: string): Promise<void> {
     if (!run.stale) showOsd(t('plugin.card_failed', { name }));
   } finally {
     if (asked.get(ref) === run) asked.delete(ref);
-    // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.
-    if (opened === before && !run.stale) opening.busy = false;
+    if (opened === before) {
+      if (coming?.run === run) coming = null;
+      // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.
+      if (!run.stale) opening.busy = false;
+    }
   }
 }
 

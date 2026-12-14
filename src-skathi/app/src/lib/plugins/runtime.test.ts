@@ -685,6 +685,25 @@ describe('an address the viewer gives', () => {
     list.mockRestore();
   });
 
+  it('taken back is not brought back by a list read while its isolate is waited for', async () => {
+    disk = [record({ origins: [HOME] })];
+    await refreshPlugins();
+    const stop = manager.stop.bind(manager);
+    let gone: () => void = () => {};
+    const slow = vi.spyOn(manager, 'stop').mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => (gone = resolve));
+      return stop(...args);
+    });
+    const work = revokePluginOrigin(pluginById(ID) as PluginRecord, HOME);
+    const during = refreshPlugins();
+    await settle();
+    expect(pluginById(ID)?.origins).toEqual([]);
+    gone();
+    slow.mockRestore();
+    await Promise.all([work, during]);
+    expect(pluginById(ID)?.origins).toEqual([]);
+  });
+
   it('is gone from the plugin the moment it is taken back', async () => {
     disk = [record({ origins: [HOME] })];
     await refreshPlugins();
@@ -812,6 +831,28 @@ describe('a film of a plugin’s', () => {
     await vi.advanceTimersByTimeAsync(10);
     noteGesture(ID);
     await playerOf(first).open({ key: '2', url: FILM });
+  });
+
+  it('that ends while another plugin’s is on its way is not followed over it', async () => {
+    const OTHER = 'org.example.other';
+    disk.push(record({ manifest: manifest({ id: OTHER }) }));
+    await refreshPlugins();
+    await start();
+    const first = now();
+    playing(latest(), 12, 100);
+    await manager.ensure(OTHER);
+    await vi.advanceTimersByTimeAsync(10);
+    noteGesture(OTHER);
+    const proxy = host.filmProxy;
+    host.filmProxy = () => new Promise((resolve) => setTimeout(() => resolve('http://127.0.0.1:9'), 50));
+    const second = playerOf(isolator.alive[1]).open({ key: 'b', url: FILM });
+    player.eofReached = true;
+    pluginPropertyChanged('eof-reached');
+    player.eofReached = false;
+    await expect(playerOf(first).open({ key: '2', url: FILM })).rejects.toThrow('press');
+    await vi.advanceTimersByTimeAsync(50);
+    host.filmProxy = proxy;
+    await second;
   });
 
   it('left a moment before the player closes is still waited for', async () => {
