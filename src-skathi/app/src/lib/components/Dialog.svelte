@@ -51,6 +51,8 @@
     closeDisabled?: boolean;
     onclose: () => void;
     children: Snippet;
+    /// What stands between the head and the part that scrolls, always in sight.
+    bar?: Snippet;
     /// The dialog's actions, under the part that scrolls: secondary ones left,
     /// `.dlg-space`, then the primary one.
     footer?: Snippet;
@@ -66,6 +68,7 @@
     peek = false,
     onclose,
     children,
+    bar,
     footer,
   }: Props = $props();
 
@@ -181,6 +184,7 @@
           <svg viewBox="0 0 10 10"><path stroke="currentColor" d="M0 0l10 10M10 0L0 10"/></svg>
         </button>
       </div>
+      {#if bar}<div class="settings-bar">{@render bar()}</div>{/if}
       <div class="settings-body" class:scrollable class:footed={!!footer} onfocusin={keepFocusInView}>
         {@render children()}
         <!-- The body is the scroll container, so this belongs here rather than
@@ -348,6 +352,10 @@
       padding: 6px 8px 4px 16px;
     }
 
+    .plain .settings-bar {
+      padding: 2px 16px 6px;
+    }
+
     .plain .settings-body {
       padding: 2px 16px 10px;
     }
@@ -359,6 +367,11 @@
     .plain .settings-footer {
       padding: 8px 16px;
     }
+  }
+
+  .settings-bar {
+    flex: none;
+    padding: 4px 20px 10px;
   }
 
   /* The scrollbar is drawn over the padding and takes no width of its own. */

@@ -3,15 +3,14 @@
   /// surface in it.
   ///
   /// The sheet, its head, its search field and the strip that says whose page this is are the
-  /// player's. The strip is always there: a page in the player's own look that asks for a password
-  /// must not be taken for the player asking.
-  import { tick } from 'svelte';
-
+  /// player's. The strip is always there, outside what scrolls: a page in the player's own look that
+  /// asks for a password must not be taken for the player asking, and the title over it is the plugin's.
   import Dialog from '$lib/components/Dialog.svelte';
   import SurfaceSlot from '$lib/components/plugins/SurfaceSlot.svelte';
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { locale, t } from '$lib/i18n.svelte';
   import { spin } from '$lib/loop';
+  import { keepScroll } from '$lib/plugins/keep-scroll';
   import { pluginById } from '$lib/plugins/runtime.svelte';
   import { closePluginSection, leaveScroll, pluginSection, returnScroll, setQuery } from '$lib/plugins/section.svelte';
   import type { Surface } from '$lib/plugins/surfaces.svelte';
@@ -26,33 +25,19 @@
   const busy = $derived(shown?.busy || pluginSection.next !== null);
 
   /// Each page comes back scrolled to where it was left: the section behind a film, the section
-  /// behind a search. How far is noted as the page scrolls; at the moment of leaving there is no box
-  /// left to ask.
-  function keepScroll(surface: Surface) {
+  /// behind a search.
+  function kept(surface: Surface) {
     return (node: HTMLElement) => {
       const box = node.closest<HTMLElement>('.settings-body');
       if (!box) return;
-      const back = returnScroll(surface);
-      let top = back;
-      let ready = false;
-      const note = () => {
-        if (ready) top = box.scrollTop;
-      };
-      box.addEventListener('scroll', note, { passive: true });
-      void tick().then(() => {
-        box.scrollTop = back;
-        ready = true;
-      });
-      return () => {
-        box.removeEventListener('scroll', note);
-        leaveScroll(surface, top);
-      };
+      const end = keepScroll(box, node, returnScroll(surface));
+      return () => leaveScroll(surface, end());
     };
   }
 </script>
 
-{#if at && plugin && shown}
-  <Dialog {title} variant="catalog" scrollable onclose={closePluginSection}>
+{#snippet bar()}
+  {#if plugin}
     <div class="ps-bar">
       <div class="ps-whose">
         <Glyph name="grid" size={14} path={plugin.manifest.glyph} />
@@ -75,9 +60,14 @@
         </div>
       {/if}
     </div>
+  {/if}
+{/snippet}
+
+{#if at && plugin && shown}
+  <Dialog {title} variant="catalog" scrollable onclose={closePluginSection} {bar}>
     <!-- A floor under the page, so that the sheet does not jump between a short page and a long one. -->
     {#key shown}
-      <div class="ps-page" {@attach keepScroll(shown)}><SurfaceSlot surface={shown} /></div>
+      <div class="ps-page" {@attach kept(shown)}><SurfaceSlot surface={shown} /></div>
     {/key}
   </Dialog>
 {/if}
@@ -93,7 +83,6 @@
     flex-wrap: wrap;
     gap: 8px 16px;
     min-height: 34px;
-    margin-bottom: 14px;
   }
 
   .ps-whose {
