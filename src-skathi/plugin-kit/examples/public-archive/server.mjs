@@ -1,11 +1,11 @@
-// An archive of old films, pretended: `node server.mjs [port]`. The viewer's list is kept by a cookie.
+// An archive of old films, pretended: `node server.mjs [port] [film.mp4]`, every film being the file given. The viewer's list is kept by a cookie.
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { film, picture, serve } from '../shared/mock.mjs';
 
 const FILMS = Array.from({ length: 2000 }, (_, n) => film(n));
 
-export function start(port = 47812, options) {
+export function start(port = 47812, { stream = null, ...options } = {}) {
   /** Films kept by a visitor, by the id in their cookie. */
   const lists = new Map();
   const card = (f) => ({ ...f, art: `/art/${f.id}.png` });
@@ -13,6 +13,8 @@ export function start(port = 47812, options) {
   return serve(port, ({ method, path, query, headers }) => {
     const art = /^\/art\/f(\d+)\.png$/.exec(path);
     if (art) return { png: picture(+art[1], 180, 270) };
+
+    if (stream && path.startsWith('/stream/')) return { file: stream };
 
     const visitor = /(?:^|; )visitor=([\w-]+)/.exec(headers.cookie ?? '')?.[1];
     if (path === '/films') {
@@ -42,6 +44,6 @@ export function start(port = 47812, options) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const port = +(process.argv[2] ?? 47812);
-  await start(port);
+  await start(port, { stream: process.argv[3] });
   console.log(`a pretended film archive at http://localhost:${port}`);
 }

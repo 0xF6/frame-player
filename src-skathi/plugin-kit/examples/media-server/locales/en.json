@@ -1,4 +1,7 @@
 {
+  "manifest.name": "My media server",
+  "manifest.description": "An example: a personal media server, at an address the viewer gives.",
+  "section.library": "My server",
   "why.net": "To reach the server you give the address of.",
   "why.secrets": "To stay signed in without keeping your password.",
   "why.playback": "To tell your server where you stopped.",

@@ -12,7 +12,7 @@ export default definePlugin({
   // A film from the history: its address may have changed since.
   async open({ key }) {
     const item = await server.call<Item>(`/api/items/${key.split('-')[0]}`);
-    return { key, url: `${server.address}/stream/${key}`, title: item.title, resume: { position: item.position } };
+    return { key, title: item.title, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
   },
 
   async playback(event) {

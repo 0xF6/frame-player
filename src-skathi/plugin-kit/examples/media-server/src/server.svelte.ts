@@ -10,6 +10,8 @@ export interface Item {
   about: string;
   art: string;
   position: number;
+  /** When it stopped there. */
+  watched: number;
   series?: boolean;
   seasons?: number;
 }
@@ -22,6 +24,7 @@ export interface Episode {
   minutes: number;
   still: string;
   position: number;
+  watched: number;
 }
 
 export class SignedOut extends Error {}
@@ -49,10 +52,18 @@ class Server {
     return this.address + path;
   }
 
+  /** Where a film is, and what the server wants with the request for it. */
+  film(key: string): { url: string; headers: Record<string, string> } {
+    return { url: `${this.address}/stream/${key}`, headers: { authorization: `Bearer ${this.token}` } };
+  }
+
   async call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const answer = await fetch(this.address + path, { ...init, headers: { authorization: `Bearer ${this.token}`, ...(init.body ? { 'content-type': 'application/json' } : {}) } });
-    if (answer.status === 401) throw new SignedOut('signed out');
-    if (!answer.ok) throw new Error(`${answer.status} ${path}`);
+    if (!answer.ok) {
+      // Every answer is read or let go of: the ones left unread are kept, and count against the plugin's memory.
+      await answer.body?.cancel();
+      throw answer.status === 401 ? new SignedOut('signed out') : new Error(`${answer.status} ${path}`);
+    }
     return answer.json() as Promise<T>;
   }
 

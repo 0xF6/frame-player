@@ -1,4 +1,7 @@
 {
+  "manifest.name": "Film archive",
+  "manifest.description": "An example: an archive of films in the public domain, without an account.",
+  "section.archive": "Archive",
   "why.net": "To look through the archive and show its posters.",
   "parts": "Parts of the archive",
   "all": "All films",

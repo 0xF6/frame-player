@@ -1,4 +1,5 @@
 // What both example servers are made of: JSON over HTTP on this computer alone, and pictures drawn here.
+import { createReadStream, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { deflateSync, crc32 } from 'node:zlib';
 
@@ -46,7 +47,19 @@ export function picture(seed, width, height) {
   return Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), chunk('IHDR', head), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** `answer(request)` gives `{ status?, json?, png?, headers? }` or `null` for 404. `delay`: milliseconds before each. */
+/** A file as a player reads it, in the parts it asks for. */
+function send(req, res, file) {
+  const { size } = statSync(file);
+  const asked = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+  const from = asked ? +asked[1] : 0;
+  const to = asked?.[2] ? Math.min(+asked[2], size - 1) : size - 1;
+  if (from >= size) return res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
+  res.writeHead(asked ? 206 : 200, { 'accept-ranges': 'bytes', 'content-type': 'video/mp4', 'content-length': to - from + 1, ...(asked ? { 'content-range': `bytes ${from}-${to}/${size}` } : {}) });
+  if (req.method === 'HEAD') return res.end();
+  createReadStream(file, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
+}
+
+/** `answer(request)` gives `{ status?, json?, png?, file?, headers? }` or `null` for 404. `delay`: milliseconds before each. */
 export function serve(port, answer, { delay = 0 } = {}) {
   const server = createServer(async (req, res) => {
     let body = '';
@@ -60,6 +73,7 @@ export function serve(port, answer, { delay = 0 } = {}) {
     }
     if (delay) await new Promise((done) => setTimeout(done, delay));
     const a = answer({ method: req.method, path: url.pathname, query: url.searchParams, headers: req.headers, json }) ?? { status: 404, json: { error: 'not found' } };
+    if (a.file) return send(req, res, a.file);
     res.writeHead(a.status ?? 200, { 'content-type': a.png ? 'image/png' : 'application/json', ...(a.png ? { 'cache-control': 'max-age=3600' } : {}), ...a.headers });
     res.end(a.png ?? JSON.stringify(a.json ?? {}));
   });

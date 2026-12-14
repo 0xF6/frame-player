@@ -9,8 +9,8 @@
   const choices = $derived(Array.from({ length: item.seasons ?? 0 }, (_, i) => ({ value: String(i + 1), label: t('title.season', { number: i + 1 }) })));
   const left = $derived(item.minutes - Math.round(item.position / 60));
 
-  function play(key: string, title: string, position: number, group?: string) {
-    return player.open({ key, title, group, url: `${server.address}/stream/${key}`, headers: { authorization: `Bearer ${server.token}` }, resume: { position } });
+  function play({ id, position, watched }: Item | Episode, title: string, group?: string) {
+    return player.open({ key: id, title, group, ...server.film(id), resume: { position, updatedAt: watched } });
   }
 </script>
 
@@ -35,7 +35,7 @@
             text={e.about}
             image={server.picture(e.still)}
             progress={e.position / 60 / e.minutes}
-            onpress={() => play(e.id, `${item.title}, ${e.number}`, e.position, item.id)}
+            onpress={() => play(e, `${item.title}, ${e.number}`, item.id)}
           />
         {/each}
       </fp-list>
@@ -47,11 +47,11 @@
       <fp-progress value={item.position / 60 / item.minutes} label={t('title.left', { minutes: left })} />
     {/if}
     <fp-row gap="s">
-      <fp-button kind="primary" icon="play" onpress={() => play(item.id, item.title, item.position)}>
+      <fp-button kind="primary" icon="play" onpress={() => play(item, item.title)}>
         {item.position > 0 ? t('title.resume') : t('title.play')}
       </fp-button>
       {#if item.position > 0}
-        <fp-button onpress={() => play(item.id, item.title, 0)}>{t('title.restart')}</fp-button>
+        <fp-button onpress={() => player.open({ key: item.id, title: item.title, ...server.film(item.id), startAt: 0 })}>{t('title.restart')}</fp-button>
       {/if}
     </fp-row>
   {/if}
