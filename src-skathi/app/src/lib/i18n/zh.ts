@@ -1739,6 +1739,7 @@ export const zh = {
   'plugin.end_start': '插件未能启动',
   'plugin.end_unsupported': '插件未能启动：此电脑不支持独立进程',
   'plugin.end_denied': '插件未能启动：播放器无法提供它所请求的权限',
+  'plugin.end_stuck': '插件已被停止，但其代码仍未结束。要再次使用，请重启播放器',
   'plugin.card_gone': '打开此内容的插件已不再安装',
   'plugin.card_off': '请先开启插件“{name}”再打开此内容',
   'plugin.card_failed': '插件“{name}”无法打开此内容',

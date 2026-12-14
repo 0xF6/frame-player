@@ -11,6 +11,8 @@
 //   quit                              the window's close button
 //   log                               the list, what runs, the section, the film, the stores
 //   plog=<id>                         the plugin's own log
+//   gap                               the longest the page's thread and its frames stood still since the last `gap`
+//   reload                            the page loaded again, as after its own failure
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
 import { closePluginSection, openPluginSection, pluginSection, setQuery } from '$lib/plugins/section.svelte';
 import { answerPluginAsk, installPlugin, loadDevPlugin, pluginById, plugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission, logRefusals } from '$lib/plugins/runtime.svelte';
@@ -20,6 +22,26 @@ import { backToStart } from '$lib/start-screen.svelte';
 import { player } from '$lib/player.svelte';
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
+
+const worst = { timer: 0, frame: 0, frames: 0, watching: false };
+
+/** A timer and the frames, each asked how late it came: the timer is right on a desktop nobody looks at as well. */
+function watchGaps(): void {
+  worst.watching = true;
+  let timer = performance.now();
+  let frame = timer;
+  setInterval(() => {
+    worst.timer = Math.max(worst.timer, performance.now() - timer - 4);
+    timer = performance.now();
+  }, 4);
+  const draw = () => {
+    worst.frame = Math.max(worst.frame, performance.now() - frame);
+    frame = performance.now();
+    worst.frames++;
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+}
 
 export async function pluginStep(step: string, at: string): Promise<void> {
   const say = (line: string) => console.log(`[plugin-seq] t=${Math.round(Number(at))} ${line}`);
@@ -63,6 +85,12 @@ export async function pluginStep(step: string, at: string): Promise<void> {
       case 'plog': await logRefusals(value); for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
       case 'start': await backToStart(); break;
       case 'quit': say('quit'); void closeWindow(); return;
+      case 'gap':
+        say(`gap thread ${worst.timer.toFixed(1)} ms, frame ${worst.frame.toFixed(1)} ms, frames ${worst.frames}`);
+        Object.assign(worst, { timer: 0, frame: 0, frames: 0 });
+        if (!worst.watching) watchGaps();
+        return;
+      case 'reload': say('reload'); location.reload(); return;
       case 'log': break;
       default: say(`unknown step ${what}`); return;
     }

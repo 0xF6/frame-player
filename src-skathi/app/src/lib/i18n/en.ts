@@ -1848,6 +1848,7 @@ export const en = {
   'plugin.end_start': 'The plugin did not start',
   'plugin.end_unsupported': 'The plugin did not start: a process of its own is not available on this computer',
   'plugin.end_denied': 'The plugin did not start: the player could not give it what it asks for',
+  'plugin.end_stuck': 'The plugin was stopped, but its code does not stop. Restart the player to use it again',
   'plugin.card_gone': 'The plugin this was opened from is no longer installed',
   'plugin.card_off': 'Switch on the plugin “{name}” to open this',
   'plugin.card_failed': 'The plugin “{name}” could not open this',

@@ -15,8 +15,8 @@
  * - **No more at once than the engine has room for** (`AT_ONCE`): one more ends the one unheld
  *   longest, rather than failing to start.
  * - **One that ran out of time or memory at `vm` runs in a process of its own from then on**, for as
- *   long as the player runs: there the system ends it, where at `vm` a loop over host constructors
- *   outlives its own end (argon-chat/skathi#443).
+ *   long as the player runs: there the system ends it. One that outlives its own end at `vm` (a loop over
+ *   host constructors, argon-chat/skathi#443) holds its partition, and is not started while it does (`stuck`).
  *
  * No runes and no host, like `session.ts`.
  */
@@ -56,20 +56,27 @@ export interface ManagerDeps {
 interface Entry {
   session: Session | null;
   starting: Promise<Session> | null;
-  /** Settles when the last isolate of it is gone. */
+  /** Settles when the last isolate of it is gone, or was waited for long enough: `last` says which. */
   gone: Promise<void>;
+  last: Session | null;
   holds: Map<string, number>;
   idle: ReturnType<typeof setTimeout> | undefined;
   again: ReturnType<typeof setTimeout> | undefined;
   restarts: number[];
   /** The level of the session. */
   level: Level;
-  /** It ran out of time or memory, or did not go when ended, at `vm`. */
+  /** It ran out of time or memory at `vm`. */
   apart: boolean;
   /** When it was last wanted, as a count. */
   used: number;
   /** Moves on at each stop: a start begun before it does not go on. */
   turn: number;
+}
+
+class StuckError extends Error {
+  constructor() {
+    super('its code was ended and still runs');
+  }
 }
 
 const offError = () => new Error('the plugin is off');
@@ -83,7 +90,7 @@ export class PluginManager {
   #entry(id: string): Entry {
     let entry = this.#entries.get(id);
     if (!entry) {
-      entry = { session: null, starting: null, gone: Promise.resolve(), holds: new Map(), idle: undefined, again: undefined, restarts: [], level: 'vm', apart: false, used: 0, turn: 0 };
+      entry = { session: null, starting: null, gone: Promise.resolve(), last: null, holds: new Map(), idle: undefined, again: undefined, restarts: [], level: 'vm', apart: false, used: 0, turn: 0 };
       this.#entries.set(id, entry);
     }
     return entry;
@@ -128,6 +135,7 @@ export class PluginManager {
       if (!isolator) throw new Error('this build cannot run plugins');
       await entry.gone;
       still();
+      if (entry.last?.stuck) throw new StuckError();
       const launch = await this.deps.launch(id, entry.apart && isolator.supports('process').available);
       still();
       const { level } = launch.options;
@@ -144,9 +152,8 @@ export class PluginManager {
       const made = session;
       entry.session = made;
       entry.level = level;
-      entry.gone = made.gone.then(() => {
-        if (made.stuck && level === 'vm') entry.apart = true;
-      });
+      entry.gone = made.gone;
+      entry.last = made;
       await session.ready;
       still();
       this.deps.changed(id, { phase: 'ready' });
@@ -156,7 +163,7 @@ export class PluginManager {
     } catch (e) {
       // An end is reported where it happens (`#ended`); a start that never got an isolate is here.
       if (!session && entry.turn === turn) {
-        const end: SessionEnd = { reason: 'start', detail: e instanceof Error ? e.message : String(e) };
+        const end: SessionEnd = { reason: e instanceof StuckError ? 'stuck' : 'start', detail: e instanceof Error ? e.message : String(e) };
         this.deps.log(id, 'error', `not started: ${end.detail}`);
         this.deps.changed(id, { phase: 'failed', end, again: false });
       }

@@ -40,17 +40,20 @@ const fail = (what: string): never => {
 
 export const asObject = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
+/** Controls, line breaks, what turns the direction of a line, and what is not seen at all (a tag, a zero-width space). The joiners of emoji and of Persian stay. */
+const UNSEEN = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
+
 /** One line of text as the player shows it: no control or direction-changing characters, cut to `max`. */
 export function cleanLine(v: unknown, max: number): string {
   if (typeof v !== 'string') return '';
   // Cut before the replacements (a megabyte of text is not walked), and again after, by whole characters.
-  const text = v.slice(0, max * 4).replace(/[\p{Cc}\p{Zl}\p{Zp}‪-‮⁦-⁩]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const text = v.slice(0, max * 4).replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim();
   return [...text].slice(0, max).join('').replace(/\p{Cs}/gu, '');
 }
 
 function name(v: unknown, what: string): string {
   if (v === undefined || v === null || v === '') return '';
-  if (typeof v !== 'string' || v.length > MAX_NAME || !referable(v)) return fail(`${what} is up to ${MAX_NAME} characters of text`);
+  if (typeof v !== 'string' || v.length > MAX_NAME || /\p{Cc}/u.test(v) || !referable(v)) return fail(`${what} is up to ${MAX_NAME} characters of text`);
   return v;
 }
 
@@ -80,7 +83,7 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
   for (const [header, value] of given) {
     const low = header.toLowerCase();
     if (!/^[A-Za-z0-9-]{1,64}$/.test(header) || REFUSED.has(low) || low.startsWith('proxy-') || seen.has(low)) fail(`the header ${cleanLine(header, 64)} cannot be set`);
-    if (typeof value !== 'string' || value.length > MAX_HEADER || /[\p{Cc}]/u.test(value)) fail(`the header ${header} has a value a header cannot carry`);
+    if (typeof value !== 'string' || value.length > MAX_HEADER || /[\p{Cc}]|\\$/u.test(value)) fail(`the header ${header} has a value a header cannot carry`);
     seen.add(low);
     headers[header] = value as string;
   }
@@ -104,7 +107,7 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
 
 /** The plugin's headers with its cookies for that address; a `Cookie` of the plugin's own stands. */
 export function withCookies(headers: Record<string, string>, cookie: string | null | undefined): Record<string, string> {
-  if (!cookie || /[\p{Cc}]/u.test(cookie) || Object.keys(headers).some((h) => h.toLowerCase() === 'cookie')) return headers;
+  if (!cookie || /[\p{Cc}]|\\$/u.test(cookie) || Object.keys(headers).some((h) => h.toLowerCase() === 'cookie')) return headers;
   return { ...headers, Cookie: cookie };
 }
 
@@ -115,10 +118,14 @@ export function quoted(value: string): string {
   return `%${utf8.encode(value).length}%${value}`;
 }
 
-/** Headers as one value of mpv's `http-header-fields`: a list whose separator and escape are `,` and `\`. */
+/**
+ * Headers as one value of mpv's `http-header-fields`: a list parted by `,`, where `\,` is a comma of a value.
+ * A backslash anywhere else is itself and is not doubled; one at a value's end would take the separator with
+ * it and cannot be written, so `readOpen` refuses it.
+ */
 export function headerList(headers: Record<string, string>): string {
   return Object.entries(headers)
-    .map(([header, value]) => `${header}: ${value}`.replace(/\\/g, '\\\\').replace(/,/g, '\\,'))
+    .map(([header, value]) => `${header}: ${value}`.replace(/,/g, '\\,'))
     .join(',');
 }
 

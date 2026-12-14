@@ -10,6 +10,8 @@ export class FakeIsolate implements IsolateLike {
   code = '';
   calls: [string, unknown[]][] = [];
   dead = false;
+  /** Its thread spins: nothing asked of it is answered, or (`refuses`) the isolator takes it for ended and says nothing of it. */
+  spins: boolean | 'refuses' = false;
   #exit!: (exit: IsolateExit) => void;
   readonly exited = new Promise<IsolateExit>((resolve) => (this.#exit = resolve));
   #die!: (e: Error) => void;
@@ -28,6 +30,8 @@ export class FakeIsolate implements IsolateLike {
   }
 
   async import() {
+    if (this.spins === 'refuses') throw Object.assign(new Error('The isolate has terminated'), { code: 'terminated' });
+    if (this.spins) await this.#death;
     const { plugin } = this;
     return {
       exports: Object.keys(plugin).sort(),

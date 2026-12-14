@@ -13,7 +13,7 @@
  * promise is the isolate's actual end: the same plugin is not started again before that, or two
  * isolates would write one partition. An end stopped code does not honour (argon-chat/skathi#443:
  * at `vm` a loop over host constructors runs on after `terminate`) is waited for `GONE_MS` and no
- * longer; `stuck` then says so, and `manager.ts` runs the plugin in a process of its own from there.
+ * longer; `stuck` then says so: it still holds the plugin's partition, so `manager.ts` starts the plugin no more until it goes.
  *
  * No runes and no host: `seam.ts` hands it the isolator, the tests a pretended one.
  */
@@ -29,6 +29,11 @@ export const CALL_MS = 30_000;
 /** How long after a refused call the isolate's own word of its end is waited for. */
 const END_MS = 500;
 const SILENT_AFTER = 3;
+/** After something was asked of the plugin: whether its thread still turns. The isolate's own limit misses
+ * code that spins in host constructors (argon-chat/skathi#443), and a call's time is a slow server's. */
+export const BEAT_MS = 4_000;
+/** What it has to answer in, twice over: a machine that slept lets one timer fire late, not two. */
+export const BEAT_WAIT_MS = 4_000;
 /** Messages in one second past which the page is not listening to a plugin but being held by it. */
 const FLOOD = 3000;
 
@@ -43,7 +48,9 @@ export type EndReason =
   /** This machine cannot run it at the level the viewer chose. */
   | 'unsupported'
   /** The player refused its grants. */
-  | 'denied';
+  | 'denied'
+  /** Its last isolate was ended and runs on. */
+  | 'stuck';
 
 export interface SessionEnd {
   reason: EndReason;
@@ -79,7 +86,7 @@ export class Session {
   readonly ready: Promise<void>;
   /** Resolves when nothing of it runs any more, or when that was waited for long enough. Never rejects. */
   readonly gone: Promise<void>;
-  /** It was ended and did not go: something of it may run on. */
+  /** It was ended and did not go: something of it runs on, until the player is started again or it ends after all. */
   stuck = false;
   end: SessionEnd | null = null;
   /** What `fpStart` answered: which of its parts the plugin has. */
@@ -96,6 +103,7 @@ export class Session {
   #unanswered = 0;
   #second = 0;
   #count = 0;
+  #beat: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     isolator: IsolatorLike,
@@ -107,6 +115,7 @@ export class Session {
     this.gone = new Promise((resolve) => {
       this.#settle = () => {
         this.#gone = true;
+        this.stuck = false;
         resolve();
       };
     });
@@ -142,6 +151,7 @@ export class Session {
         isolate.define('plugin', { source: code, url: `plugin://${options.name}/main.js` });
         this.#module = await this.#within(isolate.import('plugin'), START_MS, 'its code did not load in time');
         if (!this.#module.exports.includes('fpStart')) throw new Error('its code is not a plugin built for this player (no fpStart)');
+        this.#watch();
         this.has = asObject(await this.#within(this.#module.call('fpStart', init), START_MS, 'its start did not end in time'));
         this.#check();
       } catch (e) {
@@ -211,12 +221,13 @@ export class Session {
     if (this.end) return;
     this.end = end;
     this.#module = null;
+    clearTimeout(this.#beat);
     this.#left(new PluginEndedError(end));
     setTimeout(() => {
       if (this.#gone) return;
+      this.#settle();
       this.stuck = true;
       this.hooks.log('warn', 'it was ended and still runs');
-      this.#settle();
     }, GONE_MS);
     this.hooks.ended(end);
   }
@@ -225,6 +236,32 @@ export class Session {
     this.#finish(end);
     void this.#terminate(this.#created);
     return this.gone;
+  }
+
+  /** Once for everything asked of it in a while: a module it already has is asked for again, which only its own thread answers. */
+  #watch(): void {
+    if (this.#beat !== undefined || this.end) return;
+    this.#beat = setTimeout(() => {
+      const isolate = this.#isolate;
+      if (this.end || !isolate) return;
+      const spins = () => void this.#kill({ reason: 'timeout', detail: 'its code does not stop' });
+      const wait = (left: number) => {
+        this.#beat = setTimeout(() => (left ? wait(left - 1) : spins()), BEAT_WAIT_MS);
+      };
+      wait(1);
+      isolate.import('plugin').then(
+        () => {
+          clearTimeout(this.#beat);
+          this.#beat = undefined;
+        },
+        () => {
+          // Ended, and its end is a moment behind; or ended by its own limit and spinning on, when that end never comes.
+          if (this.end) return;
+          clearTimeout(this.#beat);
+          this.#beat = setTimeout(spins, END_MS);
+        },
+      );
+    }, BEAT_MS);
   }
 
   /** Whether the plugin's module has this function. Known once it is ready. */
@@ -238,6 +275,7 @@ export class Session {
     this.#check();
     const module = this.#module as ModuleLike;
     if (!module.exports.includes(name)) throw new Error(`the plugin does not have ${name}`);
+    this.#watch();
     try {
       const value = await this.#within(module.call(name, ...args), ms, `${name} was not answered in time`);
       this.#unanswered = 0;
@@ -258,6 +296,7 @@ export class Session {
     if (this.end || !this.#isolate) return;
     try {
       this.#isolate.postMessage(message);
+      this.#watch();
     } catch (e) {
       this.hooks.log('warn', `a message was not sent: ${text(e)}`);
     }

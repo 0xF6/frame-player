@@ -65,7 +65,7 @@ describe('mpv’s options for it', () => {
     const title = 'x",script=/tmp/a.lua,%3%abc';
     const r = open({ title, audio: 2, subtitle: 3 });
     expect(loadOptions(r, { 'X-Token': 'a,b\\c' }, PROXY)).toBe(
-      `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%16%X-Token: a\\,b\\\\c,aid=%1%2,sid=%1%3`,
+      `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%15%X-Token: a\\,b\\c,aid=%1%2,sid=%1%3`,
     );
     expect(quoted('é')).toBe('%2%é');
   });
@@ -87,9 +87,12 @@ describe('mpv’s options for it', () => {
 
 describe('a line of somebody else’s text', () => {
   it('is one line, without characters that reorder it, cut by whole characters', () => {
-    expect(cleanLine('a‮b\r\n\tc', 10)).toBe('a b c');
+    expect(cleanLine('a\u202eb\r\n\tc', 10)).toBe('a b c');
     expect(cleanLine('😀😀😀', 2)).toBe('😀😀');
     expect(cleanLine('a\uD83D', 5)).toBe('a');
+    expect(cleanLine('\u200f\u202eenO\u202c', 9)).toBe('enO');
+    expect(cleanLine('\u200b\u2060\ufeff\u{e0041}', 9)).toBe('');
+    expect(cleanLine('👩‍👧', 9)).toBe('👩‍👧');
     expect(cleanLine({}, 5)).toBe('');
   });
 });

@@ -13,6 +13,7 @@ const WORDS: Record<EndReason, MessageKey> = {
   start: 'plugin.end_start',
   unsupported: 'plugin.end_unsupported',
   denied: 'plugin.end_denied',
+  stuck: 'plugin.end_stuck',
 };
 
 export const endWords = (reason: EndReason): MessageKey => WORDS[reason];

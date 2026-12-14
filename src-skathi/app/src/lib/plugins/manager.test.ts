@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FakeIsolator, type FakePlugin } from './fake-isolator';
 import { AT_ONCE, IDLE_MS, PluginManager, RESTART_WINDOW_MS, type State } from './manager';
-import { CALL_MS, GONE_MS, START_MS } from './session';
+import { BEAT_MS, BEAT_WAIT_MS, CALL_MS, GONE_MS, START_MS } from './session';
 import type { Level } from './types';
 
 const ID = 'org.example.shelf';
@@ -248,6 +248,22 @@ describe('an end nobody asked for', () => {
     expect(isolator.alive).toHaveLength(1);
   });
 
+  it.each([true, 'refuses'] as const)('is a plugin whose thread spins where the isolate’s own limit does not stop it (%s)', async (spins) => {
+    isolator.plugin = () => plugin({ fpMount: never });
+    const session = await manager.ensure(ID);
+    manager.hold(ID, 'surface');
+    // Slow, and turning: that is a server's answer being waited for.
+    session.call('fpMount', [1]).catch(() => {});
+    await tick(BEAT_MS + 2 * BEAT_WAIT_MS);
+    expect(session.end).toBeNull();
+    isolator.made[0].spins = spins;
+    session.post({ t: 'ev' });
+    await tick(BEAT_MS + 2 * BEAT_WAIT_MS);
+    expect(session.end?.reason).toBe('timeout');
+    await tick(1000);
+    expect(isolator.made[1].options.level).toBe('process');
+  });
+
   it('is a plugin that sends without end', async () => {
     await manager.ensure(ID);
     for (let i = 0; i < 5000; i++) isolator.made[0].send({ t: 'title' });
@@ -328,17 +344,21 @@ describe('one that ran out of time or memory', () => {
     expect(levels()).toEqual(['vm', 'vm', 'vm']);
   });
 
-  it('and one whose isolate never goes is not waited for without end', async () => {
-    isolator.exitDelay = 1e9;
+  it('and one whose isolate does not go is not started while it runs, its partition being held', async () => {
+    isolator.exitDelay = 3 * GONE_MS;
     await manager.ensure(ID);
     void manager.stop(ID);
-    const next = manager.ensure(ID);
+    const next = expect(manager.ensure(ID)).rejects.toThrow('still runs');
     await tick(GONE_MS - 1);
-    expect(isolator.made).toHaveLength(1);
+    expect(phases().at(-1)).toBe('starting');
     await tick(1);
     await next;
-    expect(levels()).toEqual(['vm', 'process']);
+    expect(phases().at(-1)).toBe('failed stuck');
     expect(lines).toContain('warn it was ended and still runs');
+    expect(isolator.made).toHaveLength(1);
+    await tick(2 * GONE_MS);
+    await manager.ensure(ID);
+    expect(isolator.made).toHaveLength(2);
   });
 });
 
