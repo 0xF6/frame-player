@@ -124,6 +124,8 @@ pub fn mpv_log_path() -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join("mpv.log");
     ROTATED.call_once(|| {
+        // The last run was ended before its own last blanking.
+        close_in(&dir);
         if path.exists() {
             let _ = std::fs::rename(&path, dir.join("mpv.prev.log"));
         }
@@ -148,6 +150,11 @@ pub fn mpv_log_opened(expanded: Option<String>) {
         _ => p,
     });
     *MPV_LOG.lock().unwrap_or_else(|p| p.into_inner()) = path;
+    // mpv has emptied the file: a mark in what it was says nothing of this one.
+    let mark = mpv_log_dir().join(PRIVATE_FROM);
+    if mark.exists() {
+        let _ = std::fs::write(mark, "0");
+    }
 }
 
 /// The recorded file and whose it is: `player` for ours, `mpv.conf` for anything else (a `log-file`
@@ -200,47 +207,87 @@ pub fn diag_mpv_tail() -> Value {
     }
 }
 
-/// Where `values` stand in `text`, and every address of `origin` to its end, as byte ranges.
-fn private_ranges(text: &[u8], values: &[String], origin: &str) -> Vec<std::ops::Range<usize>> {
+/// Beside mpv's log, from a plugin's first film of the session to the session's end: the length the log
+/// had then. A file, so that a run that was ended half way is blanked by the next one.
+const PRIVATE_FROM: &str = "mpv.private-from";
+
+/// A plugin's film is about to be opened: every address mpv writes from here on is blanked by
+/// [`blank_in_mpv_log`]. mpv writes the lines of two films mixed, and a playlist names servers nobody
+/// knew of, so neither the film nor the server of a line can be told: the addresses of other films
+/// opened after a plugin's in the same session go as well.
+pub fn plugin_film_opens() {
+    mark_in(&mpv_log_dir());
+}
+
+fn mark_in(dir: &Path) {
+    let mark = dir.join(PRIVATE_FROM);
+    if !mark.exists() {
+        let from = std::fs::metadata(dir.join("mpv.log")).map_or(0, |m| m.len());
+        let _ = std::fs::write(mark, from.to_string());
+    }
+}
+
+/// mpv is gone and its log complete: what it wrote after the last film was left is blanked too.
+pub fn mpv_log_closed() {
+    close_in(&mpv_log_dir());
+}
+
+fn close_in(dir: &Path) {
+    let mark = dir.join(PRIVATE_FROM);
+    if mark.exists() && blank_in(dir, &[]).is_ok() {
+        let _ = std::fs::remove_file(mark);
+    }
+}
+
+/// Where `values` stand in `text`, and every `http:` and `https:` address from `from` on, as byte
+/// ranges. An address goes to the end of its line: one in a playlist may have a space or a quote in it.
+fn private_ranges(text: &[u8], values: &[String], from: usize) -> Vec<std::ops::Range<usize>> {
     let mut found = Vec::new();
-    let mut every = |needle: &str, to_the_end: bool| {
-        let needle = needle.as_bytes();
-        // A word this short is in any log.
-        if needle.len() < 4 {
-            return;
-        }
+    // A word this short is in any log.
+    for needle in values.iter().map(String::as_bytes).filter(|n| n.len() >= 4) {
         let mut at = 0;
         while let Some(next) = text[at..].windows(needle.len()).position(|w| w == needle) {
-            let start = at + next;
-            at = start + needle.len();
-            if to_the_end {
-                at += text[at..].iter().position(|b| b.is_ascii_whitespace() || *b == b'"').unwrap_or(text.len() - at);
-            }
-            found.push(start..at);
+            found.push(at + next..at + next + needle.len());
+            at += next + needle.len();
         }
-    };
-    values.iter().for_each(|v| every(v, false));
-    every(origin, true);
+    }
+    let starts = |at: usize, word: &[u8]| text[at..].get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let mut at = from.min(text.len());
+    while at < text.len() {
+        if starts(at, b"http://") || starts(at, b"https://") {
+            let end = text[at..].iter().position(|b| matches!(b, b'\r' | b'\n')).map_or(text.len(), |n| at + n);
+            found.push(at..end);
+            at = end;
+        }
+        at += 1;
+    }
     found
 }
 
-/// Writes `*` over `values` and over every address of `origin` in the log mpv is writing: what a
-/// plugin's film carried (its token, its cookies, where it plays from) is nobody's to read there, and
-/// mpv writes its options and every address it opens. In place and byte for byte, because mpv goes on
-/// writing at its own offset. A log the viewer asked mpv for in mpv.conf is theirs and left alone.
-pub fn blank_in_mpv_log(values: &[String], origin: &str) -> Result<(), String> {
-    let ours = mpv_log_dir().join("mpv.log");
+/// Writes `*` over `values` and over every address since [`plugin_film_opens`] in the log mpv is
+/// writing: what a plugin's film carried (its token, its cookies, where it plays from) is nobody's to
+/// read there, and mpv writes its options and every address it opens. In place and byte for byte,
+/// because mpv goes on writing at its own offset. A log the viewer asked mpv for in mpv.conf is theirs
+/// and left alone.
+pub fn blank_in_mpv_log(values: &[String]) -> Result<(), String> {
+    let dir = mpv_log_dir();
     let recorded = MPV_LOG.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    if recorded.as_deref() != Some(&ours) {
+    if recorded.as_deref() != Some(&dir.join("mpv.log")) {
         return Ok(());
     }
-    blank_in(&ours, values, origin).map_err(|e| format!("mpv's log: {e}"))
+    blank_in(&dir, values).map_err(|e| format!("mpv's log: {e}"))
 }
 
-fn blank_in(path: &Path, values: &[String], origin: &str) -> std::io::Result<()> {
-    let text = std::fs::read(path)?;
+fn blank_in(dir: &Path, values: &[String]) -> std::io::Result<()> {
+    let path = dir.join("mpv.log");
+    // No mark, or one that is not a number: the whole file.
+    let from = std::fs::read_to_string(dir.join(PRIVATE_FROM)).ok().and_then(|at| at.parse().ok()).unwrap_or(0);
+    let text = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        text => text?,
+    };
     let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-    for range in private_ranges(&text, values, origin) {
+    for range in private_ranges(&text, values, from) {
         file.seek(SeekFrom::Start(range.start as u64))?;
         std::io::Write::write_all(&mut file, &vec![b'*'; range.len()])?;
     }
@@ -288,17 +335,49 @@ pub fn diag_build() -> Value {
 mod tests {
     use super::*;
 
+    /// Lines as mpv writes them.
     #[test]
-    fn what_a_plugins_film_carried_is_blanked_where_it_stands() {
-        let path = std::env::temp_dir().join(format!("fp-blank-{}.log", std::process::id()));
-        let text = "Run loadfile url=\"https://films.example.com/a?key=1\", next\n'authorization: Bearer abcd'\nOpening https://films.example.com/b.ts\nOpening https://other.example.com/c\n";
-        std::fs::write(&path, text).unwrap();
-        blank_in(&path, &["Bearer abcd".into(), "no".into()], "https://films.example.com").unwrap();
-        let after = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(after.len(), text.len());
-        assert!(!after.contains("abcd") && !after.contains("films.example.com") && !after.contains("key=1") && !after.contains("b.ts"), "{after}");
-        assert!(after.contains("\", next\n'authorization: *") && after.contains("https://other.example.com/c"), "{after}");
+    fn no_address_of_a_plugins_film_stays_readable_on_whatever_server() {
+        let dir = scratch("blank");
+        let log = dir.join("mpv.log");
+        let before = "[cplayer] Opening https://own.example.com/holiday.mkv\n";
+        std::fs::write(&log, before).unwrap();
+        mark_in(&dir);
+        let film = [
+            "Run command: loadfile, args: [url=\"https://films.example.com/a?key=1\", options=\"http-proxy=%12%http://film:t@h\"]",
+            "Set property: 'authorization: Bearer abcd'",
+            "[ffmpeg/demuxer] hls: HLS request for url 'http://cdn.example.net/seg ment/0.ts?token=SIGNED', offset 0, playlist 0",
+            "[ffmpeg] tcp: Starting connection attempt to 192.0.2.1 port 8977",
+            "Opening HTTPS://other.example.org/it's/1.ts?token=SIGNED",
+            "Opening done",
+        ]
+        .join("\n");
+        std::fs::write(&log, format!("{before}{film}")).unwrap();
+        // A second film of the session: the mark stays where the first one began.
+        mark_in(&dir);
+        blank_in(&dir, &["Bearer abcd".into(), "no".into()]).unwrap();
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(after.len(), before.len() + film.len());
+        for gone in ["abcd", "films.example.com", "key=1", "film:t", "cdn.example.net", "SIGNED", "other.example"] {
+            assert!(!after.contains(gone), "{gone}: {after}");
+        }
+        assert!(after.starts_with(before) && after.contains("hls: HLS request for url '*") && after.contains("192.0.2.1 port 8977\n") && after.ends_with("\nOpening done"), "{after}");
+    }
+
+    #[test]
+    fn what_mpv_wrote_after_the_last_blanking_goes_when_it_ends_or_at_the_next_start() {
+        let dir = scratch("closed");
+        let log = dir.join("mpv.log");
+        std::fs::write(&log, "Opening https://own.example.com/a\n").unwrap();
+        close_in(&dir);
+        assert!(std::fs::read_to_string(&log).unwrap().contains("own.example.com"), "no plugin's film in this session");
+        mark_in(&dir);
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str("Opening https://films.example.com/last.ts\n");
+        std::fs::write(&log, text).unwrap();
+        close_in(&dir);
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(after.contains("own.example.com") && !after.contains("last.ts") && !dir.join(PRIVATE_FROM).exists());
     }
 
     #[test]

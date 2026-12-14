@@ -4444,6 +4444,7 @@ impl Core {
             let _ = t.join();
         }
         unsafe { (live.api.terminate_destroy)(live.handle.0) };
+        crate::logs::mpv_log_closed();
     }
 }
 

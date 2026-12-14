@@ -2050,6 +2050,7 @@ impl Core {
         }
         quit_log("destroy");
         unsafe { (live.api.terminate_destroy)(live.handle.0) };
+        crate::logs::mpv_log_closed();
         quit_log("destroyed");
     }
 }

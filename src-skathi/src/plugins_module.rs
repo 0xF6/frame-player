@@ -173,15 +173,18 @@ impl PluginsModule {
     /// The proxy one film of the plugin's is opened through, for mpv's `http-proxy`.
     #[task]
     pub fn film_proxy(&self, caller: skathi::Caller, id: String) -> Result<String, String> {
-        plugins::gate::film(&page_only(&caller)?, &id)
+        let store = page_only(&caller)?;
+        crate::logs::plugin_film_opens();
+        plugins::gate::film(&store, &id)
     }
 
-    /// Blanks in mpv's log what a plugin's film carried (`values`) and every address of where it plays from.
+    /// Blanks in mpv's log what a plugin's film carried (`values`, and its `url`) and every address
+    /// written since a plugin's film was first opened.
     #[task]
-    pub fn blank_log(&self, caller: skathi::Caller, values: Vec<String>, url: String) -> Result<(), String> {
+    pub fn blank_log(&self, caller: skathi::Caller, mut values: Vec<String>, url: String) -> Result<(), String> {
         page_only(&caller)?;
-        let origin = reqwest::Url::parse(&url).map_err(|e| e.to_string())?.origin().ascii_serialization();
-        crate::logs::blank_in_mpv_log(&values, &origin)
+        values.push(url);
+        crate::logs::blank_in_mpv_log(&values)
     }
 
     /// Why pictures and films of the plugin's were refused since the last time this was asked.
