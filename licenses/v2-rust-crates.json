@@ -167,7 +167,7 @@
   },
   {
     "name": "async-task",
-    "version": "4.7.1",
+    "version": "4.8.0",
     "license": "Apache-2.0 OR MIT",
     "repository": "https://github.com/smol-rs/async-task"
   },
@@ -760,16 +760,9 @@
   },
   {
     "name": "dirs",
-    "version": "5.0.1",
+    "version": "6.0.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/soc/dirs-rs",
-    "platforms": "macOS"
-  },
-  {
-    "name": "dirs-sys",
-    "version": "0.4.1",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/dirs-dev/dirs-sys-rs",
     "platforms": "macOS"
   },
   {
@@ -1005,6 +998,12 @@
     "repository": "https://github.com/RazrFalcon/fontdb"
   },
   {
+    "name": "fontdb",
+    "version": "0.24.0",
+    "license": "MIT",
+    "repository": "https://github.com/RazrFalcon/fontdb"
+  },
+  {
     "name": "foreign-types",
     "version": "0.5.0",
     "license": "MIT/Apache-2.0",
@@ -1188,6 +1187,12 @@
     "version": "2.7.1",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/VoidStarKat/half-rs"
+  },
+  {
+    "name": "harfrust",
+    "version": "0.12.0",
+    "license": "MIT",
+    "repository": "https://github.com/harfbuzz/harfrust"
   },
   {
     "name": "hash32",
@@ -1420,6 +1425,12 @@
     "repository": "https://github.com/Roughsketch/imagesize"
   },
   {
+    "name": "imagesize",
+    "version": "0.15.0",
+    "license": "MIT",
+    "repository": "https://github.com/Roughsketch/imagesize"
+  },
+  {
     "name": "imgref",
     "version": "1.12.3",
     "license": "CC0-1.0 OR Apache-2.0",
@@ -1519,6 +1530,12 @@
   {
     "name": "jiff-core",
     "version": "1.1.0",
+    "license": "Unlicense OR MIT",
+    "repository": "https://github.com/BurntSushi/jiff"
+  },
+  {
+    "name": "jiff-static",
+    "version": "0.2.46",
     "license": "Unlicense OR MIT",
     "repository": "https://github.com/BurntSushi/jiff"
   },
@@ -2711,6 +2728,12 @@
     "repository": "https://github.com/linebender/resvg"
   },
   {
+    "name": "resvg",
+    "version": "0.49.0",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/linebender/resvg"
+  },
+  {
     "name": "rgb",
     "version": "0.8.53",
     "license": "MIT",
@@ -3089,6 +3112,18 @@
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
+    "name": "sk-intrinsics",
+    "version": "0.12.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/argon-chat/skathi"
+  },
+  {
+    "name": "sk-isolate",
+    "version": "0.12.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/argon-chat/skathi"
+  },
+  {
     "name": "sk-locale",
     "version": "0.12.0",
     "license": "MIT OR Apache-2.0",
@@ -3145,102 +3180,42 @@
   },
   {
     "name": "skathi-gpui",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
+    "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "skathi-gpui-apple",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui",
+    "repository": "https://github.com/argon-chat/skathi",
     "platforms": "macOS"
   },
   {
-    "name": "skathi-gpui-collections",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-derive-refineable",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-http-client",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
     "name": "skathi-gpui-macos",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui",
+    "repository": "https://github.com/argon-chat/skathi",
     "platforms": "macOS"
   },
   {
     "name": "skathi-gpui-macros",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
+    "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "skathi-gpui-platform",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-refineable",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-scheduler",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-shared-string",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-sum-tree",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-util",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
+    "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "skathi-gpui-windows",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui",
+    "repository": "https://github.com/argon-chat/skathi",
     "platforms": "Windows"
-  },
-  {
-    "name": "skathi-gpui-ztracing",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
-  },
-  {
-    "name": "skathi-gpui-ztracing-macro",
-    "version": "0.12.0",
-    "license": "Apache-2.0",
-    "repository": "https://github.com/argon-chat/skathi-gpui"
   },
   {
     "name": "skathi-macros",
@@ -3511,10 +3486,22 @@
     "repository": "https://github.com/RazrFalcon/tiny-skia"
   },
   {
+    "name": "tiny-skia",
+    "version": "0.12.0",
+    "license": "BSD-3-Clause",
+    "repository": "https://github.com/linebender/tiny-skia"
+  },
+  {
     "name": "tiny-skia-path",
     "version": "0.11.4",
     "license": "BSD-3-Clause",
     "repository": "https://github.com/RazrFalcon/tiny-skia/tree/master/path"
+  },
+  {
+    "name": "tiny-skia-path",
+    "version": "0.12.0",
+    "license": "BSD-3-Clause",
+    "repository": "https://github.com/linebender/tiny-skia/tree/master/path"
   },
   {
     "name": "tinystr",
@@ -3809,6 +3796,12 @@
     "repository": "https://github.com/linebender/resvg"
   },
   {
+    "name": "usvg",
+    "version": "0.49.0",
+    "license": "Apache-2.0 OR MIT",
+    "repository": "https://github.com/linebender/resvg"
+  },
+  {
     "name": "utf_types",
     "version": "1.0.0",
     "license": "Apache-2.0 OR MIT",
@@ -4086,6 +4079,13 @@
   {
     "name": "windows-registry",
     "version": "0.100.0",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/microsoft/windows-rs",
+    "platforms": "Windows"
+  },
+  {
+    "name": "windows-registry",
+    "version": "0.6.1",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/microsoft/windows-rs",
     "platforms": "Windows"
