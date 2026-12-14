@@ -1179,6 +1179,31 @@ non-modal form: the dialog covers the picture and takes the pointer, so it canno
 **Decided (the owner, 2026-12-07):** the menu entry and `I` open the overlay, and the dialog is reached from it
 ("More…"): one way in, a quick look, and the full list one click away.
 
+### V2-36. Settings in a window of their own, on request (planned, 2026-12-14)
+
+**Size: small, a day or two.**
+
+The settings already open in their own window, but only where the player has no room for the sheet: below about
+580x490, and from the mini player (`choosePlace`, `settings-place.ts`). In a larger player they are the sheet, with
+no way to ask for the window. A viewer who had asked for separate settings tried the beta and could not tell that
+the window exists at all. In a window the settings can be moved off the film, or to another monitor, while a change
+is tried on it.
+
+**What to add.**
+1. **A button in the sheet's head, "Open in a separate window"**: the open settings leave the sheet for the window,
+   on the same section and at the same scroll. The way back exists for macOS fullscreen (`toSheet`,
+   `SettingsHost.svelte`), so this is that hand-over in the other direction. It is for this opening only.
+2. **A setting, "Always open settings in a separate window"**, off by default. `choosePlace` already takes a forced
+   place from a stored key (`forcedPlace`), which has no row in the settings.
+3. Strings in ru/en/zh, and the row in the settings' search (`sections.ts`).
+
+**Holds as it is.** Fullscreen on macOS keeps the sheet even over the setting, since the window does not go into the
+player's fullscreen Space (`fullscreenWins`); the button is not shown there, nor where the host cannot open a
+window. The place is still not decided again by a resize: only the button moves open settings.
+
+**To decide.** Whether the setting covers fullscreen on Windows, where a forced window does stand over the film;
+and whether the window gets a button back to the sheet.
+
 ## Playback
 
 ### V2-22. Smooth motion: mpv's frame blending (on Windows, 2026-12-13; macOS waits)
