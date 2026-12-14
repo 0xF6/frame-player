@@ -39,7 +39,7 @@ import { parseTorrentUrl, sourceId } from '$lib/source';
 import { contentOf } from '$lib/sync/content';
 
 import { BEGINNING } from './resume-decision';
-import { addPluginSource, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
 
 const dropped = forgetPoster as unknown as ReturnType<typeof vi.fn>;
 const purged = purgeLinkPosters as unknown as ReturnType<typeof vi.fn>;
@@ -191,6 +191,15 @@ describe('what is kept of a plugin’s film', () => {
     expect(stored()).toContain(REF);
     history.prefs.allowed = [];
     history.prefs.allowLinks = false;
+  });
+
+  it('is private by its address alone, where a reload lost whose film it is', async () => {
+    const url = addressOfOpening('https://media.example.com/3.mkv?key=s3cret');
+    expect(refOf(url)).toBeNull();
+    expect(isPrivatePath(url)).toBe(true);
+    persistPosition(url, 600, 6000, 'A film');
+    expect(stored()).not.toContain('3.mkv');
+    expect(await contentOf(url, { title: 'A film', duration: 6000, torrent: null })).toEqual({ kind: 'hidden' });
   });
 
   it('is not told to a room, which gets a file with no name', async () => {

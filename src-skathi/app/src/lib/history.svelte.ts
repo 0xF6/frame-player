@@ -2343,9 +2343,11 @@ export function purgeTorrentHistory(infoHash: string) {
  * open is a record of what was watched with no use left. An id-shaped question, as a torrent's is:
  * every film of one plugin is filed under `plugin://<its id>/`. No "forgotten" marks are left: it is
  * the plugin that was removed, not the viewer's wish that the films were never seen. Their posters go
- * with them.
+ * with them; one the host could not delete goes with the next prune, no card naming it any more.
+ *
+ * False when a store still has something of it, read back: a store that cannot be written says so nowhere else.
  */
-export function purgePluginHistory(plugin: string) {
+export function purgePluginHistory(plugin: string): boolean {
   const prefix = refPrefixOf(plugin);
   const mine = (id: string) => id.startsWith(prefix);
   // One may be playing: its next position would write the record straight back.
@@ -2359,6 +2361,11 @@ export function purgePluginHistory(plugin: string) {
   purgeStores(mine);
   dropRecent((item) => mine(item.id));
   void loadRecent();
+  try {
+    return !IDENTIFIED_STORES.some((store) => localStorage.getItem(store.key)?.includes(prefix));
+  } catch {
+    return false;
+  }
 }
 
 /** Drop a magnet from the recent-links list — part of forgetting a torrent. */

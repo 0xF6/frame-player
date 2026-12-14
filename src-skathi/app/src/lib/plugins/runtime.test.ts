@@ -23,6 +23,8 @@ vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
 // It imports a component of Skathi's, which Node does not have.
 vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null }));
+const commands: string[] = [];
+vi.mock('$host/mpv', async (orig) => ({ ...(await orig<typeof import('$host/mpv')>()), command: vi.fn(async (name: string) => void commands.push(name)) }));
 const raised: { title: string }[] = [];
 let still = () => true;
 vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean }) => {
@@ -131,7 +133,7 @@ try {
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
-  opened.length = full.length = said.length = raised.length = 0;
+  commands.length = opened.length = full.length = said.length = raised.length = 0;
   views = [];
   cookies = null;
   isolator = new FakeIsolator(() => guest());
@@ -380,6 +382,8 @@ describe('installing', () => {
 
 describe('a removal', () => {
   const REF = `plugin://${ID}/_/1`;
+  const LEAVING = 'frameplayer.pluginsLeaving';
+  const original = Object.getPrototypeOf(localStorage).setItem as Storage['setItem'];
   const watched = async () => {
     noteGesture(ID);
     await manager.ensure(ID);
@@ -400,19 +404,61 @@ describe('a removal', () => {
   it('that the player ended in is finished by the next run', async () => {
     await watched();
     const was = host.remove;
+    let done: () => void = () => {};
     host.remove = async (id) => {
       await was(id);
-      return new Promise(() => {});
+      return new Promise((resolve) => (done = resolve));
     };
-    void removePlugin(pluginById(ID) as PluginRecord);
+    const work = removePlugin(pluginById(ID) as PluginRecord);
     await settle();
     host.remove = was;
     expect(ownRecordOf(REF)?.pos).toBe(500);
-    // The next run: nothing of this one is under way.
-    plugins.busy = false;
+    const kept = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) as string).map((key) => [key, localStorage.getItem(key) as string]);
+    expect(localStorage.getItem(LEAVING)).toContain(ID);
+    done();
+    await work;
+    // The next run, with what storage had at that moment.
+    for (const [key, value] of kept) localStorage.setItem(key, value);
+    expect(ownRecordOf(REF)?.pos).toBe(500);
     await refreshPlugins();
     expect(ownRecordOf(REF)).toBeNull();
-    expect(localStorage.getItem('frameplayer.pluginsLeaving')).toBeNull();
+    expect(localStorage.getItem(LEAVING)).toBeNull();
+  });
+
+  it('closes its film first, and nothing of it is written or told under the plugin that comes after it', async () => {
+    await watched();
+    playing(latest(), 500, 3600);
+    const film = latest();
+    await removePlugin(pluginById(ID) as PluginRecord);
+    expect(commands).toContain('stop');
+    expect(ownRecordOf(REF)).toBeNull();
+    commands.length = 0;
+    // Another film is left alone.
+    player.filePath = '/films/mine.mkv';
+    disk = [record()];
+    await refreshPlugins();
+    await removePlugin(pluginById(ID) as PluginRecord);
+    expect(commands).not.toContain('stop');
+    expect(refOf(film)).toBe(REF);
+  });
+
+  it('is not over while a store keeps something: tried again, and nothing is installed under its id before', async () => {
+    await watched();
+    const set = vi.spyOn(Object.getPrototypeOf(localStorage), 'setItem').mockImplementation(function (this: Storage, ...args: unknown[]) {
+      if (args[0] === 'frameplayer.positions') throw new Error('full');
+      return original.apply(this, args as [string, string]);
+    });
+    await removePlugin(pluginById(ID) as PluginRecord);
+    expect(plugins.error).not.toBe('');
+    expect(plugins.list).toHaveLength(0);
+    expect(localStorage.getItem(LEAVING)).toContain(ID);
+    await installPluginFromFile();
+    expect(plugins.ask).toBeNull();
+    expect(plugins.list).toHaveLength(0);
+    set.mockRestore();
+    await refreshPlugins();
+    expect(ownRecordOf(REF)).toBeNull();
+    expect(localStorage.getItem(LEAVING)).toBeNull();
   });
 });
 
@@ -585,6 +631,39 @@ describe('an address the viewer gives', () => {
     expect(pluginById(ID)?.origins).toEqual([HOME]);
   });
 
+  it('taken back is not brought back by a list asked for before that, nor by one of before the host wrote it', async () => {
+    disk = [record({ origins: [HOME] })];
+    await refreshPlugins();
+    const answers: (() => void)[] = [];
+    const list = vi.spyOn(host, 'list').mockImplementation(() => {
+      const then = structuredClone(disk);
+      return new Promise((resolve) => answers.push(() => resolve(then)));
+    });
+    const revoke = host.revokeOrigin;
+    let wrote: () => void = () => {};
+    host.revokeOrigin = async (id, origin) => {
+      await new Promise<void>((resolve) => (wrote = resolve));
+      return revoke(id, origin);
+    };
+    const before = refreshPlugins();
+    const work = revokePluginOrigin(pluginById(ID) as PluginRecord, HOME);
+    const during = refreshPlugins();
+    await settle();
+    answers.shift()?.();
+    await settle();
+    expect(pluginById(ID)?.origins).toEqual([]);
+    wrote();
+    await work;
+    for (let i = 0; i < 6; i++) {
+      answers.splice(0).forEach((answer) => answer());
+      await settle();
+      expect(pluginById(ID)?.origins).toEqual([]);
+    }
+    await Promise.all([before, during]);
+    host.revokeOrigin = revoke;
+    list.mockRestore();
+  });
+
   it('is gone from the plugin the moment it is taken back', async () => {
     disk = [record({ origins: [HOME] })];
     await refreshPlugins();
@@ -605,6 +684,21 @@ it('runs at the level the viewer chose, from the next isolate on', async () => {
   await settle();
   expect(isolator.made.map((i) => i.options.level)).toEqual(['vm', 'process']);
   expect(isolator.alive).toHaveLength(1);
+});
+
+it('does not go on at a level that was not written down', async () => {
+  const was = host.setLevel;
+  let fail: () => void = () => {};
+  host.setLevel = () => new Promise((_, reject) => (fail = () => reject(new Error('the disk is full'))));
+  const work = setPluginLevel(pluginById(ID) as PluginRecord, 'process');
+  openPluginSection(ID, 'home');
+  await settle();
+  expect(now().options.level).toBe('process');
+  fail();
+  await work;
+  await settle();
+  host.setLevel = was;
+  expect(isolator.alive.map((i) => i.options.level)).toEqual(['vm']);
 });
 
 it('runs at the level chosen while it was starting', async () => {
@@ -675,6 +769,44 @@ describe('a film of a plugin’s', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await open({ key: '2', url: FILM });
     await expect(open({ key: '3', url: FILM })).rejects.toThrow('press');
+  });
+
+  it('is not replaced by another plugin’s next one, once the viewer turned to it', async () => {
+    const OTHER = 'org.example.other';
+    disk.push(record({ manifest: manifest({ id: OTHER }) }));
+    await refreshPlugins();
+    await start();
+    const first = now();
+    playing(latest(), 12, 100);
+    player.eofReached = true;
+    pluginPropertyChanged('eof-reached');
+    player.eofReached = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    await manager.ensure(OTHER);
+    noteGesture(OTHER);
+    await playerOf(isolator.alive[1]).open({ key: 'b', url: FILM });
+    playing(latest(), 1, 100);
+    await expect(playerOf(first).open({ key: '2', url: FILM })).rejects.toThrow('press');
+    // A press in the first one is the viewer's again.
+    await vi.advanceTimersByTimeAsync(10);
+    noteGesture(ID);
+    await playerOf(first).open({ key: '2', url: FILM });
+  });
+
+  it('left a moment before the player closes is still waited for', async () => {
+    let saved: () => void = () => {};
+    isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? new Promise<void>((resolve) => (saved = resolve)) : undefined) });
+    await start();
+    playing(latest(), 12, 100);
+    player.filename = null;
+    pluginPropertyChanged('filename', null);
+    let quit = false;
+    void beforeQuit().then(() => (quit = true));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(quit).toBe(false);
+    saved();
+    await settle();
+    expect(quit).toBe(true);
   });
 
   it('is waited for when the player closes, and not for long', async () => {

@@ -151,7 +151,7 @@ function saveMarks(): void {
   try {
     sessionStorage.setItem(MARKS_KEY, JSON.stringify([...marks].map(([mark, m]) => [mark, m.ref, m.group])));
   } catch {
-    // Nowhere to keep it: a reload forgets whose film is playing, as it forgets the rest.
+    // Nowhere to keep it: a reload forgets whose film is playing, though not that it is a plugin's (`OPENING`).
   }
 }
 
@@ -162,9 +162,12 @@ function saveMarks(): void {
  */
 export function addressOfOpening(address: string): string {
   const url = new URL(address);
-  url.hash = Math.random().toString(36).slice(2, 12).padEnd(10, '0');
+  url.hash = OPENING + Math.random().toString(36).slice(2, 12).padEnd(10, '0');
   return url.href;
 }
+
+/** Says by itself that a plugin opened the address: where the mark could not be kept over a reload, it is still private. */
+const OPENING = 'fp-film-';
 
 export function addPluginSource(source: PluginSource): void {
   sources.delete(source.url);
@@ -189,7 +192,7 @@ function known(path: string | null | undefined): Mark | null {
 
 /** Whether a plugin opened this address, in this page or in the one before a reload. */
 export function isPluginSource(path: string | null | undefined): boolean {
-  return known(path) !== null;
+  return known(path) !== null || (!!path && /^https?:/i.test(path) && path.includes(`#${OPENING}`));
 }
 
 /** mpv's options for a file a plugin opened; null for any other file. */
@@ -231,12 +234,20 @@ const listed = new Promise<void>((resolve) => {
   told = resolve;
 });
 
+/** Whether the plugins are listed, and whether somebody stopped waiting for that (`pluginsKnown`). */
+let answered = false;
+let late = false;
+
 /** The plugins whose code may run now (`runtime.svelte.ts` says so whenever its list changes). */
 export function setActivePlugins(ids: readonly string[]): void {
   on = new Set(ids);
   for (const id of ids) gone.delete(id);
+  answered = true;
   told();
 }
+
+/** Whether the first list came after `pluginsKnown` had given up on it. */
+export const pluginsCameLate = (): boolean => late;
 
 export function noteGone(id: string): void {
   gone.add(id);
@@ -258,5 +269,6 @@ export function pluginIsOn(id: string): boolean {
  * them away, or the other way round.
  */
 export function pluginsKnown(ms: number): Promise<void> {
-  return Promise.race([listed, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+  const enough = new Promise<void>((resolve) => setTimeout(resolve, ms)).then(() => void (late ||= !answered));
+  return Promise.race([listed, enough]);
 }

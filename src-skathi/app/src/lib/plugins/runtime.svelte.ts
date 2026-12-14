@@ -17,7 +17,10 @@ import { open as openDialog } from '$host/dialogs';
 import { isGuestWindow } from '$host/new-window';
 
 import { loadRecent, purgePluginHistory } from '$lib/history.svelte';
-import { locale, onLocale } from '$lib/i18n.svelte';
+import { locale, onLocale, t } from '$lib/i18n.svelte';
+import { opening } from '$lib/open.svelte';
+import { player } from '$lib/player.svelte';
+import { backToStart } from '$lib/start-screen.svelte';
 
 import { cleanLine } from './film';
 import { accessOf, grantsOf, may, originPattern, type PlayerCall } from './grants';
@@ -27,7 +30,7 @@ import { PLUGIN_API, readManifest } from './manifest';
 import { mayReach, originOf } from './origin';
 import { seam, type HostFunctions } from './seam';
 import type { Launch, Session } from './session';
-import { setActivePlugins } from './sources';
+import { noteGone, parsePluginRef, pluginsCameLate, refOf, setActivePlugins } from './sources';
 import { PERMISSIONS, type Level, type Locales, type Manifest, type Permission, type PluginInspection, type PluginRecord } from './types';
 import { stringsOf } from './words';
 
@@ -119,11 +122,16 @@ function tellActive(): void {
   const first = toldOn === null;
   if (now === toldOn) return;
   toldOn = now;
-  // The first answer is the one the start screen's first read waits for; later ones change it.
-  if (!first) void loadRecent();
+  // The first answer is the one the start screen's first read waits for, unless it took too long; later ones change it.
+  if (!first || pluginsCameLate()) void loadRecent();
 }
 
+/** Moves on at every change of the list made here and at the end of every one the host wrote down: a list asked for before is of before. */
+let changes = 0;
+const writing = new Set<Promise<unknown>>();
+
 function put(record: PluginRecord): void {
+  changes++;
   const id = record.manifest.id;
   const rest = plugins.list.filter((p) => p.manifest.id !== id);
   plugins.list = [...rest, record].sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
@@ -151,10 +159,14 @@ function setLeaving(ids: string[]): void {
   }
 }
 
-/** A removal the last run did not get to the end of: the host has let go of the plugin, the history had not. */
-function finishRemovals(): void {
-  for (const id of leaving()) if (!pluginById(id)) purgePluginHistory(id);
-  setLeaving([]);
+/**
+ * A removal that did not get to its end, in this run or the last one: the host has let go of the plugin, the
+ * history had not. One that is listed was not removed. False while something is kept still: it is tried again.
+ */
+function finishRemovals(): boolean {
+  const left = leaving().filter((id) => !pluginById(id) && !purgePluginHistory(id));
+  setLeaving(left);
+  return !left.length;
 }
 
 /**
@@ -168,8 +180,17 @@ export async function refreshPlugins(): Promise<void> {
     return;
   }
   try {
+    let raws: unknown[];
+    let asked: number;
+    do {
+      // One asked for while the host writes a change down may be of before it.
+      while (writing.size) await Promise.allSettled([...writing]);
+      asked = changes;
+      raws = await seam.host.list();
+    } while (asked !== changes || writing.size);
+    changes++;
     const read: PluginRecord[] = [];
-    for (const raw of await seam.host.list()) {
+    for (const raw of raws) {
       try {
         read.push(readRecord(raw));
       } catch (e) {
@@ -224,6 +245,12 @@ export function noteGesture(id: string): void {
 /** The viewer turned to something else. */
 export const forgetGestures = (): void => gestures.clear();
 
+/** The viewer turned to this plugin: what they pressed of another's before that is over. */
+export function forgetEarlierGestures(id: string): void {
+  const at = gestures.get(id) ?? 0;
+  for (const [other, then] of gestures) if (other !== id && then <= at) gestures.delete(other);
+}
+
 export function pressedLately(id: string): boolean {
   const at = gestures.get(id);
   return at !== undefined && Date.now() - at <= GESTURE_MS;
@@ -245,13 +272,21 @@ async function guarded(work: () => Promise<void>): Promise<void> {
   }
 }
 
+function written(work: Promise<unknown> | undefined): void {
+  if (work && writing.delete(work)) changes++;
+}
+
 /** The host's answer to a change the page has made already. When it could not, the page shows what the host has. */
 async function settled<T>(work: Promise<T> | undefined): Promise<T | undefined> {
+  if (work) writing.add(work);
   try {
     return await work;
   } catch (e) {
+    written(work);
     await refreshPlugins();
     throw e;
+  } finally {
+    written(work);
   }
 }
 
@@ -268,6 +303,7 @@ export function installPlugin(path: string): Promise<void> {
   return guarded(async () => {
     const host = seam.host;
     if (!host) return;
+    clearedOfRemoved();
     const inspection = readInspection(await host.inspect(path));
     if (!(await askViewer({ kind: 'install', inspection }))) return;
     const id = inspection.manifest.id;
@@ -288,6 +324,11 @@ export function installPlugin(path: string): Promise<void> {
   });
 }
 
+/** Nothing comes in under an id whose last plugin has left cards and places behind: they would be its own. */
+function clearedOfRemoved(): void {
+  if (!finishRemovals()) throw new Error(t('plugin.history_kept'));
+}
+
 /** "Install from a file…" */
 export async function installPluginFromFile(): Promise<void> {
   const path = await openDialog({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }).catch(() => null);
@@ -302,7 +343,8 @@ export async function loadDevFolder(): Promise<void> {
 
 export function loadDevPlugin(path: string): Promise<void> {
   return guarded(async () => {
-    const record = readRecord(await seam.host?.devFolder(path));
+    clearedOfRemoved();
+    const record = readRecord(await settled(seam.host?.devFolder(path)));
     await stopPlugin(record.manifest.id);
     put(record);
   });
@@ -324,22 +366,28 @@ export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<voi
   });
 }
 
+/** Its film is on, or on its way to mpv. */
+const playsFilmOf = (id: string): boolean =>
+  [player.filePath, opening.busy ? opening.attempting : null].some((path) => parsePluginRef(refOf(path) ?? '')?.plugin === id);
+
 /** Removes it with everything it kept, and what the player kept of its films. */
 export function removePlugin(record: PluginRecord): Promise<void> {
   const id = record.manifest.id;
   return guarded(async () => {
     put({ ...record, on: false });
     gestures.delete(id);
+    // Nothing more is written of its films, and the one that is on goes: it would be the next plugin's under this id.
+    noteGone(id);
+    if (playsFilmOf(id)) await backToStart();
     // Its partition is deleted with it, which nothing may hold.
     await stopPlugin(id);
     setLeaving([...leaving(), id]);
-    try {
-      await settled(seam.host?.remove(id));
-      purgePluginHistory(id);
-    } finally {
-      setLeaving(leaving().filter((other) => other !== id));
-    }
+    // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
+    await settled(seam.host?.remove(id));
+    const clean = purgePluginHistory(id);
+    if (clean) setLeaving(leaving().filter((other) => other !== id));
     await refreshPlugins();
+    if (!clean) throw new Error(t('plugin.history_kept'));
   });
 }
 
@@ -351,8 +399,14 @@ export function setPluginLevel(record: PluginRecord, level: Level): Promise<void
     const now = pluginById(id);
     if (now) put({ ...now, level });
     const was = runs(id);
-    await settled(seam.host?.setLevel(id, level));
-    if (was) await again(id);
+    let saved = false;
+    try {
+      await settled(seam.host?.setLevel(id, level));
+      saved = true;
+    } finally {
+      // Not written down: one that started meanwhile did so at the level that is not to be.
+      if (saved ? was : runs(id)) await again(id);
+    }
   });
 }
 
@@ -459,8 +513,9 @@ setCall('requestOrigin', async (plugin, address) => {
   const origins = (await seam.host?.grantOrigin(id, origin)) ?? [];
   const now = pluginById(id);
   if (!now || !mayRun(now)) return false;
-  put({ ...now, origins });
   if (!origins.includes(origin)) return false;
+  // This one alone: another may have been taken back while the host wrote.
+  put({ ...now, origins: [...new Set([...now.origins, origin])] });
   // The grant is of the next isolate. This one ends here, this call with it, and the new one is told
   // at its start which address it was (`init.granted`), with its surfaces drawn again.
   granted.set(id, origin);

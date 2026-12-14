@@ -26,7 +26,7 @@ import { addressesOf, asObject, loadOptions, loggedForms, readOpen } from './fil
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
-import { forgetGestures, manager, mayRun, noteGesture, pluginById, pressedLately, setCall } from './runtime.svelte';
+import { forgetEarlierGestures, forgetGestures, manager, mayRun, noteGesture, pluginById, pressedLately, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
 import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
@@ -103,22 +103,27 @@ const OPENED_MS = 3000;
 const blankLog = (source: PluginSource): Promise<void> =>
   Promise.resolve(seam.host?.blankLog(carriedSecrets(), source.url.split('#')[0])).catch((e) => console.warn('[plugins] mpv\'s log was not blanked:', e));
 
+/** The films left and not yet said goodbye to: one may have been left a moment before the player is closed. */
+const leaving = new Set<Promise<void>>();
+
 /** The film is no longer mpv's: its plugin is told where it was left, and waited for a moment. */
-async function leave(): Promise<void> {
+function leave(): void {
   const source = playing;
   if (!source) return;
   // Left before it was said to have started: said now, so that the plugin never hears of an end without a beginning.
   sayStarted();
   playing = null;
-  // The log first: leaving the player waits for both, and the log's own answer is a moment's.
-  await Promise.all([blankLog(source), send(source, 'stopped', LAST_WORD_MS)]);
-  manager.release(source.plugin, 'film');
+  const done = Promise.all([blankLog(source), send(source, 'stopped', LAST_WORD_MS)]).then(() => {
+    manager.release(source.plugin, 'film');
+    leaving.delete(done);
+  });
+  leaving.add(done);
 }
 
 /** A file opened in mpv (`file-loaded`, from the bridge). */
 export function pluginFileLoaded(): void {
   const source = pluginSourceOf(player.filePath);
-  if (playing && playing !== source) void leave();
+  if (playing && playing !== source) leave();
   if (!source) {
     // Something else plays now (a file dropped over a plugin's section, a link).
     if (player.filePath) {
@@ -153,13 +158,13 @@ function sayStarted(): void {
 /** A property of mpv's changed to `data` (from the bridge, after the mirrors). */
 export function pluginPropertyChanged(name: string, data?: unknown): void {
   if (name === 'filename' && player.filename === null) {
-    void leave();
+    leave();
     return;
   }
   if (!playing) return;
   switch (name) {
     case 'path':
-      if (pluginSourceOf(player.filePath) !== playing) void leave();
+      if (pluginSourceOf(player.filePath) !== playing) leave();
       break;
     case 'duration':
       if (player.duration > 0) duration = player.duration;
@@ -203,6 +208,13 @@ const followsItsOwn = (id: string): boolean => {
 
 const allowed = (id: string): boolean => pressedLately(id) || followsItsOwn(id);
 
+/** The viewer pressed for a film of this plugin: another's does not follow its own over it, nor come late to an earlier press. */
+function turnedTo(id: string): void {
+  if (!pressedLately(id)) return;
+  for (const other of endedAt.keys()) if (other !== id) endedAt.delete(other);
+  forgetEarlierGestures(id);
+}
+
 /** The films asked for again from their cards, by reference: the plugin may open one itself before it answers. */
 const asked = new Map<string, Attempt>();
 
@@ -216,6 +228,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   const name = pluginName(plugin, locale());
   const request = readOpen(args, accessOf(plugin), name);
   if (!allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
+  turnedTo(id);
   const film = { plugin: id, source: request.source, key: request.key };
   const run = asked.get(pluginRef(film)) ?? beginOpen();
   const still = () => {
@@ -280,6 +293,7 @@ async function openFilm(ref: string): Promise<void> {
     return;
   }
   noteGesture(film.plugin);
+  turnedTo(film.plugin);
   const run = beginOpen();
   asked.set(ref, run);
   // Said before it starts: the plugin asks its server before anything reaches mpv.
@@ -318,7 +332,10 @@ async function openFilm(ref: string): Promise<void> {
 export function initPluginPlayback(): void {
   setPluginOpener(openFilm);
   // The player is closing: the film's last position reaches its plugin before the window goes.
-  onBeforeQuit(leave);
+  onBeforeQuit(async () => {
+    leave();
+    await Promise.all(leaving);
+  });
   // The plugin's own arguments end here.
   setCall('open', (plugin, args) => open(plugin, args));
 }
