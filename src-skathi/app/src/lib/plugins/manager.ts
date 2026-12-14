@@ -174,8 +174,11 @@ export class PluginManager {
 
   /** Null when one more isolate fits, else what to wait for: the one unheld longest goes. With none to spare the engine has the last word. */
   #full(id: string, level: Level): Promise<unknown> | null {
-    const others = [...this.#entries].filter(([other, e]) => other !== id && e.session && e.level === level);
+    // One that was ended has its room until it is gone.
+    const others = [...this.#entries].filter(([other, e]) => other !== id && e.level === level && (e.session || e.last?.going));
     if (others.length < AT_ONCE[level]) return null;
+    const going = others.filter(([, e]) => !e.session);
+    if (going.length) return Promise.race(going.map(([, e]) => e.gone));
     const idle = others.filter(([, e]) => !e.holds.size).sort(([, a], [, b]) => a.used - b.used);
     const spare = idle.find(([, e]) => !e.starting);
     if (spare) return this.stop(spare[0]);
@@ -250,8 +253,10 @@ export class PluginManager {
   /** Something uses it: not stopped for being idle until `release` is called as often. */
   hold(id: string, what: string): void {
     const entry = this.#entry(id);
+    const first = !entry.holds.size;
     entry.holds.set(what, (entry.holds.get(what) ?? 0) + 1);
     clearTimeout(entry.idle);
+    if (first) entry.session?.held();
   }
 
   release(id: string, what: string): void {
