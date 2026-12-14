@@ -22,11 +22,14 @@
   let current = $state.raw<UiNode | null>(null);
   let held = $state(false);
 
-  const cells = $derived(row ? listCells(seen.width, asShape(p.shape, 'wide')) : gridCells(seen.width, asShape(p.shape, 'poster')));
+  /// A number of its own: from `seen` itself the cells would be new ones at every step of a scroll, and every
+  /// card with them.
+  const width = $derived(seen.width);
+  const cells = $derived(row ? listCells(width, asShape(p.shape, 'wide')) : gridCells(width, asShape(p.shape, 'poster')));
   /// Placeholders: to the end of the last line and one line more, or two lines where there is nothing yet.
   const ghosts = $derived(p.busy ? (cells.columns - (cards.length % cells.columns)) % cells.columns + cells.columns * (cards.length ? 1 : 2) : 0);
   /// Two numbers and not the pair: a scroll that leaves the same cards in view goes no further than here.
-  const span = $derived(inView(cells.stepY, cells.height, cells.columns, seen.width ? cards.length + ghosts : 0, seen, 2));
+  const span = $derived(inView(cells.stepY, cells.height, cells.columns, width ? cards.length + ghosts : 0, seen, 2));
   const from = $derived(span[0]);
   const to = $derived(span[1]);
   const at = $derived(current?.live ? cards.indexOf(current) : -1);

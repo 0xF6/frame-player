@@ -1,5 +1,6 @@
 <script lang="ts">
   /// What a plugin draws, inside the player's page.
+  import { keepFocusInView } from '$lib/dom';
   import { t } from '$lib/i18n.svelte';
   import { Glyph } from './glyph';
   import Node from './Node.svelte';
@@ -12,11 +13,17 @@
   function onkeydown(e: KeyboardEvent) {
     if ((e.key === ' ' || e.key === 'Enter') && (e.target as HTMLElement).closest('button')) e.stopPropagation();
   }
+
+  /// What the Tab key came to, brought into view (`keepFocusInView`). Not what was pressed: a page that moves
+  /// under the pointer loses the press its release.
+  function onfocusin(e: FocusEvent) {
+    if ((e.target as HTMLElement).matches(':focus-visible')) keepFocusInView(e);
+  }
 </script>
 
 <!-- Only keeps the player's keys off a focused button. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="plugin-ui" bind:this={surface.host} {onkeydown}>
+<div class="plugin-ui" bind:this={surface.host} {onkeydown} {onfocusin}>
   {#if surface.stopped}
     <div class="plugin-stopped" role="alert">
       <Glyph name="warn" size={22} />
