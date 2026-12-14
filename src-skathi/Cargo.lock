@@ -2077,6 +2077,7 @@ dependencies = [
  "windows-numerics",
  "windows-registry 0.100.0",
  "windows-sys 0.61.2",
+ "zip 8.6.0",
 ]
 
 [[package]]
