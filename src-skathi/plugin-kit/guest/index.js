@@ -1,0 +1,127 @@
+// What a plugin imports: `import { definePlugin, t, player, storage, secrets, toast } from '@frameplayer/plugin'`.
+import { getContext } from 'svelte';
+// Written by the build from the manifest: the player's functions, and its native module when one is declared.
+import * as host from 'virtual:fp-host';
+import { world, t } from './state.svelte.js';
+
+export { t };
+
+/** Says what the module is. It returns what it is given: it is there for the types. */
+export function definePlugin(plugin) {
+  return plugin;
+}
+
+/** The viewer's language, the player's version. Read it in a component and it follows the change. */
+export const app = {
+  get locale() {
+    return world.locale;
+  },
+  get version() {
+    return world.appVersion;
+  },
+};
+
+function granted(name, permission) {
+  const call = host.player[name];
+  if (typeof call !== 'function') {
+    throw new Error(`Not permitted: add "${permission}" to "permissions" in plugin.json`);
+  }
+  return call;
+}
+
+export const player = {
+  /** Plays a film. Only after the viewer pressed something of the plugin's, or as its last film ended. */
+  open: async (film) => granted('open', 'player.open')(film),
+};
+
+export const catalog = {
+  /** Opens the player's own catalog at a search. */
+  open: async (query) => granted('catalogOpen', 'catalog.open')(query),
+};
+
+/** A short notice over the player. */
+export function toast(text) {
+  // Async, so that what is not permitted is a rejected promise like every other refusal.
+  return (async () => granted('toast', 'toast')(String(text)))();
+}
+
+/** Asks the viewer to let the plugin connect to an address they gave. The plugin starts again once they agree. */
+export async function requestOrigin(url) {
+  return granted('requestOrigin', 'net')(String(url));
+}
+
+/** A line of the plugin's log in the player. */
+export const log = {
+  info: (...parts) => write('info', parts),
+  warn: (...parts) => write('warn', parts),
+  error: (...parts) => write('error', parts),
+};
+
+function write(level, parts) {
+  const text = parts.map((p) => (typeof p === 'string' ? p : p instanceof Error ? (p.stack ?? String(p)) : JSON.stringify(p))).join(' ');
+  try {
+    void Promise.resolve(host.player.log?.(level, text)).catch(() => {});
+  } catch {
+    // A log that cannot be written is not the plugin's trouble.
+  }
+}
+
+function store(synced, permission) {
+  // Every call to the player waits for its next frame, so the whole store is read once and kept.
+  let all;
+  const read = () =>
+    (all ??= (async () => {
+      const entries = await native('storeAll', permission)(synced);
+      return new Map(Object.entries(entries ?? {}).map(([key, text]) => [key, JSON.parse(text)]));
+    })().catch((error) => {
+      all = undefined;
+      throw error;
+    }));
+  return {
+    async get(key) {
+      return (await read()).get(key);
+    },
+    async all() {
+      return Object.fromEntries(await read());
+    },
+    async set(key, value) {
+      const text = JSON.stringify(value);
+      if (text === undefined) return this.remove(key);
+      const kept = await read();
+      await native('storeSet', permission)(synced, key, text);
+      kept.set(key, JSON.parse(text));
+    },
+    async remove(key) {
+      const kept = await read();
+      await native('storeRemove', permission)(synced, key);
+      kept.delete(key);
+    },
+  };
+}
+
+function native(name, permission) {
+  const call = host.native?.[name];
+  if (typeof call !== 'function') {
+    throw new Error(`Not permitted: add "${permission}" to "permissions" in plugin.json`);
+  }
+  return call;
+}
+
+/** Kept on this computer. A value is anything JSON can hold. `storage.synced` is for what may follow the viewer to another one. */
+export const storage = { ...store(false, 'storage'), synced: store(true, 'storage.synced') };
+
+/** Kept in the system's own keychain: a password, a token. */
+export const secrets = {
+  get: async (key) => (await native('secretGet', 'secrets')(key)) ?? undefined,
+  set: async (key, value) => void (await native('secretSet', 'secrets')(key, String(value))),
+  remove: async (key) => void (await native('secretRemove', 'secrets')(key)),
+};
+
+export const VIEW = Symbol('view');
+
+/** The place this component is drawn in. Call it while the component is set up, as `getContext`. */
+export function view() {
+  const found = getContext(VIEW);
+  if (!found) throw new Error('view() is called while a component is set up, not later');
+  return found;
+}

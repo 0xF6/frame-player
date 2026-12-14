@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+import { existsSync, mkdirSync, watch, writeFileSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { build, BuildError, pack, writeBuild } from '../lib/build.mjs';
+
+const USAGE = `fp-plugin <command> [folder]
+
+  build      builds the plugin into <folder>/dist/plugin, which the player can be pointed at
+  dev        the same, and again at every change; hosts like localhost are allowed
+  validate   says what is wrong and writes nothing
+  pack       builds <id>-<version>.fpplugin, the file a viewer installs
+
+  --out <path>   where to write instead: a folder, or for pack the folder the file goes to
+  --minify       a smaller main.js that nobody can read
+  --dev          allow localhost and http:// hosts (build and validate; dev has it by itself)
+`;
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { out: { type: 'string' }, minify: { type: 'boolean' }, dev: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+});
+const [command, folder = '.'] = positionals;
+if (values.help || !['build', 'dev', 'validate', 'pack'].includes(command)) {
+  console.error(USAGE);
+  process.exit(values.help ? 0 : 2);
+}
+const dir = resolve(folder);
+const here = (path) => relative(process.cwd(), path) || '.';
+const size = (n) => (n < 1024 * 1024 ? `${(n / 1024).toFixed(0)} KiB` : `${(n / 1048576).toFixed(1)} MiB`);
+
+function problems(error) {
+  if (!(error instanceof BuildError)) throw error;
+  for (const problem of error.problems) console.error(`error: ${problem}`);
+}
+
+async function once(dev) {
+  const built = await build(dir, { dev, minify: values.minify });
+  for (const warning of built.warnings) console.error(`warning: ${warning}`);
+  return built;
+}
+
+async function intoFolder(dev) {
+  const started = performance.now();
+  const built = await once(dev);
+  const out = values.out ? resolve(values.out) : join(dir, 'dist', 'plugin');
+  writeBuild(built, out);
+  console.log(`${built.manifest.id} ${built.manifest.version}: main.js ${size(built.files['main.js'].length)} in ${here(out)} (${Math.round(performance.now() - started)} ms)`);
+}
+
+try {
+  if (command === 'validate') {
+    const built = await once(values.dev);
+    console.log(`${built.manifest.id} ${built.manifest.version} is in order`);
+  } else if (command === 'build') {
+    await intoFolder(values.dev);
+  } else if (command === 'pack') {
+    const { name, bytes, hash } = pack(await once(false));
+    const out = values.out ? resolve(values.out) : join(dir, 'dist');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, name), bytes);
+    console.log(`${here(join(out, name))}  ${size(bytes.length)}\nsha256 of its files, as the player shows it: ${hash}`);
+  } else {
+    await intoFolder(true).catch(problems);
+    console.log('watching for changes');
+    let timer;
+    let running = Promise.resolve();
+    const again = () => {
+      clearTimeout(timer);
+      // An editor writes a file in several steps: after the last of them.
+      timer = setTimeout(() => (running = running.then(() => intoFolder(true).catch(problems))), 60);
+    };
+    for (const part of ['src', 'locales', 'plugin.json']) {
+      if (existsSync(join(dir, part))) watch(join(dir, part), { recursive: part !== 'plugin.json' }, again);
+    }
+  }
+} catch (error) {
+  problems(error);
+  process.exit(1);
+}
