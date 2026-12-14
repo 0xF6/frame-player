@@ -1,0 +1,84 @@
+// The `plugin:` steps of FPUI_GLASS_SEQ: plugins driven as the settings and a section's controls drive
+// them, each answered with `[plugin-seq]` lines. A value keeps `;` for a comma.
+//   install=<package>  dev=<folder>   through the same questions a viewer is asked (answered by `yes`)
+//   yes  no                           the question on screen
+//   on=<id>  off=<id>  remove=<id>  level=<id>/<vm|process>  revoke=<id>|<origin>
+//   open=<id>/<section>  close  find=<words in the section's search>
+//   press=<text>                      the control on a plugin's surface (or in a dialog) that says this
+//   type=<n>|<text>                   the n-th field of the surface; enter=<n>
+//   card=<reference>                  a film's card pressed
+//   start                             back to the start screen, as its hotkey goes
+//   quit                              the window's close button
+//   log                               the list, what runs, the section, the film, the stores
+//   plog=<id>                         the plugin's own log
+import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
+import { closePluginSection, openPluginSection, pluginSection, setQuery } from '$lib/plugins/section.svelte';
+import { answerPluginAsk, installPlugin, loadDevPlugin, pluginById, plugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel } from '$lib/plugins/runtime.svelte';
+import { pluginLog } from '$lib/plugins/log';
+import { closeWindow } from '$lib/chrome.svelte';
+import { backToStart } from '$lib/start-screen.svelte';
+import { player } from '$lib/player.svelte';
+
+const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
+
+export async function pluginStep(step: string, at: string): Promise<void> {
+  const say = (line: string) => console.log(`[plugin-seq] t=${Math.round(Number(at))} ${line}`);
+  const cut = step.indexOf('=');
+  const what = cut < 0 ? step : step.slice(0, cut);
+  const value = cut < 0 ? '' : step.slice(cut + 1).replaceAll(';', ',');
+  const record = (id = value) => {
+    const found = pluginById(id);
+    if (!found) throw new Error(`no plugin ${id}`);
+    return found;
+  };
+  try {
+    switch (what) {
+      case 'install': await installPlugin(value); break;
+      case 'dev': await loadDevPlugin(value); break;
+      case 'yes': case 'no': say(`asked ${JSON.stringify(plugins.ask?.kind ?? null)}`); answerPluginAsk(what === 'yes'); return;
+      case 'on': case 'off': await setPluginEnabled(record(), what === 'on'); break;
+      case 'remove': await removePlugin(record()); break;
+      case 'level': await setPluginLevel(record(value.split('/')[0]), value.endsWith('/process') ? 'process' : 'vm'); break;
+      case 'revoke': await revokePluginOrigin(record(value.split('|')[0]), value.split('|')[1]); break;
+      case 'open': openPluginSection(value.split('/')[0], value.split('/')[1]); break;
+      case 'close': closePluginSection(); break;
+      case 'find': setQuery(value); break;
+      case 'press': {
+        const all = [...document.querySelectorAll<HTMLElement>('.plugin-surface button, .plugin-surface [role="button"], .slot-say button')];
+        const found = all.find((b) => b.textContent?.trim() === value) ?? all.find((b) => b.textContent?.includes(value));
+        found?.click();
+        if (!found) say(`press ${value}: not there, of ${all.length}`);
+        break;
+      }
+      case 'type': {
+        const field = fields()[Number(value.split('|')[0])];
+        field?.focus();
+        if (field) field.value = value.slice(value.indexOf('|') + 1);
+        field?.dispatchEvent(new Event('input', { bubbles: true }));
+        break;
+      }
+      case 'enter': fields()[Number(value)]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); break;
+      case 'card': await openPluginRef(value); break;
+      case 'plog': for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
+      case 'start': await backToStart(); break;
+      case 'quit': say('quit'); void closeWindow(); return;
+      case 'log': break;
+      default: say(`unknown step ${what}`); return;
+    }
+  } catch (e) {
+    say(`${what} failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (plugins.error) say(`error ${plugins.error}`);
+  const { shown, open } = pluginSection;
+  const film = pluginSourceOf(player.filePath);
+  const list = plugins.list.map((p) => {
+    const state = plugins.states[p.manifest.id];
+    return `${p.manifest.id}@${p.manifest.version}:${p.problem ? 'broken' : p.on ? 'on' : 'off'}:${p.level}:${state?.phase === 'failed' ? `failed(${state.end.reason} ${state.end.detail})` : (state?.phase ?? '-')}:[${p.origins.join(' ')}]`;
+  });
+  const store = (key: string) => localStorage.getItem(key) ?? '';
+  const kept = Array.from({ length: localStorage.length }, (_, i) => store(localStorage.key(i) as string)).join();
+  say(
+    `${what} | list ${list.join(' ') || '-'} | ask ${plugins.ask?.kind ?? '-'} | section ${open ? `${open.plugin}/${open.section}` : '-'} title ${JSON.stringify(shown?.title ?? '')} drawn ${shown?.drawn ? 1 : 0} error ${JSON.stringify(shown?.error ?? '')} nodes ${shown?.el.querySelectorAll('*').length ?? 0} text ${JSON.stringify((shown?.el.textContent ?? '').replace(/\s+/g, ' ').slice(0, 200))}` +
+      ` | film ${film ? `${film.key} start ${film.start.pos}` : '-'} at ${player.timePos.toFixed(1)}/${player.duration.toFixed(1)} title ${JSON.stringify(player.mediaTitle ?? '')} | positions ${store('frameplayer.positions').slice(0, 300)} | address kept ${film && kept.includes(film.url) ? 'YES' : 'no'}`,
+  );
+}

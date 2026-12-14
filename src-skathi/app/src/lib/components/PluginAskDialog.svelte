@@ -1,0 +1,140 @@
+<script lang="ts">
+  /// A question about a plugin that only the viewer can answer: install this package, switch on these
+  /// files, let this plugin reach this address.
+  ///
+  /// **Every word here is the player's.** The plugin supplies its name, its author, its addresses and
+  /// one line of reason for each permission, shown as the author's; the sentences come from the
+  /// dictionaries, so a plugin cannot word its own consent.
+  ///
+  /// **Neither answer is the default button**: one of them lets somebody else's code run or talk to a
+  /// server, and a keystroke meant for something else must not give that.
+  import Dialog from '$lib/components/Dialog.svelte';
+  import ConsentLines from '$lib/components/plugins/ConsentLines.svelte';
+  import Glyph from '$lib/components/start/Glyph.svelte';
+  import { APP_NAME } from '$lib/app-name';
+  import { locale, t } from '$lib/i18n.svelte';
+  import { consentChange, consentLines, offline } from '$lib/plugins/permissions';
+  import type { PluginAsk } from '$lib/plugins/runtime.svelte';
+  import { pluginName } from '$lib/plugins/words';
+
+  interface Props {
+    ask: PluginAsk;
+    onAnswer: (yes: boolean) => void;
+  }
+
+  let { ask, onAnswer }: Props = $props();
+
+  const pack = $derived(ask.kind === 'install' ? ask.inspection : ask.plugin);
+  const manifest = $derived(pack.manifest);
+  /// Only against files the viewer agreed to is there a difference to show.
+  const was = $derived(ask.kind === 'install' && ask.inspection.installed?.approved ? ask.inspection.installed : null);
+  const name = $derived(pluginName(pack, locale()));
+  const change = $derived(was ? consentChange(was.manifest, manifest) : null);
+  const asked = $derived(change ? change.added : consentLines(manifest));
+  const weighty = $derived(asked.filter((l) => l.tier !== 'info'));
+  const small = $derived(asked.filter((l) => l.tier === 'info'));
+  const moved = $derived(was?.from && pack.from && was.from !== pack.from ? pack.from : null);
+  const title = $derived(
+    ask.kind === 'origin' ? t('plugin.ask_origin_title', { name })
+    : ask.kind === 'enable' ? t('plugin.ask_enable_title', { name })
+    : was ? t('plugin.ask_update_title', { name })
+    : t('plugin.ask_install_title', { name }),
+  );
+  const yes = $derived(
+    t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
+  );
+</script>
+
+<Dialog {title} variant="link" onclose={() => onAnswer(false)}>
+  {#if ask.kind === 'origin'}
+    <div class="ask-address" data-selectable>{ask.origin}</div>
+    <div class="ask-body">{t('plugin.ask_origin_body')}</div>
+    {#if ask.origin.startsWith('http://')}
+      <div class="note wait"><Glyph name="warn" />{t('plugin.ask_origin_http')}</div>
+    {/if}
+  {:else}
+    <div class="ask-facts">
+      <span>{was ? t('plugin.ask_versions', { from: was.manifest.version, to: manifest.version }) : t('plugin.version', { version: manifest.version })}</span>
+      {#if manifest.author}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
+      <span data-selectable>{manifest.id}</span>
+    </div>
+    <div class="ask-body">{t('plugin.ask_code', { app: APP_NAME })}</div>
+    {#if moved}<div class="note wait"><Glyph name="warn" />{t('plugin.ask_moved', { from: moved })}</div>{/if}
+    {#if change}
+      {#if change.added.length}<div class="ask-head">{t('plugin.ask_added')}</div>{:else}<div class="ask-body">{t('plugin.ask_nothing_new')}</div>{/if}
+    {/if}
+    <ConsentLines of={pack} lines={weighty} />
+    {#if !change && offline(manifest)}<div class="ask-body">{t('plugin.ask_no_network')}</div>{/if}
+    {#if small.length}
+      <details class="ask-more" open={!weighty.length}>
+        <summary>{t('plugin.ask_also')}</summary>
+        <ConsentLines of={pack} lines={small} flat />
+      </details>
+    {/if}
+    {#if change?.removed.length && was}
+      <div class="ask-head">{t('plugin.ask_removed')}</div>
+      <ConsentLines of={was} lines={change.removed} gone flat />
+    {/if}
+    {#if change?.same.length}
+      <details class="ask-more">
+        <summary>{t('plugin.ask_same')}</summary>
+        <ConsentLines of={pack} lines={change.same} flat />
+      </details>
+    {/if}
+    {#if ask.kind === 'install' && !ask.inspection.installed}
+      <div class="ask-body ask-last">{t('plugin.ask_installed_off')}</div>
+    {/if}
+  {/if}
+  {#snippet footer()}
+    <button class="btn-fill" onclick={() => onAnswer(false)}>{t('plugin.cancel')}</button>
+    <span class="dlg-space"></span>
+    <button class="btn-outline" onclick={() => onAnswer(true)}>{yes}</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .ask-facts {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 14px;
+    margin-bottom: 10px;
+    color: var(--fg3);
+    font-size: 12.5px;
+  }
+
+  .ask-body {
+    margin-bottom: 12px;
+    color: var(--fg2);
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+
+  .ask-body.ask-last {
+    margin-bottom: 0;
+    color: var(--fg3);
+    font-size: 12.5px;
+  }
+
+  .ask-head {
+    margin-bottom: 6px;
+    color: var(--fg);
+    font-size: 13.5px;
+  }
+
+  .ask-address {
+    margin-bottom: 12px;
+    padding: 9px 12px;
+    border-radius: var(--r1);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .ask-more summary {
+    margin-bottom: 6px;
+    color: var(--fg2);
+    font-size: 13px;
+    cursor: default;
+  }
+</style>

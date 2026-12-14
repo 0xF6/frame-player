@@ -38,6 +38,7 @@ import {
   trackChoiceFor,
   trackWishFor,
 } from './history.svelte';
+import { pluginSourceOf, type TrackChoice } from './plugins/sources';
 import { onDeviceOffset, output } from './audio-output.svelte';
 import { locale, t } from './i18n.svelte';
 import { showOsd } from './osd.svelte';
@@ -90,6 +91,13 @@ type PendingTracks = {
 let pending: PendingTracks | null = null;
 let delayWriteTimer: ReturnType<typeof setTimeout> | undefined;
 
+/// A plugin's words for a track as the matcher takes them; null for a number.
+function wishOfPlugin(choice: TrackChoice): TrackWish | null {
+  if (choice === false) return 'no';
+  if (typeof choice === 'number') return null;
+  return { lang: choice.lang ?? null, title: choice.title ?? null, codec: null, forced: false, index: -1 };
+}
+
 /// Arm the restore for the file that has just loaded.
 export function restoreTrackChoice() {
   pending = null;
@@ -100,8 +108,12 @@ export function restoreTrackChoice() {
   graphIds = [];
   if (!player.filePath) return;
   const legacy = trackChoiceFor(player.filePath);
-  const audio = trackWishFor(player.filePath, 'audio');
-  const sub = trackWishFor(player.filePath, 'sub');
+  // A plugin that named a track for its film is followed, over what was picked here before: it may
+  // be what the viewer chose on its own page a second ago. Named by its number it is already mpv's
+  // option for the file (`plugins/film.ts`), and there is nothing to look for.
+  const film = pluginSourceOf(player.filePath);
+  const audio = film?.audio != null ? wishOfPlugin(film.audio) : trackWishFor(player.filePath, 'audio');
+  const sub = film?.subtitle != null ? wishOfPlugin(film.subtitle) : trackWishFor(player.filePath, 'sub');
   const sub2 = trackWishFor(player.filePath, 'sub2');
   // `secondary-sid` survives a `loadfile` as an id (measured on 0.41), and an id
   // means nothing in the next file — its #3 is whatever that file has as #3. So

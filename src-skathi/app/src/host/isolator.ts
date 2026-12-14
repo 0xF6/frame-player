@@ -44,6 +44,9 @@ export function pluginLevelSupport(level: PluginLevel): { available: boolean; re
   return { available, reason };
 }
 
+/** An isolate with the options the page's own `lib/plugins/grants.ts` wrote from the plugin's record. */
+export const createIsolate = (options: IsolateOptions): Promise<Isolate> => isolator.create(options);
+
 /**
  * An isolate for `plugin`, with nothing run in it yet: listen to it first (`onmessage`, `onerror`,
  * `exited`), then `runPlugin`. `expose` is what the plugin imports from `host:player`: the caller puts

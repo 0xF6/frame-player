@@ -22,6 +22,7 @@
  */
 
 import { isDemoSource } from './demo.svelte';
+import { isPluginRef, isPluginSource, openPluginRef } from './plugins/sources';
 import { ytdlpInstall, ytdlpUpdate } from '$host/system';
 import { torrentClearCache, torrentForgetFiles, torrentSetDir } from '$host/torrents';
 import { open as pickPath } from '$host/dialogs';
@@ -575,6 +576,12 @@ function sayLoadFailure() {
   // A link that fails deserves more than a popup that fades: the fix is
   // usually one button, and the dialog is where the user just was. Judged by
   // what was being opened, and only while nothing has opened since.
+  // A plugin's film: its address is nobody's to see or to retry, and yt-dlp has no part in it. The
+  // card, or the plugin's page, is what is pressed again for a fresh one.
+  if (isPluginSource(opening.attempting)) {
+    if (!player.hasFile) showOsd(t('plugin.film_failed'), { sub: t('plugin.film_failed_why') });
+    return;
+  }
   if (isNetworkSource(opening.attempting) && !player.hasFile) {
     // **A torrent stream is a network source by its URL and nothing else.**
     // It is our own loopback server, so yt-dlp has no part in what just
@@ -1041,6 +1048,11 @@ export async function resetTorrentDir(): Promise<boolean> {
  * invisible from outside.
  */
 export async function openRecent(item: Pick<RecentItem, 'id' | 'path'>) {
+  // A plugin's film: its plugin is asked to play it again, which gets it a fresh address.
+  if (isPluginRef(item.id)) {
+    await openPluginRef(item.id);
+    return;
+  }
   if (!item.id.startsWith('torrent:')) {
     await loadFiles([item.path]);
     return;

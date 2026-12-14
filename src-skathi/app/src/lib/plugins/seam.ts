@@ -1,0 +1,118 @@
+/**
+ * What the plugin system stands on and does not own: the host's side (`$host/plugins`,
+ * `$host/isolator`) and the drawing of a plugin's interface (`ui/`).
+ *
+ * Each is an interface here and is handed over once, at start (`connect.ts`). A build without one
+ * says so ("this build cannot run plugins") and everything else of the player works; the tests hand
+ * over their own.
+ */
+import type { Locales, Level, Permission, PluginCode, PluginInspection, PluginRecord } from './types';
+
+// ---- native:plugins ----
+
+export interface PluginHost {
+  list(): Promise<unknown[]>;
+  inspect(path: string): Promise<unknown>;
+  install(path: string, hash: string): Promise<unknown>;
+  setEnabled(id: string, on: boolean, hash: string): Promise<unknown>;
+  remove(id: string): Promise<void>;
+  /** The code of a plugin that is on, of the files the viewer agreed to. */
+  source(id: string): Promise<PluginCode>;
+  grantOrigin(id: string, origin: string): Promise<string[]>;
+  revokeOrigin(id: string, origin: string): Promise<string[]>;
+  /** For the next isolate. */
+  setLevel(id: string, level: Level): Promise<void>;
+  /** The viewer's answer about an optional permission. */
+  setPermission(id: string, permission: Permission, on: boolean): Promise<void>;
+  /** The `Cookie` header of the plugin's own jar for an address; null for none. */
+  cookieHeader(id: string, url: string): Promise<string | null>;
+  /** Installs a folder in place, for whoever is writing the plugin in it. */
+  devFolder(path: string): Promise<unknown>;
+}
+
+// ---- skathi:isolator ----
+
+export interface IsolateExit {
+  reason: 'closed' | 'terminated' | 'timeout' | 'memory' | 'crashed';
+  exitCode?: number;
+  storageError?: string;
+}
+
+export interface ModuleLike {
+  readonly exports: readonly string[];
+  call(name: string, ...args: unknown[]): Promise<unknown>;
+}
+
+export interface IsolateLike {
+  readonly exited: Promise<IsolateExit>;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  define(specifier: string, source: string | { source: string; url?: string }): void;
+  import(specifier: string): Promise<ModuleLike>;
+  postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;
+  terminate(): Promise<IsolateExit>;
+}
+
+export type HostFunctions = Record<string, (...args: never[]) => unknown>;
+
+export interface CreateOptions {
+  level: Level;
+  name: string;
+  partition: string;
+  modules: readonly string[];
+  net?: { fetch: readonly string[]; cookies: 'own'; cache: true };
+  limits: { memory: number; taskTime: number };
+  wasm: false;
+  expose: { player: HostFunctions };
+}
+
+export interface IsolatorLike {
+  create(options: CreateOptions): Promise<IsolateLike>;
+  supports(level: Level): { available: boolean; reason?: string };
+}
+
+// ---- ui/ ----
+
+/** One event of the viewer's on a plugin's surface, as it is posted to the isolate. */
+export interface SurfaceEvent {
+  t: 'ev';
+  s: number;
+  n: number;
+  e: string;
+  v?: unknown;
+  /** The revision of a value the viewer changed (`ui/wire.ts`). */
+  r?: number;
+}
+
+export interface SurfaceView {
+  /** A batch as it came: the decoder finds what is wrong with it, and tells `onstop`. */
+  apply(buffer: unknown): void;
+  destroy(): void;
+  /** What the plugin sent that this player does not draw, counted by name. */
+  readonly dropped?: unknown;
+}
+
+export interface SurfaceOptions {
+  plugin: { id: string; name: string };
+  post(event: SurfaceEvent): void;
+  /** Whether a picture at this address may be drawn for this plugin. */
+  allowedImage(url: string): boolean;
+  /** Its stream was broken or over a limit: nothing more is drawn or sent. */
+  onstop?(fault: string, detail: string): void;
+}
+
+export type MountSurface = (target: HTMLElement, surface: number, options: SurfaceOptions) => SurfaceView;
+
+interface Seam {
+  host: PluginHost | null;
+  isolator: IsolatorLike | null;
+  mountSurface: MountSurface | null;
+}
+
+export const seam: Seam = { host: null, isolator: null, mountSurface: null };
+
+export function connectPlugins(parts: Partial<Seam>): void {
+  Object.assign(seam, parts);
+}
+
+export type { Locales, PluginInspection, PluginRecord };

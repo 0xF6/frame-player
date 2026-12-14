@@ -1,0 +1,491 @@
+/**
+ * The plugins the viewer has, and the running of them: the page's state over `manager.ts`.
+ *
+ * The list is the host's. This module mirrors it, reads every manifest again (`manifest.ts`), asks
+ * the viewer before anything new is agreed to, and gives each isolate exactly what `grants.ts`
+ * says. What a plugin may call in the player arrives here too: `setCall` is how the parts that
+ * carry a call out (the film, the section) hand their function over, so this module imports neither.
+ *
+ * **Asked again at every call**: whether the plugin may run, and whether its manifest declares the
+ * call. The isolate does not have what it was not given; this is the second lock.
+ *
+ * Plugins run in the player's first window alone. An additional window is a process of its own, and
+ * two of them would write one partition; it shows no sections, and no cards of plugins' films.
+ */
+import { getVersion } from '$host/app';
+import { open as openDialog } from '$host/dialogs';
+import { isGuestWindow } from '$host/new-window';
+
+import { loadRecent, purgePluginHistory } from '$lib/history.svelte';
+import { locale, onLocale } from '$lib/i18n.svelte';
+
+import { cleanLine } from './film';
+import { accessOf, grantsOf, may, originPattern, type PlayerCall } from './grants';
+import { logLine } from './log';
+import { PluginManager, type State } from './manager';
+import { PLUGIN_API, readManifest } from './manifest';
+import { mayReach, originOf } from './origin';
+import { seam, type HostFunctions } from './seam';
+import type { Launch, Session } from './session';
+import { setActivePlugins } from './sources';
+import { PERMISSIONS, type Level, type Locales, type Manifest, type Permission, type PluginInspection, type PluginRecord } from './types';
+import { stringsOf } from './words';
+
+/** A question to the viewer that an installation, a switch or a plugin's request waits on. */
+export type PluginAsk =
+  | { kind: 'install'; inspection: PluginInspection }
+  /** Files the viewer has not agreed to: put there by hand, changed, or a developer's. */
+  | { kind: 'enable'; plugin: PluginRecord }
+  | { kind: 'origin'; plugin: PluginRecord; origin: string };
+
+class Plugins {
+  list = $state<PluginRecord[]>([]);
+  /** The list was read at least once. */
+  loaded = $state(false);
+  /** This build and this window can run plugins. */
+  available = $state(false);
+  /** Each plugin that runs, or ended by itself. */
+  states = $state<Record<string, State>>({});
+  ask = $state<PluginAsk | null>(null);
+  busy = $state(false);
+  /** What the last installation, switch or removal failed with. */
+  error = $state('');
+
+  /** The plugins whose code may run. */
+  active = $derived(this.list.filter(mayRun));
+}
+
+export const plugins = new Plugins();
+
+export const mayRun = (record: PluginRecord): boolean => record.on && record.approved && !record.problem;
+
+export function pluginById(id: string): PluginRecord | undefined {
+  return plugins.list.find((p) => p.manifest.id === id);
+}
+
+// ---- Reading what the host says ----
+
+const asLocales = (v: unknown): Locales => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Locales) : {});
+
+function readRecord(raw: unknown): PluginRecord {
+  const r = raw as Partial<PluginRecord> | null;
+  let manifest: Manifest;
+  let problem = typeof r?.problem === 'string' ? cleanLine(r.problem, 300) : '';
+  try {
+    manifest = readManifest(r?.manifest);
+  } catch (e) {
+    // Listed all the same, so that the viewer can see it is there and remove it.
+    const id = r?.manifest?.id;
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$/.test(id)) throw e;
+    manifest = { id, name: id, version: '', api: PLUGIN_API, hosts: [], permissions: [] };
+    problem ||= e instanceof Error ? e.message : String(e);
+  }
+  const refused = Array.isArray(r?.refused) ? PERMISSIONS.filter((p) => r.refused?.includes(p)) : [];
+  return {
+    manifest,
+    locales: asLocales(r?.locales),
+    hash: typeof r?.hash === 'string' ? r.hash : '',
+    approved: r?.approved === true,
+    on: r?.on === true,
+    level: r?.level === 'process' ? 'process' : 'vm',
+    origins: Array.isArray(r?.origins) ? r.origins.filter((o): o is string => typeof o === 'string' && originPattern(o) !== null) : [],
+    ...(refused.length ? { refused } : {}),
+    ...(problem ? { problem } : {}),
+    ...(typeof r?.from === 'string' && r.from ? { from: r.from } : {}),
+    ...(r?.dev === true ? { dev: true } : {}),
+  };
+}
+
+function readInspection(raw: unknown): PluginInspection {
+  const r = raw as Partial<PluginInspection> | null;
+  const manifest: Manifest = readManifest(r?.manifest);
+  return {
+    manifest,
+    locales: asLocales(r?.locales),
+    hash: typeof r?.hash === 'string' ? r.hash : '',
+    ...(typeof r?.from === 'string' && r.from ? { from: r.from } : {}),
+    // The list's own copy, not the package's word about what is installed.
+    installed: pluginById(manifest.id) ?? null,
+  };
+}
+
+let toldOn: string | null = null;
+
+/** The history shows a plugin's films only while it is on, and is told when that changes. */
+function tellActive(): void {
+  const ids = plugins.list.filter(mayRun).map((p) => p.manifest.id);
+  setActivePlugins(ids);
+  const now = ids.join('\n');
+  const first = toldOn === null;
+  if (now === toldOn) return;
+  toldOn = now;
+  // The first answer is the one the start screen's first read waits for; later ones change it.
+  if (!first) void loadRecent();
+}
+
+function put(record: PluginRecord): void {
+  const id = record.manifest.id;
+  const rest = plugins.list.filter((p) => p.manifest.id !== id);
+  plugins.list = [...rest, record].sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+  tellActive();
+}
+
+/** Reads the list again, and ends whatever runs that may no longer, or is not what it was. */
+export async function refreshPlugins(): Promise<void> {
+  if (!plugins.available || !seam.host) {
+    tellActive();
+    plugins.loaded = true;
+    return;
+  }
+  try {
+    const read: PluginRecord[] = [];
+    for (const raw of await seam.host.list()) {
+      try {
+        read.push(readRecord(raw));
+      } catch (e) {
+        console.warn(`[plugins] one is not listed: ${cleanLine(e instanceof Error ? e.message : String(e), 200)}`);
+      }
+    }
+    plugins.list = read.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+  } catch (e) {
+    console.warn(`[plugins] list: ${String(e)}`);
+  }
+  plugins.loaded = true;
+  tellActive();
+  for (const id of manager.ids()) {
+    const record = pluginById(id);
+    if (!record || !mayRun(record) || (running.has(id) && running.get(id) !== record.hash)) void stopPlugin(id);
+  }
+}
+
+// ---- Questions ----
+
+let answerAsk: ((yes: boolean) => void) | null = null;
+
+/** Puts a question and waits for the answer. One already up answers the new one "no". */
+function askViewer(ask: PluginAsk): Promise<boolean> {
+  if (plugins.ask) return Promise.resolve(false);
+  plugins.ask = ask;
+  return new Promise((resolve) => (answerAsk = resolve));
+}
+
+/** The viewer's answer (the dialog's buttons; Escape is "no"). */
+export function answerPluginAsk(yes: boolean): void {
+  const answer = answerAsk;
+  answerAsk = null;
+  plugins.ask = null;
+  answer?.(yes);
+}
+
+/** When the viewer last pressed something of a plugin's. Over a new start of it too: it is the same viewer. */
+const gestures = new Map<string, number>();
+export const GESTURE_MS = 60_000;
+
+/** The viewer pressed something of this plugin's: a button of its page, its section, a card of its film. */
+export function noteGesture(id: string): void {
+  gestures.set(id, Date.now());
+}
+
+/** The viewer turned to something else. */
+export const forgetGestures = (): void => gestures.clear();
+
+export function pressedLately(id: string): boolean {
+  const at = gestures.get(id);
+  return at !== undefined && Date.now() - at <= GESTURE_MS;
+}
+
+// ---- Installing, switching, removing ----
+
+const explain = (e: unknown): string => cleanLine(e instanceof Error ? e.message : String(e), 300);
+
+async function guarded(work: () => Promise<void>): Promise<void> {
+  plugins.error = '';
+  plugins.busy = true;
+  try {
+    await work();
+  } catch (e) {
+    plugins.error = explain(e) || 'failed';
+  } finally {
+    plugins.busy = false;
+  }
+}
+
+/** The package looked at, the viewer asked, then installed. One that was on stays on, with its new files. */
+export function installPlugin(path: string): Promise<void> {
+  return guarded(async () => {
+    const host = seam.host;
+    if (!host) return;
+    const inspection = readInspection(await host.inspect(path));
+    if (!(await askViewer({ kind: 'install', inspection }))) return;
+    const id = inspection.manifest.id;
+    const was = pluginById(id);
+    const held = manager.held(id);
+    // The files that ran until now are not the ones that will: the old code is gone before they change.
+    await stopPlugin(id);
+    try {
+      // By the hash the viewer was shown: a file exchanged in between is another package.
+      put(readRecord(await host.install(path, inspection.hash)));
+      if (was?.on) put(readRecord(await host.setEnabled(id, true, inspection.hash)));
+    } finally {
+      const now = pluginById(id);
+      if (held && now && mayRun(now)) void manager.ensure(id).catch(() => {});
+    }
+  });
+}
+
+/** "Install from a file…" */
+export async function installPluginFromFile(): Promise<void> {
+  const path = await openDialog({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }).catch(() => null);
+  if (path) await installPlugin(path);
+}
+
+/** "Load a developer's folder…": the folder itself, read again at each start of the plugin. */
+export async function loadDevFolder(): Promise<void> {
+  const path = await openDialog({ directory: true }).catch(() => null);
+  if (path) await loadDevPlugin(path);
+}
+
+export function loadDevPlugin(path: string): Promise<void> {
+  return guarded(async () => {
+    const record = readRecord(await seam.host?.devFolder(path));
+    await stopPlugin(record.manifest.id);
+    put(record);
+  });
+}
+
+/** The switch. Files the viewer has not agreed to are asked about first. */
+export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<void> {
+  const id = record.manifest.id;
+  return guarded(async () => {
+    if (on) {
+      if (!record.approved && !(await askViewer({ kind: 'enable', plugin: record }))) return;
+    } else {
+      // Off here before anything is awaited: from this line nothing of it starts, and nothing of it is answered.
+      put({ ...record, on: false });
+      void stopPlugin(id);
+      gestures.delete(id);
+    }
+    try {
+      put(readRecord(await seam.host?.setEnabled(id, on, record.hash)));
+    } catch (e) {
+      await refreshPlugins();
+      throw e;
+    }
+  });
+}
+
+/** Removes it with everything it kept, and what the player kept of its films. */
+export function removePlugin(record: PluginRecord): Promise<void> {
+  const id = record.manifest.id;
+  return guarded(async () => {
+    put({ ...record, on: false });
+    gestures.delete(id);
+    // Its partition is deleted with it, which nothing may hold.
+    await stopPlugin(id);
+    await seam.host?.remove(id);
+    purgePluginHistory(id);
+    await refreshPlugins();
+  });
+}
+
+/** In the player's process, or in one of its own. */
+export function setPluginLevel(record: PluginRecord, level: Level): Promise<void> {
+  const id = record.manifest.id;
+  return guarded(async () => {
+    await seam.host?.setLevel(id, level);
+    const now = pluginById(id);
+    if (now) put({ ...now, level });
+    if (manager.live(id)) await again(id);
+  });
+}
+
+/** Gives or takes back a permission the plugin can do without. Grants are fixed for an isolate's life: it starts again. */
+export function setPluginPermission(record: PluginRecord, permission: Permission, on: boolean): Promise<void> {
+  const id = record.manifest.id;
+  return guarded(async () => {
+    // Taken back here at once, whatever the host has to do for it.
+    const refuse = (now: PluginRecord, off: boolean) => put({ ...now, refused: [...(now.refused ?? []).filter((p) => p !== permission), ...(off ? [permission] : [])] });
+    if (!on) refuse(pluginById(id) ?? record, true);
+    const was = manager.live(id) !== null;
+    if (!on) await stopPlugin(id);
+    await seam.host?.setPermission(id, permission, on);
+    const now = pluginById(id);
+    if (now && on) refuse(now, false);
+    if (was) await again(id);
+  });
+}
+
+/** Takes back an address. Grants are fixed for an isolate's life, so it is ended, not asked to stop. */
+export function revokePluginOrigin(record: PluginRecord, origin: string): Promise<void> {
+  const id = record.manifest.id;
+  return guarded(async () => {
+    const was = manager.live(id) !== null;
+    await stopPlugin(id);
+    const origins = (await seam.host?.revokeOrigin(id, origin)) ?? [];
+    const now = pluginById(id);
+    if (now) put({ ...now, origins });
+    if (was && manager.held(id)) await manager.ensure(id).catch(() => {});
+  });
+}
+
+async function again(id: string): Promise<void> {
+  if (manager.held(id)) await manager.restart(id).catch(() => {});
+  else await stopPlugin(id);
+}
+
+/** Whether this machine runs a plugin in a process of its own. */
+export function canIsolate(): boolean {
+  return seam.isolator?.supports('process').available ?? false;
+}
+
+// ---- What a plugin may call ----
+
+export type Call = (plugin: PluginRecord, ...args: unknown[]) => unknown;
+
+const calls = new Map<PlayerCall, Call>();
+
+/** Hands over what carries a call out. Once, at start. */
+export function setCall(name: PlayerCall, call: Call): void {
+  calls.set(name, call);
+}
+
+function exposed(record: PluginRecord, names: readonly PlayerCall[]): HostFunctions {
+  const id = record.manifest.id;
+  const functions: HostFunctions = {};
+  for (const name of names) {
+    functions[name] = async (...args: unknown[]) => {
+      const now = pluginById(id);
+      // Switched off, updated or removed while the call was on its way.
+      if (!now || !mayRun(now) || now.hash !== record.hash) throw new Error('the plugin is off');
+      const call = calls.get(name);
+      if (!call) throw new Error(`${name} is not in this version of the player`);
+      return call(now, ...args);
+    };
+  }
+  return functions;
+}
+
+setCall('log', (plugin, level, text) => {
+  logLine(plugin.manifest.id, level === 'warn' || level === 'error' ? level : 'info', text);
+});
+
+/** The address a plugin's next start is told it was granted, by plugin. */
+const granted = new Map<string, string>();
+
+/** A name that only a home's own router or the system answers for: it is a private address however it is spelled. */
+const homeName = (host: string): boolean => !host.startsWith('[') && !/^[0-9.]+$/.test(host) && (!host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)) && host !== 'localhost';
+
+setCall('requestOrigin', async (plugin, address) => {
+  const origin = originOf(String(address ?? '').slice(0, 2000));
+  if (!origin || originPattern(origin) === null) throw new Error('requestOrigin: not an http or https address');
+  if (mayReach(accessOf(plugin), origin)) return true;
+  // An isolate reaches a private address only by its digits (grants.ts). Asking the viewer for a
+  // name that can never work would be asking them for nothing.
+  if (homeName(new URL(origin).hostname)) throw new Error('requestOrigin: a name of a home network cannot be reached, give its address in digits (192.168.…)');
+  const id = plugin.manifest.id;
+  if (!pressedLately(id)) return false;
+  if (!(await askViewer({ kind: 'origin', plugin, origin }))) return false;
+  const origins = (await seam.host?.grantOrigin(id, origin)) ?? [];
+  const now = pluginById(id);
+  if (!now || !mayRun(now)) return false;
+  put({ ...now, origins });
+  if (!origins.includes(origin)) return false;
+  // The grant is of the next isolate. This one ends here, this call with it, and the new one is told
+  // at its start which address it was (`init.granted`), with its surfaces drawn again.
+  granted.set(id, origin);
+  void manager.restart(id, false).catch(() => {});
+  return true;
+});
+
+// ---- Running ----
+
+/** The hash of the files each running isolate was made from. */
+const running = new Map<string, string>();
+let appVersion = '';
+
+async function launch(id: string): Promise<Launch> {
+  const host = seam.host;
+  const before = pluginById(id);
+  if (!host || !before) throw new Error('this build cannot run plugins');
+  const source = await host.source(id);
+  appVersion ||= await getVersion().catch(() => '');
+  const record = pluginById(id);
+  if (!record) throw new Error('the plugin is off');
+  // A developer's folder changes under its record; for anything else the code is the code agreed to.
+  if (source.hash !== record.hash) throw new Error('its files are not the ones that were agreed to');
+  running.set(id, record.hash);
+  const { player, ...grants } = grantsOf(record);
+  const origin = granted.get(id);
+  granted.delete(id);
+  return {
+    options: { ...grants, expose: { player: exposed(record, player) } },
+    code: source.code,
+    init: {
+      locale: locale(),
+      strings: stringsOf(asLocales(source.locales), locale()),
+      appVersion,
+      api: PLUGIN_API,
+      synced: may(record, 'storage.synced'),
+      capabilities: PERMISSIONS.filter((p) => may(record, p)),
+      origins: [...record.origins],
+      ...(origin ? { granted: origin } : {}),
+    },
+  };
+}
+
+type Ready = (id: string, session: Session) => void;
+type Heard = (id: string, message: Record<string, unknown>) => void;
+const readyHooks: Ready[] = [];
+const messageHooks: Heard[] = [];
+
+/** A plugin is through its start (a first one, or a new one after an end): what is shown of it is drawn. */
+export const onPluginReady = (hook: Ready): void => void readyHooks.push(hook);
+/** A message of a plugin's, known only to be an object. */
+export const onPluginMessage = (hook: Heard): void => void messageHooks.push(hook);
+
+export const manager = new PluginManager({
+  isolator: () => (plugins.available ? seam.isolator : null),
+  mayRun: (id) => {
+    const record = pluginById(id);
+    return !!record && mayRun(record);
+  },
+  launch,
+  message: (id, data) => {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    for (const hook of messageHooks) hook(id, data as Record<string, unknown>);
+  },
+  log: logLine,
+  changed: (id, state) => {
+    if (state) plugins.states[id] = state;
+    else delete plugins.states[id];
+    if (!state || state.phase === 'failed') running.delete(id);
+  },
+  ready: (id, session) => {
+    for (const hook of readyHooks) hook(id, session);
+  },
+});
+
+export function stopPlugin(id: string): Promise<void> {
+  return manager.stop(id);
+}
+
+/** Ends every plugin: the player is closing, or the page is going. */
+export function stopAllPlugins(): void {
+  void manager.stopAll();
+}
+
+/**
+ * Reads the list, and keeps the running ones told of the interface's language. Nothing of a plugin
+ * is started here.
+ */
+export function initPlugins(): void {
+  plugins.available = !isGuestWindow && !!seam.host && !!seam.isolator;
+  void refreshPlugins();
+  onLocale((next) => {
+    for (const id of manager.ids()) {
+      const record = pluginById(id);
+      const session = manager.live(id);
+      if (record && session) void session.ready.then(() => (session.can('fpLocale') ? session.call('fpLocale', [next, stringsOf(record.locales, next)]) : undefined)).catch(() => {});
+    }
+  });
+}

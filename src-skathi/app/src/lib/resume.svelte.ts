@@ -33,6 +33,7 @@ import { showOsd } from './osd.svelte';
 import { player } from './player.svelte';
 import { seek } from './seek.svelte';
 import { sourceId } from './source';
+import { pluginSourceOf } from './plugins/sources';
 
 /// Below this the file was barely started and there is nothing to resume.
 const RESUME_FLOOR = 15;
@@ -101,11 +102,20 @@ function savedPosition(path: string) {
   return hiddenByRules(id) ? undefined : positionsLoad()[id];
 }
 
+/// Where the player's own record starts `path`, or undefined for the beginning.
+function savedStart(path: string): { pos: number; dur: number } | undefined {
+  const saved = savedPosition(path);
+  return saved && saved.pos > RESUME_FLOOR ? { pos: Math.max(0, saved.pos - RESUME_OFFSET), dur: saved.dur } : undefined;
+}
+
 export function primeResumeKnob(path: string) {
   resume.hint = null;
   clearTimeout(holdTimer);
-  const saved = savedPosition(path);
-  if (!saved || saved.pos <= RESUME_FLOOR) {
+  // A plugin's film begins where it was decided when it was opened (`plugins/resume-decision.ts`):
+  // what its plugin asked and what its service remembers count there beside the player's own record.
+  const film = pluginSourceOf(path);
+  const at = film ? (film.start.pos > 0 ? film.start : undefined) : savedStart(path);
+  if (!at) {
     // Nothing to resume: clear the knob rather than leaving the previous file's
     // position to be drawn against the new file's duration.
     seek.value = 0;
@@ -113,7 +123,7 @@ export function primeResumeKnob(path: string) {
     seek.settling = false;
     return;
   }
-  resume.hint = { pos: Math.max(0, saved.pos - RESUME_OFFSET), dur: saved.dur };
+  resume.hint = { pos: at.pos, dur: at.dur };
   seek.value = resume.hint.pos;
   // Hold the knob there: until the file is open, `time-pos` reports zero and the
   // observer would write that straight back.
@@ -166,13 +176,17 @@ export function applyResume() {
     return;
   }
   if (!player.filePath) return;
-  const saved = savedPosition(player.filePath);
-  if (!saved || saved.pos <= RESUME_FLOOR) return;
-  if (!primed) seekTo(Math.max(0, saved.pos - RESUME_OFFSET));
-  // `saved.dur` rather than `player.duration`: for a file that has only just
+  const film = pluginSourceOf(player.filePath);
+  const at = film ? (film.start.pos > 0 ? film.start : undefined) : savedStart(player.filePath);
+  if (!at) return;
+  if (!primed) seekTo(at.pos);
+  // The place a plugin asked for is not one the viewer left: nothing is resumed, nothing is said.
+  if (film && !film.start.resumed) return;
+  // The remembered length rather than `player.duration`: for a file that has only just
   // opened, mpv's property may not have arrived yet.
-  const total = saved.dur > 0 ? saved.dur : player.duration;
+  const pos = at.pos + RESUME_OFFSET;
+  const total = at.dur > 0 ? at.dur : player.duration;
   showOsd(t('osd.resume'), {
-    sub: total > 0 ? `${formatTime(saved.pos)} / ${formatTime(total)}` : formatTime(saved.pos),
+    sub: total > 0 ? `${formatTime(pos)} / ${formatTime(total)}` : formatTime(pos),
   });
 }
