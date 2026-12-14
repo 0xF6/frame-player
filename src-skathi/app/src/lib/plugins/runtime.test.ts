@@ -44,7 +44,7 @@ import { pluginLog } from './log';
 import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './playback.svelte';
 import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
-import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, unparkPluginSection, unwindPluginSection } from './section.svelte';
+import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
 import { openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import type { Manifest, PluginRecord } from './types';
@@ -252,6 +252,27 @@ describe('a plugin’s section', () => {
     expect(pluginSection.open).toBeNull();
     expect(views[0].destroyed).toBe(true);
   });
+});
+
+it('searches on where a film cut a search short, and not again where it was done', async () => {
+  openPluginSection(ID, 'home');
+  const words = () => callsOf(now(), 'fpMount').length && now().calls.filter(([n]) => n === 'fpMount').map(([, args]) => (args[1] as { query?: string }).query).filter(Boolean);
+  setQuery('river');
+  await vi.advanceTimersByTimeAsync(400);
+  parkPluginSection();
+  unparkPluginSection();
+  await settle();
+  expect(words()).toEqual(['river']);
+  setQuery('winter');
+  forgetGestures();
+  parkPluginSection();
+  await vi.advanceTimersByTimeAsync(400);
+  unparkPluginSection();
+  await settle();
+  expect(words()).toEqual(['river', 'winter']);
+  expect(pluginSection.next).not.toBeNull();
+  // Coming back is no press.
+  await expect(playerOf(now()).open({ key: '1', url: FILM })).rejects.toThrow('press');
 });
 
 describe('switching a plugin off', () => {

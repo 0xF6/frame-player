@@ -67,4 +67,10 @@ it('left before it was long enough, is still where it was; scrolled by hand, whe
   grew();
   await Promise.resolve();
   expect(end()).toBe(200);
+  // A press stops it half-way, and scrolls nothing itself.
+  box.length = 600;
+  const pressed = keep(1000);
+  grew();
+  box.dispatchEvent(new Event('pointerdown'));
+  expect(pressed()).toBe(500);
 });

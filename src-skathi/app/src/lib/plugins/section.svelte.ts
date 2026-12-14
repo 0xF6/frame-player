@@ -47,8 +47,13 @@ class PluginSection {
 export const pluginSection = new PluginSection();
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
-/** Kept, with its page as it stood, while a film the section opened plays. */
-let parked: { open: Open; query: string; found: Surface | null } | null = null;
+/** Kept, with its page as it stood, while a film the section opened plays. `unsearched`: the page found is not yet the words'. */
+let parked: { open: Open; query: string; found: Surface | null; unsearched: boolean } | null = null;
+
+function stopTimer(): void {
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+}
 
 /** How far each page was scrolled when it last left the screen. */
 const scrolled = new WeakMap<Surface, number>();
@@ -66,7 +71,7 @@ export function openPluginSection(plugin: string, section: string): void {
 }
 
 function endSearch(): void {
-  clearTimeout(searchTimer);
+  stopTimer();
   if (pluginSection.next) closeSurface(pluginSection.next);
   if (pluginSection.found) closeSurface(pluginSection.found);
   pluginSection.next = null;
@@ -85,10 +90,11 @@ export function closePluginSection(): void {
 export function parkPluginSection(): void {
   const open = pluginSection.open;
   if (!open) return;
-  clearTimeout(searchTimer);
+  const unsearched = searchTimer !== undefined || pluginSection.next !== null;
+  stopTimer();
   if (pluginSection.next) closeSurface(pluginSection.next);
   forgetParkedSection();
-  parked = { open, query: pluginSection.query, found: pluginSection.found };
+  parked = { open, query: pluginSection.query, found: pluginSection.found, unsearched };
   pluginSection.next = null;
   pluginSection.found = null;
   pluginSection.query = '';
@@ -108,6 +114,7 @@ export function unparkPluginSection(): void {
   pluginSection.query = was.query;
   pluginSection.found = was.found;
   pluginSection.open = was.open;
+  if (was.unsearched) search();
 }
 
 export function forgetParkedSection(): void {
@@ -139,21 +146,28 @@ export function unwindPluginSection(): boolean {
 export function setQuery(typed: string): void {
   const query = typed.slice(0, QUERY_MAX);
   pluginSection.query = query;
-  clearTimeout(searchTimer);
+  stopTimer();
   if (!query.trim()) {
     endSearch();
     return;
   }
   searchTimer = setTimeout(() => {
-    const open = pluginSection.open;
-    if (!open) return;
-    noteGesture(open.plugin);
-    if (pluginSection.next) closeSurface(pluginSection.next);
-    const page = openSurface(open.plugin, { kind: 'search', id: open.section, query: query.trim() });
-    // The first answer has nothing to stand behind: it is shown as it comes.
-    if (pluginSection.found) pluginSection.next = page;
-    else pluginSection.found = page;
+    searchTimer = undefined;
+    if (!pluginSection.open) return;
+    noteGesture(pluginSection.open.plugin);
+    search();
   }, SEARCH_DELAY_MS);
+}
+
+/** A page for the words in the field. */
+function search(): void {
+  const open = pluginSection.open;
+  if (!open) return;
+  if (pluginSection.next) closeSurface(pluginSection.next);
+  const page = openSurface(open.plugin, { kind: 'search', id: open.section, query: pluginSection.query.trim() });
+  // The first answer has nothing to stand behind: it is shown as it comes.
+  if (pluginSection.found) pluginSection.next = page;
+  else pluginSection.found = page;
 }
 
 /** Whether this plugin's page is what the viewer is looking at. */

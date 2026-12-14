@@ -19,6 +19,8 @@ export function keepScroll(box: HTMLElement, page: HTMLElement, back: number): (
     if (!pending) top = box.scrollTop;
   };
   const byHand = () => {
+    // As far as it got is where it is from here on: a press scrolls nothing and says nothing of it.
+    if (pending) top = box.scrollTop;
     pending = false;
   };
   const reach = () => {
