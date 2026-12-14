@@ -22,7 +22,7 @@
   "signin.title": "Connect to your server",
   "signin.text": "The player will ask you before it lets this plugin reach the address.",
   "signin.address": "Address",
-  "signin.address_wrong": "The address begins with http:// or https://",
+  "signin.address_wrong": "Give it like http://192.168.1.10:47811, a server at home by its digits.",
   "signin.name": "Name",
   "signin.password": "Password",
   "signin.go": "Sign in",

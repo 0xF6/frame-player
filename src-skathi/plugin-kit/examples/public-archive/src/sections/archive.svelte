@@ -1,7 +1,7 @@
 <script>
   import { player, t, toast } from '@frameplayer/plugin';
+  import { ARCHIVE, ask, play } from '../archive.js';
 
-  const ARCHIVE = 'http://localhost:47812';
   const GENRES = ['Drama', 'Comedy', 'Mystery', 'Adventure', 'Documentary'];
 
   let tab = $state('all');
@@ -12,22 +12,16 @@
   let loading = $state(false);
   let failed = $state(false);
   let open = $state.raw(null);
-  let kept = $state.raw([]);
+  /** The viewer's list, `null` until it is known. */
+  let kept = $state.raw(null);
+  let listFailed = $state(false);
   let keeping = $state(false);
 
-  const isKept = $derived(open && kept.some((f) => f.id === open.id));
+  const isKept = $derived(open && kept?.some((f) => f.id === open.id));
 
-  async function ask(path, method = 'GET') {
-    const answer = await fetch(ARCHIVE + path, { method });
-    if (!answer.ok) {
-      // Every answer is read or let go of: the ones left unread are kept, and count against the plugin's memory.
-      await answer.body?.cancel();
-      throw new Error(`${answer.status} ${path}`);
-    }
-    return answer.json();
-  }
-
+  // Each question has a number: an answer, or a failure, that is not the last one's is nobody's.
   let asked = 0;
+  let search = $state(0);
   async function load(from) {
     const mine = ++asked;
     loading = true;
@@ -37,14 +31,22 @@
       if (mine !== asked) return;
       total = page.total;
       films = from ? [...films, ...page.films] : page.films;
+      if (!from) search = mine;
     } catch {
-      failed = true;
+      if (mine === asked) failed = true;
     } finally {
       if (mine === asked) loading = false;
     }
   }
 
-  const list = async () => void (kept = (await ask('/list')).films);
+  async function list() {
+    listFailed = false;
+    try {
+      kept = (await ask('/list')).films;
+    } catch {
+      listFailed = true;
+    }
+  }
 
   // One press at a time: a second one before the answer would ask for the same again. And the film is the one
   // that was open at the press, whatever is open by the time the answer comes.
@@ -87,7 +89,7 @@
     onback={() => (open = null)}
   >
     <fp-row gap="s">
-      <fp-button kind="primary" icon="play" onpress={() => player.open({ key: open.id, title: open.title, url: `${ARCHIVE}/stream/${open.id}.mp4` })}>{t('play')}</fp-button>
+      <fp-button kind="primary" icon="play" onpress={() => player.open(play(open))}>{t('play')}</fp-button>
       <fp-button icon={isKept ? 'check' : 'plus'} busy={keeping} onpress={keep}>{isKept ? t('in_list') : t('to_list')}</fp-button>
     </fp-row>
     <fp-divider />
@@ -106,8 +108,15 @@
       {:else if !loading && films.length === 0}
         <fp-message icon="search" title={t('nothing')} />
       {:else}
-        <fp-grid label={t('all')} busy={loading} onend={() => films.length < total && load(films.length)}>{@render cards(films)}</fp-grid>
+        <!-- A new grid for each search: one tells of its end once for a length, and the next films may be as many. -->
+        {#key search}
+          <fp-grid label={t('all')} busy={loading} onend={() => !loading && films.length < total && load(films.length)}>{@render cards(films)}</fp-grid>
+        {/key}
       {/if}
+    {:else if listFailed}
+      <fp-message kind="error" title={t('failed')}><fp-button icon="refresh" onpress={list}>{t('again')}</fp-button></fp-message>
+    {:else if !kept}
+      <fp-spinner />
     {:else if kept.length}
       <fp-grid label={t('my_list')}>{@render cards(kept)}</fp-grid>
     {:else}

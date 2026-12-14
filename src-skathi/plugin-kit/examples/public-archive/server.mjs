@@ -25,6 +25,11 @@ export function start(port = 47812, { stream = null, ...options } = {}) {
       const count = Math.min(500, +(query.get('count') ?? 60));
       return { json: { total: found.length, films: found.slice(from, from + count).map(card) } };
     }
+    const one = /^\/films\/(f\d+)$/.exec(path);
+    if (one) {
+      const found = FILMS.find((f) => f.id === one[1]);
+      return found ? { json: card(found) } : null;
+    }
     if (path === '/list') {
       const mine = lists.get(visitor) ?? new Set();
       return { json: { films: FILMS.filter((f) => mine.has(f.id)).map(card) } };

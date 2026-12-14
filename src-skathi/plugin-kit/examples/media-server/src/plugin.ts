@@ -10,13 +10,16 @@ export default definePlugin({
   start: () => server.load(),
 
   // A film from the history: its address may have changed since.
-  async open({ key }) {
-    const item = await server.call<Item>(`/api/items/${key.split('-')[0]}`);
-    return { key, title: item.title, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
+  async open({ key, source }) {
+    // Of a server they have since left.
+    if (source !== server.id) return;
+    const item = await server.call<Item>(`/api/items/${key}`);
+    return { key, title: item.title, group: item.group, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
   },
 
   async playback(event) {
-    if (event.type === 'progress' || event.type === 'ended') {
+    // A film closed before it was under way has no place to tell of.
+    if (event.source === server.id && event.position > 0 && ['progress', 'ended', 'stopped'].includes(event.type)) {
       await server.call('/api/progress', { method: 'POST', body: JSON.stringify({ id: event.key, position: event.position }) });
     }
   },

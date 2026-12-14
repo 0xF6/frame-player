@@ -22,7 +22,7 @@
   "signin.title": "Подключение к серверу",
   "signin.text": "Плеер спросит вас, прежде чем открыть плагину доступ к этому адресу.",
   "signin.address": "Адрес",
-  "signin.address_wrong": "Адрес начинается с http:// или https://",
+  "signin.address_wrong": "Адрес нужен вида http://192.168.1.10:47811, домашний сервер — цифрами.",
   "signin.name": "Имя",
   "signin.password": "Пароль",
   "signin.go": "Войти",

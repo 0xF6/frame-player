@@ -22,7 +22,7 @@
   "signin.title": "连接到您的服务器",
   "signin.text": "在允许此插件访问该地址之前，播放器会先询问您。",
   "signin.address": "地址",
-  "signin.address_wrong": "地址应以 http:// 或 https:// 开头",
+  "signin.address_wrong": "请按 http://192.168.1.10:47811 的格式填写，家中的服务器请用数字地址。",
   "signin.name": "名称",
   "signin.password": "密码",
   "signin.go": "登录",

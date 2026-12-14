@@ -13,6 +13,10 @@ export function start(port = 47811, { stream = null, ...options } = {}) {
   const then = Date.now() - 86_400_000;
   const positions = new Map([['f3', [1500, then]], ['f8', [4000, then]], ['s2-1-2', [600, then]]]);
   const at = (id) => ({ position: positions.get(id)?.[0] ?? 0, watched: positions.get(id)?.[1] ?? 0 });
+  const episode = (series, season, i) => {
+    const id = `${series.id}-${season}-${i + 1}`;
+    return { id, number: i + 1, title: film(season * 17 + i).title, about: film(i).about, minutes: 42, still: `/still/${id}.png`, ...at(id) };
+  };
   const card = (item) => ({ ...item, art: `/art/${item.id}.png`, ...at(item.id) });
 
   return serve(port, ({ method, path, query, headers, json }) => {
@@ -25,7 +29,7 @@ export function start(port = 47811, { stream = null, ...options } = {}) {
       if (json?.name !== 'guest' || json?.password !== 'guest') return { status: 401, json: { error: 'wrong name or password' } };
       const token = randomUUID();
       tokens.add(token);
-      return { json: { token, server: 'Attic server' } };
+      return { json: { token, server: 'Attic server', id: 'attic' } };
     }
     if (!tokens.has(String(headers.authorization ?? '').replace('Bearer ', ''))) return { status: 401, json: { error: 'sign in first' } };
 
@@ -53,16 +57,15 @@ export function start(port = 47811, { stream = null, ...options } = {}) {
       const found = [...SERIES, ...FILMS].find((f) => f.id === item[1]);
       return found ? { json: card(found) } : null;
     }
+    // One episode by itself: named after its series, which is its group.
+    const one = /^\/api\/items\/(s\d+)-(\d+)-(\d+)$/.exec(path);
+    if (one) {
+      const series = SERIES.find((s) => s.id === one[1]);
+      return series ? { json: { ...episode(series, +one[2], one[3] - 1), title: `${series.title}, ${one[3]}`, group: series.id } } : null;
+    }
     const episodes = /^\/api\/items\/(s\d+)\/seasons\/(\d+)$/.exec(path);
     if (episodes) {
-      return {
-        json: {
-          items: Array.from({ length: 10 }, (_, i) => {
-            const id = `${episodes[1]}-${episodes[2]}-${i + 1}`;
-            return { id, number: i + 1, title: film(+episodes[2] * 17 + i).title, about: film(i).about, minutes: 42, still: `/still/${id}.png`, ...at(id) };
-          }),
-        },
-      };
+      return { json: { items: Array.from({ length: 10 }, (_, i) => episode({ id: episodes[1] }, +episodes[2], i)) } };
     }
     if (path === '/api/progress' && method === 'POST') {
       positions.set(String(json?.id), [+json?.position || 0, Date.now()]);

@@ -9,9 +9,13 @@
   let wrongAddress = $state('');
 
   async function connect({ values }: Sent) {
-    const address = String(values.address).trim();
-    wrongAddress = /^https?:\/\/[^/]/.test(address) ? '' : t('signin.address_wrong');
-    if (!wrongAddress) await server.connect(address);
+    wrongAddress = '';
+    try {
+      await server.connect(String(values.address).trim());
+    } catch {
+      // Not an address, or not one the player can let a plugin reach.
+      wrongAddress = t('signin.address_wrong');
+    }
   }
 
   async function signIn({ values }: Sent) {
