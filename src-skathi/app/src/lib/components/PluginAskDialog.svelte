@@ -63,7 +63,7 @@
     {#if change}
       {#if change.added.length}<div class="ask-head">{t('plugin.ask_added')}</div>{:else}<div class="ask-body">{t('plugin.ask_nothing_new')}</div>{/if}
     {/if}
-    <ConsentLines of={pack} lines={weighty} />
+    <ConsentLines of={pack} lines={weighty} {was} />
     {#if !change && offline(manifest)}<div class="ask-body">{t('plugin.ask_no_network')}</div>{/if}
     {#if small.length}
       <details class="ask-more" open={!weighty.length}>

@@ -19,7 +19,8 @@ it('reads the host’s record as the page’s, its words and what the viewer wit
   expect(record).toMatchObject({ on: true, approved: true, refused: ['secrets'], from: 'shelf.fpplugin' });
   expect([pluginName(record, 'ru'), pluginDescription(record, 'ru'), sectionTitle(record, 'ru', 'home'), reasonWords(record, 'ru', 'why.net')]).toEqual(['Полка', 'Films', 'Фильмы', 'Списки фильмов']);
   expect([pluginName(record, 'zh'), reasonWords(record, 'zh', 'why.net')]).toEqual(['Shelf', 'Списки фильмов']);
-  expect(grantsOf(record).modules).not.toContain('native:pluginapi');
+  // Withheld, and the module is there all the same: its import would not link without it.
+  expect(grantsOf(record).modules).toContain('native:pluginapi');
 });
 
 it('says what is wrong with a folder that is no plugin, and which is a developer’s', () => {

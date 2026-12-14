@@ -4,8 +4,9 @@
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { locale, t, type MessageKey } from '$lib/i18n.svelte';
   import { IS_MAC } from '$lib/platform';
+  import { may } from '$lib/plugins/grants';
   import type { ConsentLine, Group } from '$lib/plugins/permissions';
-  import type { Locales, Manifest, Permission } from '$lib/plugins/types';
+  import type { Locales, Manifest, Permission, PluginRecord } from '$lib/plugins/types';
   import { reasonWords } from '$lib/plugins/words';
 
   interface Props {
@@ -15,9 +16,11 @@
     gone?: boolean;
     /// The informational ones alone: no groups.
     flat?: boolean;
+    /// The plugin as it stands, of an update: what the viewer gave it stays given.
+    was?: PluginRecord | null;
   }
 
-  let { of, lines, gone = false, flat = false }: Props = $props();
+  let { of, lines, gone = false, flat = false, was = null }: Props = $props();
 
   const GROUPS: { id: Group; label: MessageKey }[] = [
     { id: 'network', label: 'plugin.group_network' },
@@ -32,6 +35,7 @@
 
   const parts = $derived(flat ? [{ id: 'all', label: null, lines }] : GROUPS.map((g) => ({ ...g, lines: lines.filter((l) => l.group === g.id) })).filter((g) => g.lines.length));
   const optional = (line: ConsentLine) => of.manifest.permissions.some((p) => p.name === NAMES[line.id] && p.optional);
+  const given = (line: ConsentLine) => !!was && may(was, NAMES[line.id] as Permission);
   const words = (line: ConsentLine): string => {
     if (line.id === 'secrets') return t(IS_MAC ? 'plugin.perm_secrets_mac' : 'plugin.perm_secrets_win');
     return t(`plugin.perm_${line.id}` as MessageKey, line.id === 'sections' ? { n: of.manifest.sections?.length ?? 0 } : {});
@@ -46,7 +50,7 @@
         <div class="cl-line">
           <span class="cl-mark">{#if line.tier === 'high' || line.tier === 'sensitive'}<Glyph name="warn" size={14} />{/if}</span>
           <div class="cl-text">
-            <div class="cl-words">{words(line)}{#if optional(line) && !gone}<span class="tag">{t(flat ? 'plugin.optional' : 'plugin.optional_off')}</span>{/if}</div>
+            <div class="cl-words">{words(line)}{#if optional(line) && !gone}<span class="tag">{t(flat || given(line) ? 'plugin.optional' : 'plugin.optional_off')}</span>{/if}</div>
             {#if line.hosts.length}
               <div class="cl-hosts" data-selectable>
                 {#each line.hosts as host (host)}<div>{host.startsWith('*.') ? t('plugin.host_under', { host: host.slice(2) }) : host}</div>{/each}
