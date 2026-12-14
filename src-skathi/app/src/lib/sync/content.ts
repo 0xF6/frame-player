@@ -33,6 +33,7 @@ import { releaseHash } from '$host/files';
 
 import { displayName } from '../format';
 import { isPrivatePath } from '../history.svelte';
+import { isPluginSource } from '../plugins/sources';
 import { isNetworkSource } from '../player.svelte';
 import { magnetFor, parseTorrentUrl, shareableMagnet, sourceId } from '../source';
 import { rememberedTorrent, type TorrentInfo } from '../torrent.svelte';
@@ -257,6 +258,10 @@ export async function contentOf(
       duration: info.duration,
     };
   }
+
+  // Asked first: what is private is so however it is reached. A plugin's film has an address, often of
+  // the viewer's own server and with a key in it, that a room must never be handed.
+  if (isPluginSource(src)) return { kind: 'hidden' };
 
   if (isNetworkSource(src)) {
     return { kind: 'url', url: src, title: info.title || displayName(src), duration: info.duration };
