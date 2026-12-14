@@ -1,0 +1,38 @@
+/** Hands the plugin system what it stands on (`seam.ts`). Imported once, by the page. */
+import { createIsolate, pluginLevelSupport } from '$host/isolator';
+import {
+  devPluginFolder, grantPluginOrigin, inspectPlugin, installPlugin, listPlugins, pluginCode, pluginCookieHeader, removePlugin,
+  revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
+} from '$host/plugins';
+
+import { codeOf, recordOf } from './host-shape';
+import { connectPlugins } from './seam';
+import { mountSurface } from './ui/mount';
+
+export function connect(): void {
+  const runs = pluginLevelSupport('vm').available || pluginLevelSupport('process').available;
+  connectPlugins({
+    host: {
+      list: async () => (await listPlugins()).map(recordOf),
+      inspect: async (path) => {
+        const { plugin, installed } = await inspectPlugin(path);
+        const { manifest, locales, hash } = recordOf(plugin);
+        if (plugin.error) throw plugin.error;
+        // A package that is not installed has no source of its own yet: it is the file being looked at.
+        return { manifest, locales, hash, from: path.split(/[/\\]/).at(-1), installed: installed && recordOf(installed) };
+      },
+      install: async (path, hash) => recordOf(await installPlugin(path, hash)),
+      setEnabled: async (id, on, hash) => recordOf(await setPluginEnabled(id, on, hash)),
+      remove: removePlugin,
+      source: async (id) => codeOf(await pluginCode(id)),
+      grantOrigin: grantPluginOrigin,
+      revokeOrigin: revokePluginOrigin,
+      setLevel: setPluginLevel,
+      setPermission: setPluginPermission,
+      cookieHeader: pluginCookieHeader,
+      devFolder: async (path) => recordOf(await devPluginFolder(path)),
+    },
+    isolator: runs ? { create: createIsolate, supports: pluginLevelSupport } : null,
+    mountSurface,
+  });
+}

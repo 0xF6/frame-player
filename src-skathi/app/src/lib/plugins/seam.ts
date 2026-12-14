@@ -45,8 +45,8 @@ export interface ModuleLike {
 
 export interface IsolateLike {
   readonly exited: Promise<IsolateExit>;
-  onmessage: ((event: { data: unknown }) => void) | null;
-  onerror: ((event: { message: string }) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
   define(specifier: string, source: string | { source: string; url?: string }): void;
   import(specifier: string): Promise<ModuleLike>;
   postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;

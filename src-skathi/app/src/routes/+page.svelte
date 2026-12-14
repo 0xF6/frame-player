@@ -121,9 +121,11 @@
   import { initThumbAspect } from '$lib/seekbar.svelte';
   import { tips } from '$lib/tooltip.svelte';
   import { initCastFollow } from '$lib/bridge.svelte';
+  import { connect as connectPlugins } from '$lib/plugins/connect';
   import { initPluginPlayback } from '$lib/plugins/playback.svelte';
   import { initPlugins } from '$lib/plugins/runtime.svelte';
   import { initPluginSection } from '$lib/plugins/section.svelte';
+  import { initPluginSurfaces } from '$lib/plugins/surfaces.svelte';
   import {
     initVideoReady,
     startScreen,
@@ -330,6 +332,8 @@
 
   // Plugins: the list is read, and the parts of the player a plugin may drive take their calls.
   // No plugin runs until something of its own is asked for (plugins/runtime.svelte.ts).
+  connectPlugins();
+  initPluginSurfaces();
   initPlugins();
   initPluginSection();
   initPluginPlayback();
