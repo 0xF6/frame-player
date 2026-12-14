@@ -39,14 +39,20 @@ export function originOf(address: string): string | null {
   return `${url.protocol}//${url.hostname.toLowerCase()}:${port}`;
 }
 
-/** One entry of a manifest's `hosts` against a host and port: `name`, `*.name`, either with `:port`. */
-function ruleMatches(rule: string, host: string, port: number): boolean {
+/**
+ * One entry of a manifest's `hosts` against an address: `name`, `*.name`, either with `:port`, over
+ * https; over http where the entry says `http://`, which only developer mode lets through.
+ */
+function ruleMatches(rule: string, protocol: string, host: string, port: number): boolean {
   let entry = rule.trim().toLowerCase();
+  const plain = entry.startsWith('http://');
+  if (protocol !== (plain ? 'http:' : 'https:')) return false;
+  if (plain) entry = entry.slice(7);
   const wildcard = entry.startsWith('*.');
   if (wildcard) entry = entry.slice(2);
   const colon = entry.lastIndexOf(':');
   const name = colon < 0 ? entry : entry.slice(0, colon);
-  const rulePort = colon < 0 ? 443 : Number(entry.slice(colon + 1));
+  const rulePort = colon < 0 ? DEFAULT_PORT[protocol] : Number(entry.slice(colon + 1));
   if (port !== rulePort || !name) return false;
   return wildcard ? host.length > name.length + 1 && host.endsWith(`.${name}`) : host === name;
 }
@@ -60,7 +66,7 @@ export function reach(access: Access, address: string): Via | null {
   if (origin && access.origins.includes(origin)) return 'granted';
   const port = url.port ? Number(url.port) : DEFAULT_PORT[url.protocol];
   const host = url.hostname.toLowerCase();
-  if (url.protocol === 'https:' && access.hosts.some((rule) => ruleMatches(rule, host, port))) return 'declared';
+  if (access.hosts.some((rule) => ruleMatches(rule, url.protocol, host, port))) return 'declared';
   return null;
 }
 

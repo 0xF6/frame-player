@@ -72,7 +72,7 @@ function readRecord(raw: unknown): PluginRecord {
   let manifest: Manifest;
   let problem = typeof r?.problem === 'string' ? cleanLine(r.problem, 300) : '';
   try {
-    manifest = readManifest(r?.manifest);
+    manifest = readManifest(r?.manifest, r?.dev === true);
   } catch (e) {
     // Listed all the same, so that the viewer can see it is there and remove it.
     const id = r?.manifest?.id;

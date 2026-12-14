@@ -17,6 +17,8 @@ const MAX_SECTIONS = 4;
 const ID = /^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$/;
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const HOST = new RegExp(`^(\\*\\.)?((?:${LABEL}\\.)+${LABEL})(?::([0-9]{1,5}))?$`);
+/** What a plugin run from its author's folder may name as well: one machine, plain HTTP or not. */
+const DEV_HOST = new RegExp(`^(http://)?((?:${LABEL}\\.)*${LABEL})(?::([0-9]{1,5}))?$`);
 /** Path data and nothing else: letters of the commands, numbers, separators. */
 const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
 
@@ -30,16 +32,28 @@ const fail = (why: string): never => {
 const line = (v: unknown, max: number): string =>
   typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 
-/** One entry of `hosts`, in the one spelling it is kept in; throws for anything that is not a public name. */
-export function readHost(entry: unknown): string {
+const badPort = (port: string | undefined): boolean => port !== undefined && (Number(port) < 1 || Number(port) > 65535 || port.startsWith('0'));
+
+/**
+ * One entry of `hosts`, in the one spelling it is kept in; throws for anything that is not a public
+ * name. `dev`, for a plugin run from its author's folder: `localhost` and an address too, and
+ * `http://` in front, as the host reads it (`parse_host_rule`, manifest.rs).
+ */
+export function readHost(entry: unknown, dev = false): string {
   if (typeof entry !== 'string') return fail('a host is a string');
+  const own = dev ? DEV_HOST.exec(entry) : null;
+  if (own && own[2].length <= 253) {
+    const [, scheme = '', name, port] = own;
+    if (badPort(port)) return fail(`"${entry}" has no such port`);
+    return `${scheme}${name}${port === undefined || port === (scheme ? '80' : '443') ? '' : `:${port}`}`;
+  }
   const m = HOST.exec(entry);
   if (!m || m[2].length > 253) return fail(`"${line(entry, 80)}" is not a host name this player grants`);
   const [, wildcard = '', name, port] = m;
   // The last label of a name is never a number; an address written in digits ends in one.
   if (/^[0-9]+$/.test(name.split('.').at(-1) as string)) return fail(`"${entry}" is an address, not a name: ask for it with userHosts`);
   if (/(^|\.)(localhost|local|internal|home\.arpa)$/.test(name)) return fail(`"${entry}" is a name of a private network: ask for it with userHosts`);
-  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535 || port.startsWith('0'))) return fail(`"${entry}" has no such port`);
+  if (badPort(port)) return fail(`"${entry}" has no such port`);
   return `${wildcard}${name}${port === undefined || port === '443' ? '' : `:${port}`}`;
 }
 
@@ -61,11 +75,12 @@ function readPermissions(raw: unknown): PermissionEntry[] {
   return out;
 }
 
-export function readManifest(raw: unknown): Manifest {
+/** `dev`: the manifest of a folder its author runs it from (`readHost`). */
+export function readManifest(raw: unknown, dev = false): Manifest {
   const m = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : fail('there is no manifest');
   const id = typeof m.id === 'string' && ID.test(m.id) ? m.id : fail('its id is not one');
   if (m.api !== PLUGIN_API) fail('it is made for another version of the player');
-  const hosts = Array.isArray(m.hosts) ? [...new Set(m.hosts.map(readHost))] : m.hosts === undefined ? [] : fail('hosts is a list');
+  const hosts = Array.isArray(m.hosts) ? [...new Set(m.hosts.map((h) => readHost(h, dev)))] : m.hosts === undefined ? [] : fail('hosts is a list');
   if (hosts.length > MAX_HOSTS) fail(`it names more than ${MAX_HOSTS} hosts`);
   const sections = (Array.isArray(m.sections) ? m.sections : []).map((s: unknown) => {
     const e = s && typeof s === 'object' ? (s as Record<string, unknown>) : fail('a section is { id, title }');
