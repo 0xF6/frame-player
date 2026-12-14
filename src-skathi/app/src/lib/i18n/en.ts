@@ -31,6 +31,7 @@ export const en = {
   'start.locate': 'Locate',
   'start.locate_file': 'Locate the file…',
   'start.card_more': '{name}: actions',
+  'plugins.ui_stopped': '“{name}” was stopped: it sent something the player cannot show',
   'start.rail_prev': 'Previous',
   'start.rail_next': 'Next',
   'start.locate_label': '{name}: file not found, locate it',

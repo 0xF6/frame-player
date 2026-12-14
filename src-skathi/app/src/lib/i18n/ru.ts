@@ -31,6 +31,7 @@ export const ru = {
   'start.locate': 'Указать',
   'start.locate_file': 'Указать файл…',
   'start.card_more': '{name}: действия',
+  'plugins.ui_stopped': 'Плагин «{name}» остановлен: он передал данные, которые плеер не может показать',
   'start.rail_prev': 'Предыдущие',
   'start.rail_next': 'Следующие',
   'start.locate_label': '{name}: файл не найден, указать',
