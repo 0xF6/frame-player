@@ -76,13 +76,16 @@ pub struct PluginsModule;
 
 #[skathi::module]
 impl PluginsModule {
-    /// Every plugin, as `plugins::Info`.
+    /// Every plugin, as `plugins::Info`; an error while the state cannot be read.
     #[task]
     pub fn list(&self, caller: skathi::Caller) -> Result<Value, String> {
         let store = page_only(&caller)?;
         static SWEPT: Once = Once::new();
-        SWEPT.call_once(|| sweep_partitions(&store));
-        Ok(value(store.list()))
+        SWEPT.call_once(|| {
+            store.tidy();
+            sweep_partitions(&store);
+        });
+        store.list().map(value)
     }
 
     /// The package at `path` (a `.fpplugin` file or a folder), looked at and not installed:

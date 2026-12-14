@@ -18,8 +18,9 @@ const HELD: &[i32] = &[];
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(50);
 
-/// What a folder on its way out is called. A name with a dot in front is never a plugin's.
+/// What a folder on its way out is called, and one being written. A name with a dot in front is never a plugin's.
 const LEAVING: &str = ".removed-";
+pub const INCOMING: &str = ".incoming-";
 
 fn patient<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     for _ in 1..TRIES {
@@ -72,7 +73,7 @@ pub fn write(file: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Moves the folder out of its place in one step, so that it is there whole or not at all; `None`
-/// where there is none. What is left of it goes with [`sweep`].
+/// where there is none. Found again with [`asides`], deleted with [`sweep`].
 pub fn set_aside(dir: &Path) -> Result<Option<PathBuf>> {
     let parent = dir.parent().ok_or_else(|| Error::other("a folder without a parent"))?;
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -84,13 +85,22 @@ pub fn set_aside(dir: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-/// Deletes what [`set_aside`] moved out of the way in `root`, also in a run that ended before it
-/// could. Something held stays for the next time.
+/// What [`set_aside`] moved out of the way in `root`, also in a run before this one: each folder with
+/// the name it had.
+pub fn asides(root: &Path) -> Vec<(String, PathBuf)> {
+    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Some((name.strip_prefix(LEAVING)?.rsplit_once('-')?.0.to_string(), entry.path()))
+        })
+        .collect()
+}
+
+/// Deletes all of [`asides`]. Something held stays for the next time.
 pub fn sweep(root: &Path) {
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(LEAVING) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+    for (_, aside) in asides(root) {
+        let _ = std::fs::remove_dir_all(aside);
     }
 }
 
@@ -108,6 +118,7 @@ mod tests {
         let aside = set_aside(&dir).unwrap().unwrap();
         assert!(!dir.exists() && aside.join("main.js").exists());
         assert!(set_aside(&dir).unwrap().is_none());
+        assert_eq!(asides(&root), [("org.example.shelf".to_string(), aside.clone())]);
         sweep(&root);
         assert!(!aside.exists());
         let _ = std::fs::remove_dir_all(root);

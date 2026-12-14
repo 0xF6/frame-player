@@ -88,6 +88,9 @@ impl Record {
 #[serde(default)]
 pub struct State {
     pub plugins: BTreeMap<String, Record>,
+    /// Plugins removed whose stores and secrets (by name) are not known to be deleted yet. Nothing new
+    /// is installed under such an id.
+    pub leaving: BTreeMap<String, Vec<String>>,
 }
 
 impl State {

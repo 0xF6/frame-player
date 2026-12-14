@@ -174,6 +174,10 @@ mod imp {
     }
 }
 
+/// A secret a test's store does not let go of.
+#[cfg(test)]
+pub const STUCK: &str = "stuck";
+
 /// A test run keeps its secrets in memory: no test may put a keychain prompt on screen or leave an
 /// item in a developer's keychain.
 #[cfg(test)]
@@ -198,8 +202,14 @@ mod imp {
     }
 
     pub fn delete(service: &str, account: &str) -> Result<(), String> {
-        with(|m| m.remove(&(service.into(), account.into())));
-        Ok(())
+        let key = (service.into(), account.into());
+        with(|m| {
+            if m.get(&key).is_some_and(|s| s == super::STUCK) {
+                return Err("not now".into());
+            }
+            m.remove(&key);
+            Ok(())
+        })
     }
 }
 

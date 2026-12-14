@@ -153,7 +153,8 @@ fn plain(text: &str, what: &str, max: usize, required: bool) -> Result<(), Strin
 }
 
 /// An identifier: lower-case letters, digits, and single `.` or `-` between them. It becomes a folder's
-/// name, so what Windows keeps for its devices (`con`, `com1.x`) is not one.
+/// name, so what Windows keeps for its devices (`con`, `com1.x`) is not one, nor what the host keeps
+/// beside those folders (`state.json` and the names `disk::write` and `State::load` make of it).
 pub fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     (3..=64).contains(&bytes.len())
@@ -162,6 +163,7 @@ pub fn valid_id(id: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'.' || *b == b'-')
         && !bytes.windows(2).any(|w| !w[0].is_ascii_alphanumeric() && !w[1].is_ascii_alphanumeric())
         && !device_name(id)
+        && !id.strip_prefix("state.json").is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 fn device_name(name: &str) -> bool {
@@ -326,10 +328,10 @@ mod tests {
 
     #[test]
     fn an_id_is_a_safe_folder_name() {
-        for id in ["abc", "org.example.shelf", "a-b.c9", "com.example", "console", "com10"] {
+        for id in ["abc", "org.example.shelf", "a-b.c9", "com.example", "console", "com10", "state.jsonx", "my.state.json"] {
             assert!(valid_id(id), "{id}");
         }
-        for id in ["", "ab", "Org.example", "a..b", "a.-b", ".abc", "abc.", "a/b", "a b", "../x", "con", "aux.example", "com1", "lpt9.x", &"a".repeat(65)] {
+        for id in ["", "ab", "Org.example", "a..b", "a.-b", ".abc", "abc.", "a/b", "a b", "../x", "con", "aux.example", "com1", "lpt9.x", "state.json", "state.json.new", "state.json.broken", &"a".repeat(65)] {
             assert!(!valid_id(id), "{id}");
         }
     }

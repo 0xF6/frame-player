@@ -6,8 +6,8 @@
 //! what the player reads and what the hash covers. No path of an archive ever becomes a path on disk,
 //! and every read has a ceiling: a package is somebody else's file, and a zip can claim one size and
 //! unpack to another. An archive that plays with its own list of files (a path out of the package,
-//! one name twice, two names that are one file on this disk) is refused whole: what a reviewer's
-//! unzip shows would not be what runs here.
+//! one name twice, an entry with two names, two names that are one file on this disk) is refused whole:
+//! what a reviewer's unzip shows would not be what runs here.
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
@@ -60,12 +60,29 @@ fn entry_names(bytes: &[u8], start: u64) -> Result<Vec<String>, String> {
         let (name, extra, comment) = (word(28), word(30), word(32));
         let raw = bytes.get(at + HEADER..at + HEADER + name).ok_or_else(broken)?;
         names.push(std::str::from_utf8(raw).map_err(|_| "a file name in the package is not UTF-8".to_string())?.to_string());
+        let more = bytes.get(at + HEADER + name..at + HEADER + name + extra).ok_or_else(broken)?;
+        if other_name(more).is_some_and(|other| other != raw) {
+            return Err(format!("the package has a file with two names: {}", names[names.len() - 1].escape_debug()));
+        }
         if names.len() > MAX_ENTRIES {
             return Err(format!("the package has more than {MAX_ENTRIES} files"));
         }
         at += HEADER + name + extra + comment;
     }
     Ok(names)
+}
+
+/// The name an entry's extra fields give it in place of its own (Info-ZIP's Unicode Path: a version, a
+/// checksum, the name), which the reader goes by.
+fn other_name(mut extra: &[u8]) -> Option<&[u8]> {
+    while let [a, b, c, d, rest @ ..] = extra {
+        let (field, after) = rest.split_at_checked(usize::from(u16::from_le_bytes([*c, *d])))?;
+        if u16::from_le_bytes([*a, *b]) == 0x7075 {
+            return field.get(5..);
+        }
+        extra = after;
+    }
+    None
 }
 
 /// No name leads out of the package, and no two are the same file on a disk that ignores case.
@@ -248,32 +265,21 @@ impl Package {
     }
 
     /// Writes the package as the folder `dir`, replacing what is there. Written beside it first and
-    /// moved into place, the old one moved out of it whole, so a failure half way (on Windows, a file
-    /// of the old one that somebody holds) leaves the old plugin, not half of either.
+    /// moved into place, the old one set aside whole, never half of either. Which of the two stays
+    /// is the caller's to settle (`Store::settle`), after a failure here too.
     pub fn write_to(&self, dir: &Path) -> Result<(), String> {
         let parent = dir.parent().ok_or("no plugins folder")?;
         let err = |e: std::io::Error| format!("writing the plugin: {e}");
         std::fs::create_dir_all(parent).map_err(err)?;
-        let staging = parent.join(format!(".incoming-{}-{}", self.manifest.id, std::process::id()));
+        let staging = parent.join(format!("{}{}-{}", disk::INCOMING, self.manifest.id, std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
-        let written = (|| {
-            for (name, bytes) in &self.files {
-                let file = staging.join(name);
-                std::fs::create_dir_all(file.parent().unwrap_or(&staging))?;
-                std::fs::write(file, bytes)?;
-            }
-            let old = disk::set_aside(dir)?;
-            disk::rename(&staging, dir).inspect_err(|_| {
-                if let Some(old) = &old {
-                    let _ = disk::rename(old, dir);
-                }
-            })
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
+        for (name, bytes) in &self.files {
+            let file = staging.join(name);
+            std::fs::create_dir_all(file.parent().unwrap_or(&staging)).map_err(err)?;
+            std::fs::write(file, bytes).map_err(err)?;
         }
-        disk::sweep(parent);
-        written.map_err(err)
+        disk::set_aside(dir).map_err(err)?;
+        disk::rename(&staging, dir).map_err(err)
     }
 }
 
@@ -363,6 +369,9 @@ pub(crate) mod tests {
         second.write_to(&dir).unwrap();
         assert_eq!(Package::read_dir(&dir, false).unwrap(), second);
         assert!(!dir.join("locales").exists());
+        let aside = disk::asides(&root);
+        assert_eq!(Package::read_dir(&aside[0].1, false).unwrap(), first, "the one before is kept until it is known which stays");
+        disk::sweep(&root);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -409,6 +418,40 @@ pub(crate) mod tests {
         assert!(refused(&[("locales/pt-BR.json", b"{}"), ("locales/pt-br.json", b"{}")]).contains("twice"));
         let twice = renamed(zip_of(&[("plugin.json", MANIFEST.as_bytes()), ("main.js", b"1"), ("nain.js", b"2")]), "nain.js", "main.js");
         assert!(Package::read_zip(&twice).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn an_entry_with_a_second_name_is_refused() {
+        let with = |other: &[u8]| {
+            let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let mut add = |name: &str, bytes: &[u8], other: Option<&[u8]>| {
+                let mut options = zip::write::FullFileOptions::default();
+                if let Some(other) = other {
+                    // The writer takes the checksum of no name; the name's own is put in below.
+                    let field = [&[1, 0, 0, 0, 0], other].concat();
+                    options.add_extra_data(0x7075, field.into_boxed_slice(), true).unwrap();
+                }
+                out.start_file(name, options).unwrap();
+                out.write_all(bytes).unwrap();
+            };
+            add("plugin.json", MANIFEST.as_bytes(), None);
+            add("main.js", b"1", None);
+            add("extra.js", b"2", Some(other));
+            let mut zip = out.finish().unwrap().into_inner();
+            let mut crc = flate2::Crc::new();
+            crc.update(b"extra.js");
+            let (made, right) = ([&[1, 0, 0, 0, 0], other].concat(), [&[1], &crc.sum().to_le_bytes()[..], other].concat());
+            for at in 0..zip.len() - made.len() {
+                if zip[at..at + made.len()] == made {
+                    zip[at..at + made.len()].copy_from_slice(&right);
+                }
+            }
+            assert!(zip::ZipArchive::new(std::io::Cursor::new(&zip)).is_ok());
+            Package::read_zip(&zip)
+        };
+        assert!(with(b"main.js").unwrap_err().contains("two names"));
+        assert!(with(b"notes.js").unwrap_err().contains("two names"));
+        assert_eq!(with(b"extra.js").unwrap().script(), "1");
     }
 
     #[test]
