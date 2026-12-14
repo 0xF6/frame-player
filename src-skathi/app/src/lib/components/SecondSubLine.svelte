@@ -24,7 +24,7 @@
     type LinePlace,
   } from '$lib/second-line';
   import { bars } from '$lib/bars.svelte';
-  import { subShift } from '$lib/sub-shift.svelte';
+  import { noteDrop, subShift } from '$lib/sub-shift.svelte';
   import { secondSub, secondTrack, setSecondPlace } from '$lib/tracks.svelte';
   import SubHandle from './SubHandle.svelte';
 
@@ -33,16 +33,32 @@
   const shown = $derived(secondSub.shown && !playback.remote && secondTrack() !== undefined);
   const windowH = $derived(bars.windowPx || window.innerHeight);
 
+  /// How tall the line may be, in CSS pixels; 0 until sublines.lua has measured, and then the line only
+  /// goes over a bar in the window's lower part.
+  const need = $derived.by(() => {
+    const room = subShift.room;
+    if (!room) return 0;
+    const place = secondSub.place;
+    const one = room.one * windowH;
+    // Dropped there, and one line is still clear there: a larger text may have outgrown it.
+    const dropped =
+      place !== null &&
+      subShift.dropOf('second') === place.y &&
+      placeInForce(place, windowH, chrome.topBarPx, subShift.band, one, true).y === place.y;
+    return dropped ? one : room.two * windowH;
+  });
+  const controls = $derived(subShift.enabled && (need > 0 || bars.low) ? subShift.band : null);
+
   /// The viewer's place, clear of the bars while they are up.
   const inForce = $derived(
     placeInForce(
       secondSub.place ?? defaultPlace(subShift.marginY),
       windowH,
       chrome.topBarPx,
-      bars.floor,
+      controls,
+      need,
       // Out of the bars' way at once, back only once they have faded.
       !subShift.faded,
-      subShift.enabled,
     ),
   );
 
@@ -112,9 +128,12 @@
     snapped = next.snapped;
   }
 
-  function end(moved: boolean) {
+  function end(moved: boolean, released: boolean) {
     if (moved && draft) {
       setSecondPlace(draft);
+      const one = (subShift.room?.one ?? 0) * windowH;
+      const kept = placeInForce(draft, windowH, chrome.topBarPx, subShift.band, one, true);
+      noteDrop('second', released && one > 0 && kept.y === draft.y ? draft.y : null);
       held = draft;
     }
     drag = null;
