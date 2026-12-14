@@ -115,6 +115,14 @@ fn mpv_log_dir() -> PathBuf {
 
 static ROTATED: std::sync::Once = std::sync::Once::new();
 
+/// What the last run left readable of a plugin's film, because it was ended before its own last
+/// blanking, is blanked: once, before anything of this run is written to the log or marked in it. Asked
+/// for at every start, not only where something is played (the first list of the plugins).
+pub fn blank_last_run() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| close_in(&mpv_log_dir()));
+}
+
 /// Where mpv writes its log for this session: `logs/mpv.log` in the cache folder, which is worth
 /// nothing after the session. The first call of a process keeps last session's file as
 /// `mpv.prev.log` (mpv truncates the file it opens); a later one (the page reloaded) leaves the
@@ -123,9 +131,8 @@ pub fn mpv_log_path() -> Result<String, String> {
     let dir = mpv_log_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join("mpv.log");
+    blank_last_run();
     ROTATED.call_once(|| {
-        // The last run was ended before its own last blanking.
-        close_in(&dir);
         if path.exists() {
             let _ = std::fs::rename(&path, dir.join("mpv.prev.log"));
         }
@@ -216,10 +223,13 @@ const PRIVATE_FROM: &str = "mpv.private-from";
 /// knew of, so neither the film nor the server of a line can be told: the addresses of other films
 /// opened after a plugin's in the same session go as well.
 pub fn plugin_film_opens() {
+    // Before the mark of this run: mpv is started for its first film after this, and the last run's mark goes then.
+    blank_last_run();
     mark_in(&mpv_log_dir());
 }
 
 fn mark_in(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
     let mark = dir.join(PRIVATE_FROM);
     if !mark.exists() {
         let from = std::fs::metadata(dir.join("mpv.log")).map_or(0, |m| m.len());
@@ -239,8 +249,14 @@ fn close_in(dir: &Path) {
     }
 }
 
-/// Where `values` stand in `text`, and every `http:` and `https:` address from `from` on, as byte
-/// ranges. An address goes to the end of its line: one in a playlist may have a space or a quote in it.
+/// What a plugin's film carries that can be told without knowing it, each to the end of its line: an
+/// address (one in a playlist may have a space or a quote in it), the cookies (`film_cookies` gives them as
+/// a `hex:` address, and FFmpeg has them as `name=value; path=…`, a line each) and the headers, which
+/// mpv writes as an option's value and hands to FFmpeg as one.
+const PRIVATE: [&[u8]; 6] = [b"http://", b"https://", b"hex://", b"; path=", b"http-header-fields", HEADERS];
+const HEADERS: &[u8] = b"AVOption headers";
+
+/// Where `values` stand in `text`, and what is private of itself ([`PRIVATE`]) from `from` on, as byte ranges.
 fn private_ranges(text: &[u8], values: &[String], from: usize) -> Vec<std::ops::Range<usize>> {
     let mut found = Vec::new();
     // A word this short is in any log.
@@ -254,10 +270,21 @@ fn private_ranges(text: &[u8], values: &[String], from: usize) -> Vec<std::ops::
     let starts = |at: usize, word: &[u8]| text[at..].get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word));
     let mut at = from.min(text.len());
     while at < text.len() {
-        if starts(at, b"http://") || starts(at, b"https://") {
+        if PRIVATE.iter().any(|word| starts(at, word)) {
             let end = text[at..].iter().position(|b| matches!(b, b'\r' | b'\n')).map_or(text.len(), |n| at + n);
-            found.push(at..end);
+            // A cookie's name and value stand before its path.
+            let start = if text[at] == b';' { text[from..at].iter().rposition(|b| b.is_ascii_whitespace()).map_or(from, |n| from + n + 1) } else { at };
+            found.push(start..end);
             at = end;
+            // The headers but the first have a line each, and the last of them a line with the quote alone.
+            while starts(start, HEADERS) && at < text.len() {
+                let line = at + 1..text[at + 1..].iter().position(|b| *b == b'\n').map_or(text.len(), |n| at + 1 + n);
+                if text[line.clone()].trim_ascii_end().ends_with(b"] '") {
+                    break;
+                }
+                at = line.end;
+                found.push(line);
+            }
         }
         at += 1;
     }
@@ -374,10 +401,15 @@ mod tests {
         mark_in(&dir);
         let mut text = std::fs::read_to_string(&log).unwrap();
         text.push_str("Opening https://films.example.com/last.ts\n");
+        // Ended before the first blanking, nobody knows the values any more.
+        text.push_str("Setting option 'http-header-fields' = 'X-Token: abcd' (flags = 16)\nSetting option 'cookies-file' = 'hex://61626364' (flags = 16)\nCould not set AVOption cookies='sid=dcba; path=/; domain=a.org\n[lavf] sid=dcba; path=/; domain=b.org\n[lavf] Could not set AVOption headers='X-A: dcba\r\n[lavf] X-B: 'dcba'\r\n[lavf] '\nOpening done\n");
         std::fs::write(&log, text).unwrap();
         close_in(&dir);
         let after = std::fs::read_to_string(&log).unwrap();
-        assert!(after.contains("own.example.com") && !after.contains("last.ts") && !dir.join(PRIVATE_FROM).exists());
+        assert!(after.contains("own.example.com") && after.ends_with("\nOpening done\n") && !dir.join(PRIVATE_FROM).exists(), "{after}");
+        for gone in ["last.ts", "abcd", "61626364", "dcba"] {
+            assert!(!after.contains(gone), "{gone}: {after}");
+        }
     }
 
     #[test]

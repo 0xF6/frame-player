@@ -144,6 +144,7 @@ impl PluginsModule {
         let store = page_only(&caller)?;
         static SWEPT: Once = Once::new();
         SWEPT.call_once(|| {
+            crate::logs::blank_last_run();
             store.tidy();
             sweep_partitions(&store);
         });
