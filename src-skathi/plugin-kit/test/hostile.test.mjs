@@ -31,6 +31,18 @@ test('the hostile plugin loads, packs, and its batches are stopped by the player
     };
     if (fault) assert.throws(read, (e) => fault.test(e.fault), name);
     else read();
+    // Cards are drawn in a grid alone, and the page is to have them to draw.
+    tree.commit();
+    if (name === 'ops-most-nodes') assert.deepEqual([tree.dropped.size, tree.root.kids[0].kids.length], [0, 4 * 2490]);
   }
+  sent.length = 0;
+  globalThis.postMessage = (message) => {
+    if (sent.push(message) === 3) throw new Error('enough');
+  };
+  await assert.rejects(plugin.fpMount(1, { kind: 'search', query: 'ops-churn' }), /enough/);
+  const churned = new page.UiTree(() => true, () => true);
+  sent.forEach(({ b }, i) => page.readBatch(b, i + 1, churned));
+  churned.commit();
+  assert.deepEqual([churned.dropped.size, churned.root.kids[0].kids.length], [0, 400]);
   assert.equal({}.x, undefined, 'a prop called __proto__ is a prop');
 });

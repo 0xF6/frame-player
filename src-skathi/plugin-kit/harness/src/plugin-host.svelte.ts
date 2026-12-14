@@ -22,7 +22,7 @@ class Harness {
   errors: { message: string; stack: string; fatal: boolean }[] = [];
   exits: unknown[] = [];
   posted: { at: number; e: string }[] = [];
-  store: Record<string, string> = {};
+  store: Record<'local' | 'synced', Record<string, string>> = { local: {}, synced: {} };
   kept: Record<string, string> = {};
   granted: string[] = [];
   target: HTMLElement | null = null;
@@ -34,7 +34,7 @@ class Harness {
   #start: { from: string; level: keyof typeof LEVELS; target: Target; locale: string } | null = null;
 
   /** Takes a built plugin from `from`, starts it and draws `target`. */
-  async run(from: string, level: keyof typeof LEVELS, target: Target, locale = 'en') {
+  async run(from: string, level: keyof typeof LEVELS, target: Target, locale = 'en', granted?: string) {
     await this.stop();
     this.#start = { from, level, target, locale };
     const times: Record<string, number> = {};
@@ -66,7 +66,7 @@ class Harness {
     await isolate.define('plugin', source);
     this.#plugin = await isolate.import('plugin');
     lap('imported');
-    await this.#plugin.call('fpStart', { locale, strings, appVersion: '2.0.0', api: 1, synced: false, capabilities: manifest.permissions.map((p) => p.name) });
+    await this.#plugin.call('fpStart', { locale, strings, appVersion: '2.0.0', api: 1, synced: false, capabilities: manifest.permissions.map((p) => p.name), origins: [...this.granted], ...(granted ? { granted } : {}) });
     lap('started');
     await this.mount(target);
     lap('mounted');
@@ -85,17 +85,18 @@ class Harness {
         if (this.granted.includes(url)) return true;
         this.granted = [...this.granted, url];
         const again = this.#start!;
-        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale), 0);
+        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale, url), 0);
         return new Promise<boolean>(() => {});
       },
     };
   }
 
   #native() {
+    const of = (synced: boolean) => this.store[synced ? 'synced' : 'local'];
     return {
-      storeAll: () => ({ ...this.store }),
-      storeSet: (_: boolean, key: string, value: string) => void (this.store[key] = value),
-      storeRemove: (_: boolean, key: string) => void delete this.store[key],
+      storeAll: (synced: boolean) => ({ ...of(synced) }),
+      storeSet: (synced: boolean, key: string, value: string) => void (of(synced)[key] = value),
+      storeRemove: (synced: boolean, key: string) => void delete of(synced)[key],
       secretGet: (key: string) => this.kept[key] ?? null,
       secretSet: (key: string, value: string) => void (this.kept[key] = value),
       secretRemove: (key: string) => void delete this.kept[key],

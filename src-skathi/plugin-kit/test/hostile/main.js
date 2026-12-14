@@ -33,6 +33,8 @@ const batch = (seq, names, words, magic = MAGIC) => Uint32Array.from([magic, seq
 const ops = (s, b) => post({ t: 'ops', s, b }, [b]);
 const element = (id, name = 0, parent = 1, before = 0) => [head(OP.element, 0, name), id, parent, before];
 const title = (id, text, name = 1) => [head(OP.prop, 4, name), id, ...string(text)];
+/** Node 2, for the cards to stand in: a card elsewhere is not drawn. The names 2 and 3 are `fp-grid` and `label`. */
+const grid = () => [...element(2, 2), ...title(2, 'All', 3)];
 
 // Each is given the number of the surface the search opened.
 const ATTACKS = {
@@ -102,17 +104,20 @@ const ATTACKS = {
     ])),
   // Allowed, and as heavy as it may be: the page has to stay answering.
   'ops-most-nodes': (s) => {
-    for (let b = 0; b < 4; b++) ops(s, batch(b + 1, ['fp-card', 'title'], Array.from({ length: 2490 }, (_, i) => [...element(b * 2490 + i + 2), ...title(b * 2490 + i + 2, `A film ${i}`)]).flat()));
+    for (let b = 0; b < 4; b++) {
+      const cards = Array.from({ length: 2490 }, (_, i) => [...element(b * 2490 + i + 3, 0, 2), ...title(b * 2490 + i + 3, `A film ${i}`)]);
+      ops(s, batch(b + 1, ['fp-card', 'title', 'fp-grid', 'label'], [...(b ? [] : grid()), ...cards.flat()]));
+    }
   },
   'ops-most-shelf': (s) => ops(s, batch(1, ['fp-shelf', 'title', 'fp-card'], [...element(2), ...title(2, 'All'), ...Array.from({ length: 9000 }, (_, i) => [...element(i + 3, 2, 2), ...title(i + 3, `A film ${i}`)]).flat()])),
   'ops-long-strings': (s) => ops(s, batch(1, ['fp-text'], Array.from({ length: 30 }, (_, i) => [...element(i * 2 + 2), head(OP.text), i * 2 + 3, i * 2 + 2, 0, ...string('Ẃ̂̃'.repeat(8192))]).flat())),
   'ops-churn': async (s) => {
     // The whole page thrown away and drawn again, as often as the timer allows.
-    let id = 2;
+    let id = 3;
     for (let seq = 1; ; seq++) {
-      const words = seq > 1 ? Array.from({ length: 400 }, (_, i) => [head(OP.remove), id - 400 + i]).flat() : [];
-      for (let i = 0; i < 400; i++) words.push(...element(id), ...title(id++, `Film ${seq} ${i}`));
-      ops(s, batch(seq, ['fp-card', 'title'], words));
+      const words = seq > 1 ? Array.from({ length: 400 }, (_, i) => [head(OP.remove), id - 400 + i]).flat() : grid();
+      for (let i = 0; i < 400; i++) words.push(...element(id, 0, 2), ...title(id++, `Film ${seq} ${i}`));
+      ops(s, batch(seq, ['fp-card', 'title', 'fp-grid', 'label'], words));
       await wait(0);
     }
   },
