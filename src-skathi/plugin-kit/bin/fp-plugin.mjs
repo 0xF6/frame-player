@@ -76,9 +76,20 @@ try {
       // An editor writes a file in several steps: after the last of them.
       timer = setTimeout(() => (running = running.then(() => intoFolder(true).catch(problems))), 60);
     };
-    for (const part of ['src', 'locales', 'plugin.json']) {
-      if (existsSync(join(dir, part))) watch(join(dir, part), { recursive: part !== 'plugin.json' }, again);
-    }
+    const folders = new Map();
+    const follow = (name) => {
+      folders.get(name)?.close();
+      folders.delete(name);
+      // An error is a folder that went: the plugin's own folder tells when there is another.
+      if (existsSync(join(dir, name))) folders.set(name, watch(join(dir, name), { recursive: true }, again).on('error', () => {}));
+    };
+    // The plugin's folder itself, for what is made or replaced in it: a watch on a file ends with that file.
+    watch(dir, (_, name) => {
+      if (name === 'src' || name === 'locales') follow(name);
+      else if (name !== 'plugin.json') return;
+      again();
+    });
+    for (const name of ['src', 'locales']) follow(name);
   }
 } catch (error) {
   problems(error);

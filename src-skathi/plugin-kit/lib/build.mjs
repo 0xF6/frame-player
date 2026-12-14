@@ -17,7 +17,9 @@ const OWN = {
   '@frameplayer/plugin/host': guest('host.js'),
   '@frameplayer/plugin/renderer': guest('renderer.js'),
 };
-const MAX_SCRIPT = 4 * 1024 * 1024;
+/** What the player reads of each file of a package, in KiB (`src/plugins/package.rs`); of any other, a locale's. */
+const MAX_KIB = { 'main.js': 4096, 'plugin.json': 64 };
+const MAX_LOCALE_KIB = 256;
 /**
  * The notices of everybody's code in the bundle that is not the author's: the kit's and each package's, Svelte's
  * first among them. Their licences ask for it in every copy. At the end, so that no line of the map moves.
@@ -195,7 +197,7 @@ function readManifest(dir, dev) {
   }
   const { errors, warnings } = checkManifest(manifest, { dev });
   const texts = readLocales(dir);
-  for (const ask of Array.isArray(manifest.permissions) ? manifest.permissions : []) {
+  for (const ask of Array.isArray(manifest?.permissions) ? manifest.permissions : []) {
     if (ask?.reason && !Object.hasOwn(texts.locales.en ?? {}, ask.reason)) errors.push(`the reason of "${ask.name}" is the key "${ask.reason}", which locales/en.json does not have`);
   }
   return { manifest, locales: texts.locales, errors: [...errors, ...texts.errors], warnings: [...warnings, ...texts.warnings] };
@@ -243,7 +245,6 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   warnings.push(...result.warnings.map(line));
   const script = result.outputFiles.find((f) => f.path.endsWith('main.js'));
   const map = result.outputFiles.find((f) => f.path.endsWith('main.js.map'));
-  if (script.contents.length > MAX_SCRIPT) throw new BuildError([`main.js is ${(script.contents.length / 1048576).toFixed(1)} MiB; the player takes 4`]);
 
   // esbuild names each file over its code, by its way from the plugin's folder: a package would tell where
   // on its author's disk the kit lies, and be other bytes from another folder. The lines stay, for the map.
@@ -259,6 +260,11 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   }
   const files = { 'plugin.json': Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), 'main.js': Buffer.from(code) };
   for (const [lang, texts] of Object.entries(locales)) files[`locales/${lang}.json`] = Buffer.from(`${JSON.stringify(texts, null, 2)}\n`);
+  const over = Object.entries(files).flatMap(([name, { length }]) => {
+    const max = MAX_KIB[name] ?? MAX_LOCALE_KIB;
+    return length > max * 1024 ? [`${name} is ${Math.ceil(length / 1024)} KiB, and the player takes ${max}`] : [];
+  });
+  if (over.length) throw new BuildError(over);
   return { manifest, files, map: Buffer.from(map.contents), warnings };
 }
 

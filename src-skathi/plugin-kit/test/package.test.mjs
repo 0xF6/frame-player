@@ -1,7 +1,8 @@
 // The package: what goes in, that it is the same bytes each time, and what is refused.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { build, BuildError, pack } from '../lib/build.mjs';
 import { folder } from './run.mjs';
@@ -30,6 +31,22 @@ test('a manifest that is not right is refused with what is wrong', async () => {
   await refused(Section, { hosts: ['*'] }, /hosts/);
   await refused(Section, { permissions: [{ name: 'everything' }] }, /everything/);
   await refused(Section, { sections: ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, title: id })) }, /sections/);
+});
+
+test('a manifest that is no object is said to be wrong, as every other', async () => {
+  const dir = folder(Section);
+  writeFileSync(join(dir, 'plugin.json'), 'null');
+  await assert.rejects(build(dir), (e) => e instanceof BuildError && /not an object/.test(e.message));
+});
+
+test('a file the player would not read for its length is refused, measured as it is written', async () => {
+  const texts = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`k${i}`, 'x'.repeat(1500)]));
+  await refused({ ...Section, 'locales/en.json': JSON.stringify(texts) }, {}, /locales\/en\.json is \d+ KiB, and the player takes 256/);
+  const sized = (n) => ({ 'src/Section.svelte': `<script>const big = '${'x'.repeat(n)}';</script><fp-text>{big.length}</fp-text>` });
+  const empty = (await build(folder(sized(1)), { minify: false })).files['main.js'].length;
+  // Four MiB with the notices at its end, and less without them.
+  await build(folder(sized(4096 * 1024 - empty)));
+  await refused(sized(4096 * 1024 - empty + 100), {}, /main\.js is 4097 KiB, and the player takes 4096/);
 });
 
 test('the script carries the notices of the kit and of Svelte, and the kit ships its own', async () => {
