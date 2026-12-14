@@ -128,9 +128,10 @@ async fn dial(access: &Access, url: &Url) -> Result<TcpStream, String> {
 struct Tickets {
     /// The plugin's pictures, by ticket. The record is asked again at each.
     pictures: HashMap<String, String>,
-    /// A film, by ticket: whose it is and what that plugin could reach when it was opened. A film goes on
-    /// when its plugin is switched off under it.
-    films: VecDeque<(String, String, Access)>,
+    /// A film, by ticket: whose it is, and where that plugin's record is asked at each connection
+    /// ([`Store::film_access`]). An address the viewer took back is refused from then on, the others are
+    /// not, and a film goes on when its plugin is switched off under it.
+    films: VecDeque<(String, String, Store)>,
     /// What was refused, by plugin, for its author: hosts and reasons, no whole address.
     notes: HashMap<String, VecDeque<String>>,
 }
@@ -184,21 +185,24 @@ pub fn film(store: &Store, id: &str) -> Result<String, String> {
     if std::env::var_os("no_proxy").is_some_and(|v| !v.is_empty()) {
         return Err("the player was started with NO_PROXY set: a plugin's film cannot be held to its addresses".into());
     }
-    let access = store.allowed(id, Permission::Net)?.access();
+    store.allowed(id, Permission::Net)?;
     let port = port()?;
     let ticket = word();
     let mut all = tickets();
     if all.films.len() >= FILMS {
         all.films.pop_front();
     }
-    all.films.push_back((ticket.clone(), id.to_string(), access));
+    all.films.push_back((ticket.clone(), id.to_string(), store.clone()));
     Ok(format!("http://film:{ticket}@127.0.0.1:{port}"))
 }
 
-/// A removed plugin's tickets and pictures go with it; a film of it that plays goes on.
+/// A removed plugin's tickets and pictures go with it: a film of it that plays gets no new connection.
 pub fn forget(id: &str) {
-    tickets().pictures.retain(|_, of| of != id);
-    tickets().notes.remove(id);
+    let mut all = tickets();
+    all.pictures.retain(|_, of| of != id);
+    all.films.retain(|(_, of, _)| of != id);
+    all.notes.remove(id);
+    drop(all);
     kept().drop_of(id);
 }
 
@@ -293,15 +297,15 @@ async fn serve(mut stream: TcpStream) {
 
 // ---- Films: the proxy ----
 
-fn film_ticket(head: &Head) -> Option<(String, Access)> {
+fn film_ticket(head: &Head) -> Option<(String, Store)> {
     let given = head.value("proxy-authorization")?.strip_prefix("Basic ")?.trim();
     let pair = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(given).ok()?).ok()?;
     let ticket = pair.strip_prefix("film:")?;
-    tickets().films.iter().find(|(t, ..)| t == ticket).map(|(_, id, access)| (id.clone(), access.clone()))
+    tickets().films.iter().find(|(t, ..)| t == ticket).map(|(_, id, store)| (id.clone(), store.clone()))
 }
 
 async fn serve_film(mut stream: TcpStream, head: &Head) {
-    let Some((id, access)) = film_ticket(head) else {
+    let Some((id, store)) = film_ticket(head) else {
         // FFmpeg sends the ticket only once it is asked for it.
         return say(&mut stream, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"film\"\r\n").await;
     };
@@ -310,7 +314,13 @@ async fn serve_film(mut stream: TcpStream, head: &Head) {
     let Some(url) = Url::parse(&address).ok().filter(|u| tunnel || u.scheme() == "http") else {
         return say(&mut stream, "400 Bad Request", "").await;
     };
-    let mut server = match dial(&access, &url).await {
+    let of = id.clone();
+    let access = crate::net_runtime::spawn_blocking(move || store.film_access(&of)).await.map_err(|e| e.to_string()).and_then(|access| access);
+    let dialled = match access {
+        Ok(access) => dial(&access, &url).await,
+        Err(why) => Err(why),
+    };
+    let mut server = match dialled {
         Ok(server) => server,
         Err(why) => {
             note(&id, format!("a film was not opened: {why}"));
@@ -355,7 +365,11 @@ fn forwarded(head: &Head, url: &Url) -> String {
 struct Picture {
     kind: &'static str,
     bytes: Arc<[u8]>,
+    /// Every address it was asked of, with the cookies that went there.
+    way: Arc<[Hop]>,
 }
+
+type Hop = (Url, Option<String>);
 
 #[derive(Default)]
 struct Kept {
@@ -378,9 +392,9 @@ impl Kept {
     }
 
     fn put(&mut self, id: &str, address: &str, picture: Picture) {
-        // Two cards of one picture were fetched at once.
-        if self.get(id, address).is_some() {
-            return;
+        // Two cards of one picture were fetched at once, or the one kept is no longer the plugin's to see.
+        if let Some(at) = self.pictures.iter().position(|(of, a, ..)| of == id && a == address) {
+            self.size -= self.pictures.remove(at).map_or(0, |old| old.2.bytes.len());
         }
         self.size += picture.bytes.len();
         self.pictures.push_back((id.to_string(), address.to_string(), picture, Instant::now()));
@@ -439,19 +453,26 @@ fn own_cookies(id: &str, address: &str) -> Option<String> {
     skathi::isolate_partition(id).ok()?.cookies.header_for(address)
 }
 
+async fn cookies_for(id: &str, url: &Url, jar: Jar) -> Option<String> {
+    let (of, at) = (id.to_string(), url.to_string());
+    crate::net_runtime::spawn_blocking(move || jar(&of, &at)).await.ok().flatten()
+}
+
 /// The picture at `address`, every hop of the way asked of `access`.
 async fn fetch_picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
     static AT_ONCE: Semaphore = Semaphore::const_new(PICTURES_AT_ONCE);
     let _turn = AT_ONCE.acquire().await.map_err(|e| e.to_string())?;
     let mut url = Url::parse(address).map_err(|e| format!("not an address: {e}"))?;
     let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
+    let mut way = Vec::new();
     for _ in 0..MAX_HOPS {
         access.check(&url)?;
         let mut request = client()?.get(url.clone()).header("accept", "image/*");
-        let (of, at) = (id.to_string(), url.to_string());
-        if let Ok(Some(cookies)) = crate::net_runtime::spawn_blocking(move || jar(&of, &at)).await {
+        let cookies = cookies_for(id, &url, jar).await;
+        if let Some(cookies) = &cookies {
             request = request.header("cookie", cookies);
         }
+        way.push((url.clone(), cookies));
         // Without the address: reqwest's own words carry it whole.
         let mut answer = request.send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
         if answer.status().is_redirection() {
@@ -473,7 +494,7 @@ async fn fetch_picture(access: &Access, id: &str, address: &str, jar: Jar) -> Re
         if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(format!("a picture of {} is {width}x{height}", host(&url)));
         }
-        return Ok(Picture { kind, bytes: bytes.into() });
+        return Ok(Picture { kind, bytes: bytes.into(), way: way.into() });
     }
     Err(format!("{} leads on and on", host(&url)))
 }
@@ -534,7 +555,7 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
         Ok(access) => picture(&access, &id, &address, own_cookies).await,
         Err(why) => Err(why),
     };
-    let Picture { kind, bytes } = match picture {
+    let Picture { kind, bytes, .. } = match picture {
         Ok(picture) => picture,
         Err(why) => {
             note(&id, format!("a picture was not shown: {why}"));
@@ -548,11 +569,19 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
     }
 }
 
-/// One kept, or fetched and kept. What is kept is still only for an address the plugin may reach now.
+/// One kept, or fetched and kept. What is kept is given out only while the whole way to it is the one it
+/// would be fetched by now: every address still the plugin's, with the same cookies. A sign-out, another
+/// account or an address taken back asks the server anew.
 async fn picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
-    access.check(&Url::parse(address).map_err(|e| format!("not an address: {e}"))?)?;
-    if let Some(found) = kept().get(id, address) {
-        return Ok(found);
+    let found = kept().get(id, address);
+    if let Some(found) = found {
+        let mut same = true;
+        for (url, cookies) in found.way.iter() {
+            same = same && access.check(url).is_ok() && cookies_for(id, url, jar).await == *cookies;
+        }
+        if same {
+            return Ok(found);
+        }
     }
     let found = fetch_picture(access, id, address, jar).await?;
     kept().put(id, address, found.clone());
@@ -677,11 +706,31 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
+    #[tokio::test]
+    async fn a_kept_picture_is_given_out_only_by_the_way_it_came() {
+        static ACCOUNT: AtomicUsize = AtomicUsize::new(1);
+        let jar: Jar = |_, _| Some(ACCOUNT.load(Ordering::SeqCst)).filter(|a| *a > 0).map(|a| format!("session={a}"));
+        let sized = |side: u8| [&PNG[..19], &[side], &PNG[20..]].concat();
+        let (second, second_asked) = server(move |head| if head.contains("session=1") { answer("200 OK", "", &sized(1)) } else if head.contains("session=2") { answer("200 OK", "", &sized(2)) } else { answer("403 Forbidden", "", b"") }).await;
+        let to = second.clone();
+        let (first, _) = server(move |_| answer("302 Found", &format!("Location: {to}/poster.png\r\n"), b"")).await;
+        let (both, address) = (granted(&[&first, &second]), format!("{first}/poster"));
+        let get = |access: Access| { let address = address.clone(); async move { picture(&access, "org.example.way", &address, jar).await.map(|p| p.bytes[19]) } };
+        assert_eq!((get(both.clone()).await, get(both.clone()).await), (Ok(1), Ok(1)));
+        assert_eq!(second_asked.load(Ordering::SeqCst), 1);
+        ACCOUNT.store(2, Ordering::SeqCst);
+        assert_eq!((get(both.clone()).await, get(both.clone()).await), (Ok(2), Ok(2)), "another account's is its own, and is kept");
+        assert_eq!(second_asked.load(Ordering::SeqCst), 2);
+        assert!(get(granted(&[&first])).await.is_err(), "where it led is no longer the plugin's");
+        ACCOUNT.store(0, Ordering::SeqCst);
+        assert!(get(both).await.unwrap_err().contains("403"), "signed out");
+    }
+
     #[test]
     fn what_is_kept_has_an_end() {
         let mut kept = Kept::default();
         for n in 0..20 {
-            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into() });
+            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into(), way: [].into() });
         }
         assert_eq!((kept.pictures.len(), kept.size), (8, KEPT_BYTES));
         kept.drop_of("a");
@@ -697,13 +746,40 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// A plugin on, granted `origins`, and a ticket for a film of it.
+    fn film_of(id: &str, origins: &[&str]) -> (Store, std::path::PathBuf, String) {
+        let (store, dir) = super::super::tests::store(id);
+        super::super::tests::running(&store, &dir, id, true, r#"[{"name":"net"}]"#);
+        origins.iter().for_each(|o| drop(store.grant_origin(id, o).unwrap()));
+        let proxy = film(&store, id).unwrap();
+        let ticket = proxy.strip_prefix("http://film:").unwrap().split('@').next().unwrap().to_string();
+        (store, dir, ticket)
+    }
+
+    #[tokio::test]
+    async fn a_film_outlives_the_switch_and_not_the_address_taken_back_or_the_plugin() {
+        let (kept, _) = server(|_| answer("200 OK", "", b"film")).await;
+        let (taken, _) = server(|_| answer("200 OK", "", b"film")).await;
+        let id = "org.example.outlives";
+        let (store, dir, ticket) = film_of(id, &[&kept, &taken]);
+        let port = port().unwrap();
+        let ask = |origin: &str| { let (ticket, request) = (ticket.clone(), format!("GET {origin}/a.ts HTTP/1.1")); async move { through(port, Some(&ticket), &request).await[..12].to_string() } };
+        assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 200".into()));
+        store.set_enabled(id, false, "").unwrap();
+        assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 200".into()));
+        store.revoke_origin(id, &taken).unwrap();
+        assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 403".into()));
+        store.remove(id).unwrap();
+        assert_eq!(ask(&kept).await, "HTTP/1.1 407");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_film_s_requests_reach_its_plugin_s_servers_and_no_others() {
         let (own, _) = server(|head| answer("200 OK", "", head.as_bytes())).await;
         let (other, other_asked) = server(|_| answer("200 OK", "", b"home")).await;
         let port = port().unwrap();
-        let ticket = word();
-        tickets().films.push_back((ticket.clone(), "org.example.film".into(), granted(&[&own])));
+        let (_, dir, ticket) = film_of("org.example.film", &[&own]);
         let host = |origin: &str| origin.trim_start_matches("http://").to_string();
 
         let got = through(port, Some(&ticket), &format!("GET {own}/a.mp4?x=1 HTTP/1.1\r\nHost: {}", host(&own))).await;
@@ -730,15 +806,14 @@ mod tests {
         let notes = take_notes("org.example.film");
         assert!(!notes.is_empty() && notes.iter().all(|n| !n.contains("a.mp4")));
         assert!(take_notes("org.example.film").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_tunnel_is_one_to_the_server_named() {
         let (own, _) = server(|_| answer("200 OK", "", b"inside")).await;
         let port = port().unwrap();
-        let ticket = word();
-        let secure = own.replace("http://", "https://");
-        tickets().films.push_back((ticket.clone(), "org.example.tunnel".into(), granted(&[&secure])));
+        let (_, dir, ticket) = film_of("org.example.tunnel", &[&own.replace("http://", "https://")]);
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let pass = base64::engine::general_purpose::STANDARD.encode(format!("film:{ticket}"));
         stream.write_all(format!("CONNECT {} HTTP/1.1\r\nProxy-Authorization: Basic {pass}\r\n\r\n", own.trim_start_matches("http://")).as_bytes()).await.unwrap();
@@ -749,6 +824,7 @@ mod tests {
         let mut out = Vec::new();
         stream.read_to_end(&mut out).await.unwrap();
         assert!(out.ends_with(b"inside"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
