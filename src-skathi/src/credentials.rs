@@ -15,8 +15,14 @@
 /// folder of its own (`FPUI_DATA_DIR`: a test run, an isolated development run) files its items
 /// under a service of its own as well, named after that folder, so it never reads or replaces the
 /// installed player's sign-in.
+///
+/// A portable copy's plugins are its own the same way: their list is in its folder, and removing one
+/// there must not take the secret of the same plugin in the installed player. The OpenSubtitles
+/// items keep the name portable copies have filed them under.
 fn service(of: &str) -> String {
-    service_for(of, std::env::var_os("FPUI_DATA_DIR").as_deref())
+    let own = std::env::var_os("FPUI_DATA_DIR")
+        .or_else(|| crate::commands::portable_root().filter(|_| of.starts_with("plugin.")).map(|root| root.as_os_str().to_os_string()));
+    service_for(of, own.as_deref())
 }
 
 fn service_for(of: &str, data_dir: Option<&std::ffi::OsStr>) -> String {
