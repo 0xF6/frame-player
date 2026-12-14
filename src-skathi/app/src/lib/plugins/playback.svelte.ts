@@ -21,7 +21,7 @@ import { opening } from '$lib/open.svelte';
 import { showOsd } from '$lib/osd.svelte';
 import { loadFiles, player } from '$lib/player.svelte';
 
-import { loadOptions, readOpen, withCookies } from './film';
+import { asObject, loadOptions, readOpen, withCookies } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
@@ -230,9 +230,10 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
 
 /**
  * A card of "continue watching" or "recently watched" that is a plugin's film: the plugin is asked
- * to play its key again (`fpOpen`), and answers by opening it as it would from its own page, with an
- * address that is good today. The press on the card is the viewer's gesture. A plugin that is off is
- * not started for it: the card says to switch it on.
+ * to play its key again (`fpOpen`), and answers with the film, at an address that is good today. The
+ * answer is opened by the same rules as a `player.open` of its own, which it may have called instead.
+ * The press on the card is the viewer's gesture. A plugin that is off is not started for it: the card
+ * says to switch it on.
  */
 async function openFilm(ref: string): Promise<void> {
   const film = parsePluginRef(ref);
@@ -255,13 +256,18 @@ async function openFilm(ref: string): Promise<void> {
     const own = ownRecordOf(ref);
     // The start of it took its time: the press still counts from where the plugin hears of it.
     noteGesture(film.plugin);
-    await session.call('fpOpen', [
+    const answered = await session.call('fpOpen', [
       {
         key: film.key,
         ...(film.source ? { source: film.source } : {}),
         resume: own ? { position: own.done ? 0 : own.pos, updatedAt: own.ts, finished: own.done === true } : null,
       },
     ]);
+    const answer = asObject(answered);
+    if (opened !== before) return;
+    if (!answer.url) throw new Error('it answered with no film');
+    // The card is of this film, whatever the plugin calls the one it answers with.
+    await open(pluginById(film.plugin) ?? plugin, { ...answer, key: film.key, source: film.source });
   } catch (e) {
     logLine(film.plugin, 'error', `its film did not open from a card: ${e instanceof Error ? e.message : String(e)}`);
     showOsd(t('plugin.card_failed', { name }));

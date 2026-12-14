@@ -527,6 +527,22 @@ describe('a film of a plugin’s', () => {
     expect(pluginSourceOf(`${FILM}&fresh=1`)?.start).toMatchObject({ pos: 497, resumed: true });
   });
 
+  it('opens from its card the film the plugin answers with, and says so when there is none', async () => {
+    let answer: unknown = { key: 'another', url: `${FILM}&fresh=1`, title: 'A film' };
+    isolator.plugin = () => guest({ fpOpen: (() => answer) as never });
+    await start();
+    await manager.stopAll();
+    forgetGestures();
+    await openPluginRef(`plugin://${ID}/s/1`);
+    expect(opened).toEqual([FILM, `${FILM}&fresh=1`]);
+    expect(pluginSourceOf(`${FILM}&fresh=1`)).toMatchObject({ key: '1', source: 's', title: 'A film' });
+    said.length = 0;
+    answer = undefined;
+    await openPluginRef(`plugin://${ID}/s/1`);
+    expect(opened).toHaveLength(2);
+    expect(said).toHaveLength(1);
+  });
+
   it('says which plugin to switch on when its card is pressed and it is off', async () => {
     disk = [record({ on: false })];
     await refreshPlugins();
