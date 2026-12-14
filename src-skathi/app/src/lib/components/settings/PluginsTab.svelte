@@ -84,7 +84,7 @@
     <button class="btn-outline btn-sm" disabled={plugins.busy || !plugins.available} onclick={() => void installPluginFromFile()}>
       {t('set.plugins_install_btn')}
     </button>
-    {#snippet below()}
+    {#snippet more()}
       {#if plugins.error}<ErrorLine text={plugins.error} />{/if}
     {/snippet}
   </SettingRow>

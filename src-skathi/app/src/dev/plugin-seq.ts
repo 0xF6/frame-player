@@ -7,12 +7,16 @@
 //   press=<text>                      the control on a plugin's surface (or in a dialog) that says this
 //   type=<n>|<text>                   the n-th field of the surface; enter=<n>
 //   card=<reference>                  a film's card pressed
+//   start                             back to the start screen, as its hotkey goes
+//   quit                              the window's close button
 //   log                               the list, what runs, the section, the film, the stores
 //   plog=<id>                         the plugin's own log
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
 import { closePluginSection, openPluginSection, pluginSection, setQuery } from '$lib/plugins/section.svelte';
 import { answerPluginAsk, installPlugin, loadDevPlugin, pluginById, plugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel } from '$lib/plugins/runtime.svelte';
 import { pluginLog } from '$lib/plugins/log';
+import { closeWindow } from '$lib/chrome.svelte';
+import { backToStart } from '$lib/start-screen.svelte';
 import { player } from '$lib/player.svelte';
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
@@ -56,6 +60,8 @@ export async function pluginStep(step: string, at: string): Promise<void> {
       case 'enter': fields()[Number(value)]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); break;
       case 'card': await openPluginRef(value); break;
       case 'plog': for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
+      case 'start': await backToStart(); break;
+      case 'quit': say('quit'); void closeWindow(); return;
       case 'log': break;
       default: say(`unknown step ${what}`); return;
     }

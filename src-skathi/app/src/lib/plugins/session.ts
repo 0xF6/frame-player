@@ -22,6 +22,8 @@ import type { CreateOptions, IsolateExit, IsolateLike, IsolatorLike, ModuleLike 
 export const START_MS = 20_000;
 /** For one call to be answered. */
 export const CALL_MS = 30_000;
+/** How long after a refused call the isolate's own word of its end is waited for. */
+const END_MS = 500;
 const SILENT_AFTER = 3;
 /** Messages in one second past which the page is not listening to a plugin but being held by it. */
 const FLOOD = 3000;
@@ -133,6 +135,11 @@ export class Session {
       } catch (e) {
         if (e instanceof PluginEndedError) throw e;
         const refused = (e as { code?: unknown })?.code;
+        // At `process` such an end may reject the call with a plain error, no code on it: the isolate says which it was.
+        if (refused === undefined && this.#isolate && !(e instanceof LateError)) {
+          await this.#within(new Promise<never>(() => {}), END_MS, '').catch(() => {});
+          if (this.end) throw new PluginEndedError(this.end);
+        }
         if (refused === 'unsupported' || refused === 'denied') stage = refused;
         // An end of the isolate's own (`timeout`, `memory`) rejects the call first and is reported a moment after.
         else if (refused === 'timeout' || refused === 'memory' || refused === 'crashed' || refused === 'closed') stage = refused;

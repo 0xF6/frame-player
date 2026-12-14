@@ -254,6 +254,28 @@ describe('an end nobody asked for', () => {
   });
 });
 
+describe('a start whose refusal does not say why', () => {
+  it('waits for the isolate’s own word, and is an end like any other', async () => {
+    isolator.plugin = () => plugin({ fpStart: () => Promise.reject(new Error('stopped')) });
+    const started = manager.ensure(ID).catch(() => {});
+    await tick();
+    expect(phases()).toEqual(['starting']);
+    isolator.made[0].finish({ reason: 'timeout' });
+    await tick();
+    await started;
+    expect(phases()[1]).toBe('failed timeout');
+  });
+
+  it('is the plugin’s own failure when the isolate says nothing', async () => {
+    isolator.plugin = () => plugin({ fpStart: () => Promise.reject(new Error('no')) });
+    const started = manager.ensure(ID).catch(() => {});
+    await tick(600);
+    await started;
+    expect(phases()[1]).toBe('failed start');
+    expect(isolator.alive).toHaveLength(0);
+  });
+});
+
 describe('one that nothing uses', () => {
   it('is stopped after a while, and not while it is held', async () => {
     await manager.ensure(ID);
