@@ -159,15 +159,18 @@ const PROTOCOLS = 'http,https,httpproxy,tcp,tls,crypto,data';
  * The plugin's own headers do go along, to every address it may reach.
  *
  * What the viewer's mpv.conf sends with every request is not this plugin's to have: the headers and the
- * options of FFmpeg's reader (which may hold headers, and win over ours) are always written, empty when
- * there are none, and so is the switch of the cookies. Their `referrer` is undone where the file is
- * opened (`loadFiles`), and only when there is one: written empty it is sent as an empty header.
+ * options of FFmpeg's reader (which may hold headers, and win over ours) are always undone, and so is the
+ * switch of the cookies. No headers is `-clr`: the list written empty is one empty header, and its blank
+ * line ends the request before `Proxy-Authorization`, so the gate refuses the film. Their `referrer` is
+ * undone where the file is opened (`loadFiles`), and only when there is one: written empty it is sent as
+ * an empty header.
  *
  * The place to start is not here: the player sets it
  * for every file the same way (`prepareResume`), knob and all. A track asked for by words is found
  * once mpv has read the file (`tracks.svelte.ts`).
  */
 export function loadOptions(request: OpenRequest, proxy: string, cookies: string | null): string {
+  const headers = headerList(request.headers);
   const options: [string, string][] = [
     ['force-media-title', request.title],
     ['ytdl', 'no'],
@@ -176,7 +179,7 @@ export function loadOptions(request: OpenRequest, proxy: string, cookies: string
     ['demuxer-lavf-o', `protocol_whitelist=${quoted(PROTOCOLS)}`],
     ['tls-verify', 'yes'],
     ['stream-lavf-o', ''],
-    ['http-header-fields', headerList(request.headers)],
+    headers ? ['http-header-fields', headers] : ['http-header-fields-clr', ''],
     ['cookies', cookies ? 'yes' : 'no'],
   ];
   if (cookies) options.push(['cookies-file', cookies]);
