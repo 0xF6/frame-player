@@ -278,6 +278,10 @@ impl Manifest {
             if ask.reason.as_deref().is_some_and(|key| !valid_text_key(key)) {
                 return Err(format!("the reason of {name} must be the key of a text"));
             }
+            // Its module has no call that could be refused, and code that imports it does not start without it.
+            if ask.optional && ask.name == Permission::Image {
+                return Err(format!("the permission {name} cannot be optional"));
+            }
         }
         // The consent sheet shows the hosts under this permission: the one without the other would be
         // a line that says nothing, or addresses nobody was told about.
@@ -410,6 +414,7 @@ mod tests {
             serde_json::json!({ "permissions": [{ "name": "files" }] }),
             serde_json::json!({ "permissions": [{ "name": "toast" }, { "name": "toast" }] }),
             serde_json::json!({ "permissions": [{ "name": "toast", "reason": "<b>" }] }),
+            serde_json::json!({ "permissions": [{ "name": "image", "optional": true }] }),
             serde_json::json!({ "permissions": [{ "name": "net" }] }),
             serde_json::json!({ "hosts": ["api.example.com"] }),
             serde_json::json!({ "userHosts": true }),
