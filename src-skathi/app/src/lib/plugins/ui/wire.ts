@@ -79,6 +79,8 @@ export type WireFault =
   | 'tree'
   /** Over `LIMITS.nodes`. */
   | 'nodes'
+  /** More text than one surface may hold. */
+  | 'text'
   /** Over `LIMITS.depth`. */
   | 'depth'
   /** Batches arrive faster than they can be drawn. */
