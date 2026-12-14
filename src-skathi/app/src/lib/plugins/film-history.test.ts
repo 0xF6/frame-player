@@ -293,6 +293,15 @@ describe('what is kept of a plugin’s film', () => {
     purgePluginHistory('org.example.shelf');
     expect(Object.keys(JSON.parse(localStorage.getItem('frameplayer.positions') ?? '{}'))).toEqual(['plugin://org.example.other/_/x']);
     expect(Object.keys(JSON.parse(localStorage.getItem('frameplayer.seen') ?? '{}'))).toEqual(['plugin://org.example.other/_/x']);
+    // A store that cannot be read cannot be shown to be without it; one that does not name the plugin is let be.
+    const kept = localStorage.getItem('frameplayer.positions') as string;
+    localStorage.setItem('frameplayer.positions', '{"plugin://org.example.shelf/_/1":');
+    localStorage.setItem('frameplayer.pins', '{"/films/mine.mkv":');
+    expect(purgePluginHistory('org.example.shelf')).toBe(true);
+    expect(localStorage.getItem('frameplayer.positions')).toBeNull();
+    expect(localStorage.getItem('frameplayer.pins')).not.toBeNull();
+    localStorage.removeItem('frameplayer.pins');
+    localStorage.setItem('frameplayer.positions', kept);
     // A title that has the words of a reference in it is nothing of the plugin's.
     persistPosition('/films/mine.mkv', 600, 6000, 'plugin://org.example.shelf/home/a');
     expect(purgePluginHistory('org.example.shelf')).toBe(true);

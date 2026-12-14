@@ -2365,7 +2365,18 @@ export function purgePluginHistory(plugin: string): boolean {
   try {
     // Asked by identity, as the purge is: somebody's title may have the same words in it. Nothing is purged here.
     let left = false;
-    for (const store of IDENTIFIED_STORES) store.purge((id) => ((left ||= mine(id)), false));
+    for (const store of IDENTIFIED_STORES) {
+      const raw = localStorage.getItem(store.key);
+      if (!raw?.includes(prefix)) continue;
+      try {
+        JSON.parse(raw);
+      } catch {
+        // Unreadable, which the purge takes for empty: nothing can be read out of it any more, and it names the plugin.
+        localStorage.removeItem(store.key);
+        continue;
+      }
+      store.purge((id) => ((left ||= mine(id)), false));
+    }
     return !left;
   } catch {
     return false;
