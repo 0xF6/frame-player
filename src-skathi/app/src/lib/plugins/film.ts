@@ -128,8 +128,15 @@ export function quoted(value: string): string {
  */
 export function headerList(headers: Record<string, string>): string {
   return Object.entries(headers)
-    .map(([header, value]) => `${header}: ${value}`.replace(/,/g, '\\,'))
+    .map(([header, value]) => listed(`${header}: ${value}`))
     .join(',');
+}
+
+const listed = (value: string): string => value.replace(/,/g, '\\,');
+
+/** A header's value in each way mpv writes it to its log: as sent, as the option has it, and that inside the quotes of a command's argument. */
+export function loggedForms(value: string): string[] {
+  return [value, listed(value), JSON.stringify(listed(value)).slice(1, -1)];
 }
 
 /** What FFmpeg may open for a plugin's film: the network's own, and a key or a segment written in the playlist itself. */
@@ -151,6 +158,11 @@ const PROTOCOLS = 'http,https,httpproxy,tcp,tls,crypto,data';
  * its own host and path, where a `Cookie` among the headers would go along to wherever a redirect leads.
  * The plugin's own headers do go along, to every address it may reach.
  *
+ * What the viewer's mpv.conf sends with every request is not this plugin's to have: the headers and the
+ * options of FFmpeg's reader (which may hold headers, and win over ours) are always written, empty when
+ * there are none, and so is the switch of the cookies. Their `referrer` is undone where the file is
+ * opened (`loadFiles`), and only when there is one: written empty it is sent as an empty header.
+ *
  * The place to start is not here: the player sets it
  * for every file the same way (`prepareResume`), knob and all. A track asked for by words is found
  * once mpv has read the file (`tracks.svelte.ts`).
@@ -163,9 +175,11 @@ export function loadOptions(request: OpenRequest, proxy: string, cookies: string
     ['demuxer', 'lavf'],
     ['demuxer-lavf-o', `protocol_whitelist=${quoted(PROTOCOLS)}`],
     ['tls-verify', 'yes'],
+    ['stream-lavf-o', ''],
+    ['http-header-fields', headerList(request.headers)],
+    ['cookies', cookies ? 'yes' : 'no'],
   ];
-  if (cookies) options.push(['cookies', 'yes'], ['cookies-file', cookies]);
-  if (Object.keys(request.headers).length) options.push(['http-header-fields', headerList(request.headers)]);
+  if (cookies) options.push(['cookies-file', cookies]);
   if (typeof request.audio === 'number') options.push(['aid', String(request.audio)]);
   if (request.subtitle === false) options.push(['sid', 'no']);
   else if (typeof request.subtitle === 'number') options.push(['sid', String(request.subtitle)]);

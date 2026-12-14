@@ -22,7 +22,7 @@ import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player } from '$lib/player.svelte';
 
-import { addressesOf, asObject, loadOptions, readOpen } from './film';
+import { addressesOf, asObject, loadOptions, loggedForms, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
@@ -233,7 +233,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     // Switched off while the jar was read.
     if (!now || !mayRun(now) || !may(now, 'player.open')) throw new Error('player.open: the plugin is off');
     still();
-    noteCarried([proxy, ...Object.values(request.headers), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
+    noteCarried([proxy, ...Object.values(request.headers).flatMap(loggedForms), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
     const source: PluginSource = {
       ...film,
       group: request.group,

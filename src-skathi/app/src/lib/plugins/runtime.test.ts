@@ -487,18 +487,18 @@ describe('what a plugin may call', () => {
     cookies = { file: 'hex://6162', values: ['sid=abc'] };
     const asked = vi.spyOn(host, 'filmCookies');
     const { open } = playerOf(now());
-    await open({ key: '1', url: FILM, headers: { 'X-Token': 't' } });
+    await open({ key: '1', url: FILM, headers: { 'X-Token': 't', 'X-List': 'one,two' } });
     expect(asked).toHaveBeenLastCalledWith(ID, FILM, ['https://media.example.org/']);
-    expect(optionsFor(latest())).toContain('cookies=%3%yes,cookies-file=%10%hex://6162,http-header-fields=%10%X-Token: t');
+    expect(optionsFor(latest())).toContain('http-header-fields=%27%X-Token: t,X-List: one\\,two,cookies=%3%yes,cookies-file=%10%hex://6162');
     // mpv writes all of it to its log: blanked there once the film is open, or has failed to.
     blanked.length = 0;
     await vi.advanceTimersByTimeAsync(3000);
     expect(blanked).toHaveLength(1);
     expect(blanked[0][1]).toBe(FILM);
-    expect(blanked[0][0]).toEqual(expect.arrayContaining(['http://fp:ticket@127.0.0.1:9', 'sid=abc', 'hex://6162']));
+    expect(blanked[0][0]).toEqual(expect.arrayContaining(['http://fp:ticket@127.0.0.1:9', 'sid=abc', 'hex://6162', 'one\\,two']));
     await open({ key: '1', url: FILM, headers: { cookie: 'sid=own' } });
     expect(asked).toHaveBeenCalledTimes(1);
-    expect(optionsFor(latest())).not.toContain('cookies');
+    expect(optionsFor(latest())).toContain('cookies=%2%no');
   });
 
   it('shows a word under its own name, one at a time', async () => {
