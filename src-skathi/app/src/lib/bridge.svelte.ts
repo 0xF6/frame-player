@@ -54,7 +54,7 @@ import {
   type PlayerHooks,
 } from './player.svelte';
 import { dropPosters, forgetFolder, loadPlaylist, queueFolder } from './playlist.svelte';
-import { applyResume, prepareResume } from './resume.svelte';
+import { applyResume, prepareResume, resumeLoadFailed } from './resume.svelte';
 import { resetSeekProbe, seek } from './seek.svelte';
 import { backBufferFor, parseTorrentUrl } from './source';
 import { armVideoReady, enterStartScreen, startGround, startScreen } from './start-screen.svelte';
@@ -64,6 +64,7 @@ import { syncNoteFileLoaded, syncNoteLoadFailed, syncNoteLoadStarting, syncNoteP
 import { noteFileOpened, notePlaying } from './skip-detect.svelte';
 import { maybeStartThumbs } from './thumbs.svelte';
 import { playlistReordered, slideTitle, title } from './title.svelte';
+import { noteFilmFailed, noteFilmLeaving, noteFilmOpened, noteFilmUp, noteSeekLanded } from './undo-log';
 import { upNextFileLoaded } from './up-next';
 import { attachTorrentSubtitles, releaseTorrent, torrent } from './torrent.svelte';
 import { applyTiming, restoreTrackChoice } from './tracks.svelte';
@@ -108,7 +109,9 @@ function releaseUnlessReplaced(hash: string) {
 
 /// What `initPlayer` is handed: the page's side of every mpv event.
 export const playerHooks: PlayerHooks = {
-  beforeLoad: async (path) => {
+  beforeLoad: async (path, run) => {
+    // First: the lines below let go of the queue and end the cast it reads.
+    noteFilmLeaving(run);
     demoGivesWay();
     // Whatever opens now replaces mpv's playlist: the queued folder's look
     // must not write into the new one (`filesOpened` watches again for one file).
@@ -120,6 +123,8 @@ export const playerHooks: PlayerHooks = {
     // episode on purpose and hands it over (`castFollowing`).
     if (cast.active && !castFollowing()) {
       await endCast({ osd: t('cast.stopped'), resumeLocal: false });
+      // The television takes its time, and the place and the rest below may be a newer open's by now.
+      if (run.stale) return;
     }
     cancelStep();
     fileOpening();
@@ -135,10 +140,11 @@ export const playerHooks: PlayerHooks = {
     // rather than in turn.
     // The external-track folders join them: `sub-file-paths` and
     // `audio-file-paths` are read when the file opens, like `start`.
-    await Promise.all([prepareResume(path), raiseCurtain(), pointAtExternalTracks(path)]);
+    await Promise.all([prepareResume(path, run), raiseCurtain(), pointAtExternalTracks(path)]);
   },
   property: onPlayerProperty,
   fileLoaded: onFileLoaded,
+  handingOver: noteFilmOpened,
   // Opening ONE file queues the rest of its folder; opening several is an
   // explicit selection and is left exactly as it was given.
   filesOpened: (videos) => {
@@ -156,6 +162,8 @@ export const playerHooks: PlayerHooks = {
     // viewer's own, the way back to the room's film is run once the failure
     // has been said (`syncNoteLoadFailed`).
     const backToRoom = syncNoteLoadFailed(opening.attempting);
+    noteFilmFailed();
+    resumeLoadFailed();
     fileOpenFailed();
     if (!demoLoadFailed()) reportLoadFailure(backToRoom ?? undefined);
   },
@@ -163,6 +171,7 @@ export const playerHooks: PlayerHooks = {
   playbackRestart: () => {
     armVideoReady();
     noteLanding();
+    noteSeekLanded();
     notePlaying();
     // Frames are being produced, which is the one thing the curtain is
     // waiting to hear and the picture's own properties may not say: a
@@ -319,11 +328,15 @@ function onFileLoaded() {
   const unsure = demoTaken();
   void demoFileLoaded().then((demos) => {
     if (!unsure || demos) return;
+    noteFilmUp();
     noteOpened();
     applyResume();
   });
   curtainFileLoaded();
-  if (!unsure) noteOpened();
+  if (!unsure) {
+    noteFilmUp();
+    noteOpened();
+  }
   resetZoom(true);
   // Rotation and aspect are global mpv options: a phone clip turned upright
   // would still be turned for the next episode. Loop points and track delays

@@ -15,6 +15,7 @@
  * case where the rest of the folder is wanted.
  */
 
+import type { Attempt } from './latest';
 import { audioTrackNumbers, containerTitles as containerTitlesHost, folderEntries } from '$host/files';
 import { posterFrame } from '$host/thumbs';
 import { command, getProperty, setProperty } from '$host/mpv';
@@ -325,21 +326,24 @@ export function dropPosters() {
  * thousands — or a torrent holding an entire series — the episodes that matter
  * are its neighbours.
  */
-async function queueAround(entries: string[], at: number, what: string) {
+async function queueAround(entries: string[], at: number, what: string, limit = QUEUE_LIMIT, run?: Attempt) {
   if (at < 0 || entries.length < 2) return;
 
-  const half = Math.floor(QUEUE_LIMIT / 2);
-  const from = Math.max(0, Math.min(at - half, entries.length - QUEUE_LIMIT));
-  const chosen = entries.slice(from, from + QUEUE_LIMIT);
+  const half = Math.floor(limit / 2);
+  const from = Math.max(0, Math.min(at - half, entries.length - limit));
+  const chosen = entries.slice(from, from + limit);
   if (chosen.length < entries.length) {
     console.info(`[playlist] ${what} has ${entries.length} videos, queued ${chosen.length}`);
   }
 
   const here = at - from;
   for (const path of chosen.slice(here + 1)) {
+    // Another open has mpv's list now.
+    if (run?.stale) return;
     await command('loadfile', [path, 'append']).catch(() => {});
   }
   for (const [i, path] of chosen.slice(0, here).entries()) {
+    if (run?.stale) return;
     try {
       await command('loadfile', [path, 'insert-at', String(i)]);
     } catch {
@@ -564,14 +568,27 @@ async function growFolder(w: FolderWatch): Promise<boolean> {
  * Ordered by the *path inside the torrent*, not the torrent's own file order,
  * which is whatever the person who packed it happened to use.
  */
-export async function queueTorrent(files: { path: string; url: string }[], openedUrl: string) {
-  if (!playlist.queueFolder || files.length < 2) return;
+export async function queueTorrent(files: { path: string; url: string }[], openedUrl: string, run?: Attempt) {
+  if (run?.stale || !playlist.queueFolder || files.length < 2) return;
   const sorted = [...files].sort((a, b) => naturalOrder.compare(a.path, b.path));
   await queueAround(
     sorted.map((f) => f.url),
     sorted.findIndex((f) => f.url === openedUrl),
     'torrent',
+    QUEUE_LIMIT,
+    run,
   );
+}
+
+/**
+ * The queue undo brings a film back with, when it was chosen file by file: that list again around
+ * the film already loading, in place of the folder a single opened file would queue. The whole of
+ * it, as it was opened: the limit is for a queue nobody chose.
+ */
+export async function queueChosen(paths: string[], openedPath: string, run: Attempt) {
+  forgetFolder();
+  queueOrigin = 'chosen';
+  await queueAround(paths, paths.indexOf(openedPath), 'the chosen list', paths.length, run);
 }
 
 
