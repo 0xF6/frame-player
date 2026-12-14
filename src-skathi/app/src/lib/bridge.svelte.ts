@@ -11,6 +11,7 @@
  * hook — see the `$effect` rule in docs/rules/frontend.md.
  */
 
+import { demoGivesWay, demoTaken } from './demo.svelte';
 import { demoFileLoaded, demoLoadFailed, yieldToFile } from './onboarding.svelte';
 import { mainWindow, ProgressBarStatus, windowPictureCovered } from '$host/window';
 import { getProperty, setProperty } from '$host/mpv';
@@ -108,6 +109,7 @@ function releaseUnlessReplaced(hash: string) {
 /// What `initPlayer` is handed: the page's side of every mpv event.
 export const playerHooks: PlayerHooks = {
   beforeLoad: async (path) => {
+    demoGivesWay();
     // Whatever opens now replaces mpv's playlist: the queued folder's look
     // must not write into the new one (`filesOpened` watches again for one file).
     forgetFolder();
@@ -311,9 +313,17 @@ async function checkReorder(pos: number, path: string | null) {
 function onFileLoaded() {
   noteFileOpened();
   upNextFileLoaded();
-  demoFileLoaded();
+  // The demo's own load, landing while a file of the viewer's is being opened, is not that file's
+  // arrival: the attempt stands, or its failure would have no name, and so does the position mpv was
+  // told to start it at.
+  const unsure = demoTaken();
+  void demoFileLoaded().then((demos) => {
+    if (!unsure || demos) return;
+    noteOpened();
+    applyResume();
+  });
   curtainFileLoaded();
-  noteOpened();
+  if (!unsure) noteOpened();
   resetZoom(true);
   // Rotation and aspect are global mpv options: a phone clip turned upright
   // would still be turned for the next episode. Loop points and track delays
@@ -335,7 +345,7 @@ function onFileLoaded() {
   resolveTitleIfMissing();
   // Releases the knob, clears mpv's sticky `start`, and seeks only if the
   // load did not already begin at the resume point.
-  applyResume();
+  if (!unsure) applyResume();
   // Last, and deliberately: it reads the title and the duration, which are
   // what the room shows, and both are worth more once the rest has run.
   void syncNoteFileLoaded();
