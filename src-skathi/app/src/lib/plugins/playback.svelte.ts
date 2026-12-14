@@ -265,6 +265,8 @@ async function openFilm(ref: string): Promise<void> {
         resume: own ? { position: own.done ? 0 : own.pos, updatedAt: own.ts, finished: own.done === true } : null,
       },
     ]);
+    // It answered, and nothing was opened: to the viewer that is the same as a refusal.
+    if (opened === before) throw new Error('the plugin opened nothing');
   } catch (e) {
     logLine(film.plugin, 'error', `its film did not open from a card: ${e instanceof Error ? e.message : String(e)}`);
     showOsd(t('plugin.card_failed', { name }));

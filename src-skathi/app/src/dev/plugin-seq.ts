@@ -2,7 +2,7 @@
 // them, each answered with `[plugin-seq]` lines. A value keeps `;` for a comma.
 //   install=<package>  dev=<folder>   through the same questions a viewer is asked (answered by `yes`)
 //   yes  no                           the question on screen
-//   on=<id>  off=<id>  remove=<id>  level=<id>/<vm|process>  revoke=<id>|<origin>
+//   on=<id>  off=<id>  remove=<id>  level=<id>/<vm|process>  perm=<id>/<permission>/<on|off>  revoke=<id>|<origin>
 //   open=<id>/<section>  close  find=<words in the section's search>
 //   press=<text>                      the control on a plugin's surface (or in a dialog) that says this
 //   type=<n>|<text>                   the n-th field of the surface; enter=<n>
@@ -13,7 +13,7 @@
 //   plog=<id>                         the plugin's own log
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
 import { closePluginSection, openPluginSection, pluginSection, setQuery } from '$lib/plugins/section.svelte';
-import { answerPluginAsk, installPlugin, loadDevPlugin, pluginById, plugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel } from '$lib/plugins/runtime.svelte';
+import { answerPluginAsk, installPlugin, loadDevPlugin, pluginById, plugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission, logRefusals } from '$lib/plugins/runtime.svelte';
 import { pluginLog } from '$lib/plugins/log';
 import { closeWindow } from '$lib/chrome.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
@@ -39,12 +39,13 @@ export async function pluginStep(step: string, at: string): Promise<void> {
       case 'on': case 'off': await setPluginEnabled(record(), what === 'on'); break;
       case 'remove': await removePlugin(record()); break;
       case 'level': await setPluginLevel(record(value.split('/')[0]), value.endsWith('/process') ? 'process' : 'vm'); break;
+      case 'perm': await setPluginPermission(record(value.split('/')[0]), value.split('/')[1] as never, value.endsWith('/on')); break;
       case 'revoke': await revokePluginOrigin(record(value.split('|')[0]), value.split('|')[1]); break;
       case 'open': openPluginSection(value.split('/')[0], value.split('/')[1]); break;
       case 'close': closePluginSection(); break;
       case 'find': setQuery(value); break;
       case 'press': {
-        const all = [...document.querySelectorAll<HTMLElement>('.plugin-surface button, .plugin-surface [role="button"], .slot-say button')];
+        const all = [...document.querySelectorAll<HTMLElement>('.plugin-surface button, .plugin-surface [role="button"], .plugin-surface [role="switch"], .plugin-surface [role="radio"], .plugin-surface [role="tab"], .slot-say button')];
         const found = all.find((b) => b.textContent?.trim() === value) ?? all.find((b) => b.textContent?.includes(value));
         found?.click();
         if (!found) say(`press ${value}: not there, of ${all.length}`);
@@ -59,7 +60,7 @@ export async function pluginStep(step: string, at: string): Promise<void> {
       }
       case 'enter': fields()[Number(value)]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); break;
       case 'card': await openPluginRef(value); break;
-      case 'plog': for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
+      case 'plog': await logRefusals(value); for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
       case 'start': await backToStart(); break;
       case 'quit': say('quit'); void closeWindow(); return;
       case 'log': break;
@@ -73,7 +74,7 @@ export async function pluginStep(step: string, at: string): Promise<void> {
   const film = pluginSourceOf(player.filePath);
   const list = plugins.list.map((p) => {
     const state = plugins.states[p.manifest.id];
-    return `${p.manifest.id}@${p.manifest.version}:${p.problem ? 'broken' : p.on ? 'on' : 'off'}:${p.level}:${state?.phase === 'failed' ? `failed(${state.end.reason} ${state.end.detail})` : (state?.phase ?? '-')}:[${p.origins.join(' ')}]`;
+    return `${p.manifest.id}@${p.manifest.version}:${p.problem ? `broken(${p.problem})` : p.on ? 'on' : 'off'}:${p.level}:${state?.phase === 'failed' ? `failed(${state.end.reason} ${state.end.detail})` : (state?.phase ?? '-')}:[${p.origins.join(' ')}]`;
   });
   const store = (key: string) => localStorage.getItem(key) ?? '';
   const kept = Array.from({ length: localStorage.length }, (_, i) => store(localStorage.key(i) as string)).join();

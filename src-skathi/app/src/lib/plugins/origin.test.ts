@@ -40,3 +40,9 @@ describe('what a plugin may reach, by the shared cases', () => {
     expect(mayReach(access, address)).toBe(want !== 'refused');
   });
 });
+
+it('takes a developer’s own server as it is written, scheme and port', () => {
+  const access: Access = { hosts: ['http://localhost:8080', 'http://api.example.org'], origins: [] };
+  for (const yes of ['http://localhost:8080/a.png', 'http://api.example.org/x']) expect(reach(access, yes), yes).toBe('declared');
+  for (const no of ['https://localhost:8080/', 'http://localhost/', 'http://localhost:8081/', 'https://api.example.org/']) expect(reach(access, no), no).toBeNull();
+});

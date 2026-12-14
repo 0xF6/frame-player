@@ -3,7 +3,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import renderer, { Surface } from './renderer.js';
 import Root from './Root.svelte';
-import { log } from './index.js';
+import { log, player } from './index.js';
 import { world } from './state.svelte.js';
 
 const post = (message, transfer) => globalThis.postMessage(message, transfer);
@@ -101,7 +101,9 @@ export function attach(plugin) {
 
     async fpOpen(request) {
       if (!plugin.open) throw new Error('the plugin does not open films by their key');
-      return plugin.open(request);
+      // It answers with the film (`Plugin.open`), or has played it itself and answers nothing.
+      const film = await plugin.open(request);
+      if (film) await player.open(film);
     },
 
     /** Settles when the plugin is done with it: the player waits a moment for the last one before it quits. */

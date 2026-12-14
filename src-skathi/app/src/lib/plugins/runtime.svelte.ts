@@ -72,7 +72,7 @@ function readRecord(raw: unknown): PluginRecord {
   let manifest: Manifest;
   let problem = typeof r?.problem === 'string' ? cleanLine(r.problem, 300) : '';
   try {
-    manifest = readManifest(r?.manifest);
+    manifest = readManifest(r?.manifest, r?.dev === true);
   } catch (e) {
     // Listed all the same, so that the viewer can see it is there and remove it.
     const id = r?.manifest?.id;
@@ -425,9 +425,14 @@ async function launch(id: string, apart: boolean): Promise<Launch> {
   if (!host || !before) throw new Error('this build cannot run plugins');
   const source = await host.source(id);
   appVersion ||= await getVersion().catch(() => '');
-  const record = pluginById(id);
+  let record = pluginById(id);
+  // A developer's folder changes under its record, its manifest with it: the record is the one of these files.
+  if (record?.dev && source.hash !== record.hash) {
+    await refreshPlugins();
+    record = pluginById(id);
+  }
   if (!record) throw new Error('the plugin is off');
-  // A developer's folder changes under its record; for anything else the code is the code agreed to.
+  // For anything else the code is the code agreed to.
   if (source.hash !== record.hash) throw new Error('its files are not the ones that were agreed to');
   if (may(record, 'net')) pictures.set(id, await host.pictures(id));
   running.set(id, record.hash);

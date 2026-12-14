@@ -4,12 +4,11 @@
   import SignIn from '../SignIn.svelte';
   import Title from '../Title.svelte';
 
-  // The same component is the search: there `query` comes from the player.
-  let { kind, query }: { kind: string; query?: string } = $props();
+  // The same component is the search (`search: true` in plugin.json): the player has the field, and a new page
+  // is made for each text typed there.
+  let { query = '' }: { query?: string } = $props();
 
   const place = view();
-  // svelte-ignore state_referenced_locally
-  let words = $state(query ?? '');
   let shelves = $state.raw<{ id: string; title: string; items: Item[] }[] | null>(null);
   let found = $state.raw<Item[]>([]);
   let total = $state(0);
@@ -36,26 +35,16 @@
 
   const home = () => guarded(async () => void (shelves = (await server.call<{ shelves: typeof shelves }>('/api/home')).shelves));
 
-  let asked = 0;
   function search(from: number) {
-    const mine = ++asked;
-    const q = words.trim();
     return guarded(async () => {
-      const page = await server.call<{ total: number; items: Item[] }>(`/api/items?q=${encodeURIComponent(q)}&from=${from}`);
-      // An answer to words that have changed since is dropped.
-      if (mine !== asked) return;
+      const page = await server.call<{ total: number; items: Item[] }>(`/api/items?q=${encodeURIComponent(query)}&from=${from}`);
       total = page.total;
       found = from ? [...found, ...page.items] : page.items;
     });
   }
 
   $effect(() => {
-    if (server.signedIn && !shelves && !failed) void home();
-  });
-  $effect(() => {
-    if (!server.signedIn || words.trim() === '') return;
-    const timer = setTimeout(() => void search(0), 150);
-    return () => clearTimeout(timer);
+    if (server.signedIn) void (query ? search(0) : home());
   });
   $effect(() => place.title(open?.title ?? (server.name || t('library'))));
 </script>
@@ -78,20 +67,17 @@
 {:else if open}
   <Title item={open} onback={() => (open = null)} />
 {:else}
-  {#if kind !== 'search'}
-    <fp-input label={t('search')} hidelabel placeholder={t('search')} kind="search" value={words} oninput={(e) => (words = e.value)} />
-  {/if}
   {#if failed}
     <fp-message kind="error" title={t('failed')} text={t('failed_text')}>
-      <fp-button icon="refresh" onpress={home}>{t('again')}</fp-button>
+      <fp-button icon="refresh" onpress={() => (query ? search(0) : home())}>{t('again')}</fp-button>
     </fp-message>
-  {:else if words.trim()}
+  {:else if query}
     {#if found.length || loading}
-      <fp-grid label={t('search')} busy={loading && found.length < Math.max(total, 1)} onend={() => found.length < total && search(found.length)}>
+      <fp-grid label={t('search')} busy={loading && found.length < Math.max(total, 1)} onend={() => !loading && found.length < total && search(found.length)}>
         {#each found as item (item.id)}{@render card(item)}{/each}
       </fp-grid>
     {:else}
-      <fp-message icon="search" title={t('nothing')} text={t('nothing_text', { words })} />
+      <fp-message icon="search" title={t('nothing')} text={t('nothing_text', { words: query })} />
     {/if}
   {:else if shelves}
     {#each shelves as shelf (shelf.id)}

@@ -1705,6 +1705,7 @@ export const zh = {
   'plugin.group_data': '你的数据',
   'plugin.group_player': '播放器',
   'plugin.optional': '可选',
+  'plugin.optional_off': '可选，默认关闭',
   'plugin.host_under': '{host} 下的所有地址',
   'plugin.reason': '作者说明：“{reason}”',
   'plugin.perm_hosts': '连接到服务器',

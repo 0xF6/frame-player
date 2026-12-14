@@ -530,6 +530,14 @@ describe('a film of a plugin’s', () => {
     expect(pluginSourceOf(`${FILM}&fresh=1`)?.start).toMatchObject({ pos: 497, resumed: true });
   });
 
+  it('says that its card did not open when the plugin answers and opens nothing', async () => {
+    await start();
+    said.length = 0;
+    await openPluginRef(`plugin://${ID}/s/1`);
+    expect(said).toHaveLength(1);
+    expect(pluginLog(ID)).toContain('opened nothing');
+  });
+
   it('says which plugin to switch on when its card is pressed and it is off', async () => {
     disk = [record({ on: false })];
     await refreshPlugins();
@@ -573,4 +581,20 @@ it('draws pictures from the host’s own address, never from theirs', async () =
   await settle();
   const at = views[0].options.pictureAt('https://media.example.org/a b.jpg?t=1');
   expect(at).toBe(`http://127.0.0.1:9/p/${ID}/https%3A%2F%2Fmedia.example.org%2Fa%20b.jpg%3Ft%3D1`);
+});
+
+it('runs a developer’s folder as it is now, its own server over plain http with it', async () => {
+  const hosts = ['http://localhost:8080'];
+  disk = [record({ dev: true, manifest: manifest({ hosts }) })];
+  await refreshPlugins();
+  expect(pluginById(ID)?.problem).toBeUndefined();
+  await manager.ensure(ID);
+  expect(now().options.net?.fetch).toEqual(['http://localhost:8080/*']);
+  await manager.stopAll();
+  Object.assign(find(ID), { hash: 'h9', manifest: manifest({ hosts, version: '1.0.1' }) });
+  await manager.ensure(ID);
+  expect(pluginById(ID)).toMatchObject({ hash: 'h9', manifest: { version: '1.0.1' } });
+  disk = [record({ manifest: manifest({ hosts }) })];
+  await refreshPlugins();
+  expect(pluginById(ID)?.problem).toContain('not a host name');
 });

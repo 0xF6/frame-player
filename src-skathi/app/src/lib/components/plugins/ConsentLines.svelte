@@ -46,7 +46,7 @@
         <div class="cl-line">
           <span class="cl-mark">{#if line.tier === 'high' || line.tier === 'sensitive'}<Glyph name="warn" size={14} />{/if}</span>
           <div class="cl-text">
-            <div class="cl-words">{words(line)}{#if optional(line) && !gone}<span class="tag">{t('plugin.optional')}</span>{/if}</div>
+            <div class="cl-words">{words(line)}{#if optional(line) && !gone}<span class="tag">{t(flat ? 'plugin.optional' : 'plugin.optional_off')}</span>{/if}</div>
             {#if line.hosts.length}
               <div class="cl-hosts" data-selectable>
                 {#each line.hosts as host (host)}<div>{host.startsWith('*.') ? t('plugin.host_under', { host: host.slice(2) }) : host}</div>{/each}

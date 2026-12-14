@@ -98,6 +98,10 @@ describe('a host of a manifest', () => {
   it('is a public name, a wildcard under one, either with a port', () => {
     for (const good of ['api.example.org', '*.example.org', '*.a.b.example.org', 'h.example.org:8443', 'xn--e1afmkfd.example.org', 'a-b.example.org']) expect(readHost(good)).toBe(good);
     expect(readHost('api.example.org:443')).toBe('api.example.org');
+    for (const good of ['localhost:8443', 'nas', '127.0.0.1', 'http://localhost:8080', 'http://api.example.org']) expect(readHost(good, true)).toBe(good);
+    expect(readHost('http://localhost:80', true)).toBe('http://localhost');
+    for (const bad of ['http://', 'http://a/b', 'ftp://a', 'http://u@a', 'a b', 'a:0']) expect(() => readHost(bad, true)).toThrow(ManifestError);
+    for (const bad of ['http://api.example.org', 'nas.lan', 'a.home', 'a.test']) expect(() => readHost(bad)).toThrow(ManifestError);
   });
 
   it.each([

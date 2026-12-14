@@ -1852,6 +1852,7 @@ export const ru = {
   'plugin.group_data': 'Ваши данные',
   'plugin.group_player': 'Плеер',
   'plugin.optional': 'По желанию',
+  'plugin.optional_off': 'По желанию, сначала выключено',
   'plugin.host_under': 'все адреса внутри {host}',
   'plugin.reason': 'Автор поясняет: «{reason}»',
   'plugin.perm_hosts': 'Подключается к серверам',

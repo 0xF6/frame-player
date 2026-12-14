@@ -1814,6 +1814,7 @@ export const en = {
   'plugin.group_data': 'Your data',
   'plugin.group_player': 'The player',
   'plugin.optional': 'Optional',
+  'plugin.optional_off': 'Optional, off at first',
   'plugin.host_under': 'every address under {host}',
   'plugin.reason': 'The author says: “{reason}”',
   'plugin.perm_hosts': 'Connects to servers',

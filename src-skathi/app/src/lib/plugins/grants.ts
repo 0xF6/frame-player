@@ -70,9 +70,9 @@ const had = (record: Pick<PluginRecord, 'manifest' | 'refused'>): Manifest => {
   return { ...manifest, hosts: net ? manifest.hosts : [], userHosts: net && manifest.userHosts, permissions: manifest.permissions.filter((p) => !refused.includes(p.name)) };
 };
 
-/** The pattern of a declared host: https, its own port, any path. */
+/** The pattern of a declared host: https (a developer's own server also http), its own port, any path. */
 export function hostPattern(host: string): string {
-  return `https://${host}/*`;
+  return host.startsWith('http://') ? `${host}/*` : `https://${host}/*`;
 }
 
 /** The pattern of an address the viewer granted, from `originOf`'s spelling; null when it is not in it. */

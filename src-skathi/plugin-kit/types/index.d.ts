@@ -58,13 +58,13 @@ export interface Plugin {
   settings?: Component<any>;
   /** What the player's search shows of a section with `"search": true`. */
   search?: Component<any>;
-  /** A film chosen in the player, from the history: where it plays from now. */
+  /** A film chosen in the player, from the history: where it plays from now. What is returned is played. */
   open?(request: {
     key: string;
     source?: string;
     /** The player's own record of it. */
     resume: { position: number; updatedAt: number; finished: boolean } | null;
-  }): Film | Promise<Film>;
+  }): Film | void | Promise<Film | void>;
   /**
    * A film of this plugin is being watched (the permission `playback`). What it returns is waited for, up to
    * 1.5 seconds when the player is quitting.
