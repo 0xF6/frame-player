@@ -22,7 +22,7 @@ src/sections/<id>.svelte   one for each section, when there is no plugin.ts
 ```json
 {
   "id": "example.archive", "name": "Archive", "version": "1.0.0", "api": 1,
-  "hosts": ["archive.example"],
+  "hosts": ["archive.example.com"],
   "permissions": [{ "name": "net" }, { "name": "player.open" }],
   "sections": [{ "id": "films", "title": "Films" }]
 }
@@ -31,7 +31,7 @@ src/sections/<id>.svelte   one for each section, when there is no plugin.ts
 ```svelte
 <script lang="ts">
   import { player, t } from '@frameplayer/plugin';
-  const films = fetch('https://archive.example/films.json').then((r) => r.json());
+  const films = fetch('https://archive.example.com/films.json').then((r) => r.json());
 </script>
 
 {#await films}
@@ -46,14 +46,39 @@ src/sections/<id>.svelte   one for each section, when there is no plugin.ts
 {/await}
 ```
 
+`hosts` are public names, `*.` before one for what is under it; a name under `.example`, `.local` and the like is
+refused, as `http://` is outside `fp-plugin dev`. The manifest above and this component are built by `test/guide.test.mjs`.
+
 Every tag, prop and event: [REFERENCE.md](REFERENCE.md). Everything `@frameplayer/plugin` gives, with what it
 promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugins.
+
+## What the player does with it
+
+- **The network.** `fetch` reaches the manifest's `hosts` and the addresses the viewer allowed (`requestOrigin`, with
+  `"userHosts": true`), redirects included. A plugin that may reach nothing has no `fetch` at all: look at `app.origins` before
+  you call a server of the viewer's, they can take the address back in the settings. A server at home is reached by its
+  digits (`http://192.168.1.20:8096`); a *name* that leads to a private address does not resolve.
+- **Every answer is read or let go of**: `await answer.body?.cancel()` when its status was enough. The ones left unread are
+  kept and count against the plugin's memory.
+- **Pictures** are fetched by the player, from the same addresses, with the cookies of the plugin's own `fetch` and with no
+  header of yours: a key goes into the query or a cookie. PNG, JPEG, GIF, WebP, AVIF; no SVG; up to 8 MiB, 8192 px a side and
+  33 megapixels.
+- **A film** plays from an address the plugin may reach, and so does everything its playlist names. `headers` go with
+  each request. A value cannot end in a backslash, nor hold a control character.
+- **The address of a film is never kept.** The history has `key` and `source`; when the viewer chooses the film there, `open`
+  is called and the film it *returns* is played. It may return nothing, and the player says the film could not be opened.
+- **An optional permission starts off**, and the viewer may take it back at any time. What it gave is then refused or absent.
+- **Stopped for silence.** Code that runs for 2 seconds without a pause, more than 3000 messages in a second, or
+  calls left unanswered for 30 seconds three times in a row end the plugin; what it drew says why. It is also stopped
+  after five minutes without anything on screen or playing: keep what must last in `storage`.
+
+The settings have the plugin's log, with what was refused and why.
 
 ## The command
 
 | | |
 |---|---|
-| `fp-plugin dev` | builds into `dist/plugin` at every change; `localhost` hosts are allowed |
+| `fp-plugin dev` | builds into `dist/plugin` at every change, which the player takes when the plugin is next switched on or the player starts; `localhost` hosts are allowed |
 | `fp-plugin build` | the same, once |
 | `fp-plugin validate` | says what is wrong, writes nothing |
 | `fp-plugin pack` | `<id>-<version>.fpplugin`, the file a viewer installs. The same sources give the same bytes |

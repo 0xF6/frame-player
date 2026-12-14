@@ -1,5 +1,5 @@
 // The viewer's server: where it is, the token it gave, and its calls.
-import { requestOrigin, secrets, storage } from '@frameplayer/plugin';
+import { app, requestOrigin, secrets, storage } from '@frameplayer/plugin';
 
 export interface Item {
   id: string;
@@ -37,7 +37,9 @@ class Server {
   hideWatched = $state(false);
 
   async load(): Promise<void> {
-    this.address = (await storage.get('address')) ?? '';
+    const address = (await storage.get('address')) ?? '';
+    // The viewer may have taken the address back in the player's settings: then the page asks for one again.
+    this.address = app.origins.includes(address) ? address : '';
     this.name = (await storage.get('name')) ?? '';
     this.hideWatched = (await storage.get('hideWatched')) ?? false;
     this.token = (await secrets.get('token')) ?? '';

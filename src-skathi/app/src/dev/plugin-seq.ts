@@ -12,6 +12,7 @@
 //   log                               the list, what runs, the section, the film, the stores
 //   plog=<id>                         the plugin's own log
 //   gap                               the longest the page's thread and its frames stood still since the last `gap`
+//   scroll=<ms>                       the section's page scrolled down by 24 px a frame for so long, with its frames' intervals
 //   report                            the issue report with the debug log on, a `[report]` line for each of its lines
 //   reload                            the page loaded again, as after its own failure
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
@@ -92,6 +93,26 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         Object.assign(worst, { timer: 0, frame: 0, frames: 0 });
         if (!worst.watching) watchGaps();
         return;
+      case 'scroll': {
+        let page = document.querySelector<HTMLElement>('.plugin-surface');
+        while (page && !/auto|scroll/.test(getComputedStyle(page).overflowY)) page = page.parentElement;
+        if (!page) return say('scroll: no page');
+        const from = performance.now();
+        const gaps: number[] = [];
+        let before = from;
+        const step = () => {
+          const now = performance.now();
+          gaps.push(now - before);
+          before = now;
+          page.scrollTop += 24;
+          if (now - from < Number(value)) return void requestAnimationFrame(step);
+          gaps.sort((a, b) => a - b);
+          const q = (p: number) => gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * p))].toFixed(1);
+          say(`scroll ${gaps.length} frames to ${Math.round(page.scrollTop)} of ${page.scrollHeight}, p50 ${q(0.5)} p95 ${q(0.95)} p99 ${q(0.99)} max ${q(1)}`);
+        };
+        requestAnimationFrame(step);
+        return;
+      }
       case 'report': {
         await setDebugLog(true);
         for (const line of JSON.stringify(await buildReport(), null, 1).split(/\n|\\n/)) console.log(`[report] ${line}`);
