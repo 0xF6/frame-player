@@ -62,7 +62,7 @@ import { torrentLocalPath } from '$host/torrents';
 
 import { onBeforeClose } from './before-close';
 import { isDemoSource } from './demo.svelte';
-import { isPluginRef, refOf } from './plugins/sources';
+import { isPluginRef, refIsGone, refOf } from './plugins/sources';
 import { history, historyClears, isPrivatePath, linkPostersOn, onPosterForgotten, posterRenewed, positionKept } from './history.svelte';
 import { PosterClock } from './frame-poster-plan';
 import { playback } from './playback.svelte';
@@ -108,7 +108,7 @@ function posterSource(path: string): string | null {
   // A plugin's film is filed under its reference, never its address (which is private), and
   // behind the links' switch: it is a frame of something that came over the network.
   const ref = refOf(path);
-  if (ref) return history.prefs.enabled && linkPostersOn() ? ref : null;
+  if (ref) return history.prefs.enabled && linkPostersOn() && !refIsGone(ref) ? ref : null;
   if (isPrivatePath(path)) return null;
   if (parseTorrentUrl(path)) {
     const local = torrentFile?.of === path ? torrentFile.path : null;
@@ -235,9 +235,9 @@ async function capture(path: string, pos: number, of: PosterClock, grabbed: () =
     filed = true;
     const id = sourceId(path);
     const kept = await posterFromFrame({ id, source });
-    // A link's switch turned off while Rust was filing it, or the history was
+    // A link's switch turned off while Rust was filing it, its plugin removed, or the history
     // cleared: the purge has already run, and this poster is a picture of before it.
-    if (kept && (((isNetworkSource(source) || isPluginRef(source)) && !linkPostersOn()) || historyClears() !== clearsAt)) {
+    if (kept && (((isNetworkSource(source) || isPluginRef(source)) && !linkPostersOn()) || refIsGone(source) || historyClears() !== clearsAt)) {
       void forgetPoster({ id }).catch(() => {});
       return;
     }

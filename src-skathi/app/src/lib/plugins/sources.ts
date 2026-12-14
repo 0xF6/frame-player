@@ -242,8 +242,9 @@ export function noteGone(id: string): void {
   gone.add(id);
 }
 
-export function pluginIsGone(id: string): boolean {
-  return gone.has(id);
+/** Whether the plugin of this film was removed in this run. */
+export function refIsGone(ref: string): boolean {
+  return gone.has(parsePluginRef(ref)?.plugin ?? '');
 }
 
 /** Whether this plugin is on: the cards of one that is not are not shown. */

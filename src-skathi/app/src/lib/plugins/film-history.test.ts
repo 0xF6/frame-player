@@ -31,8 +31,8 @@ vi.mock('$host/files', async (orig) => ({
   setPrivatePaths: vi.fn(async () => {}),
 }));
 
-import { purgeLinkPosters } from '$host/thumbs';
-import { history, isPrivatePath, linkPostersOn, loadRecent, ownRecordOf, persistPosition, delaysFor, purgePluginHistory, rememberDelay, rememberTrack, saveResumeSnapshot, toggleLinkPosters, trackWishFor } from '$lib/history.svelte';
+import { forgetPoster, purgeLinkPosters } from '$host/thumbs';
+import { forgetRecents, history, isPrivatePath, linkPostersOn, loadRecent, ownRecordOf, persistPosition, delaysFor, purgePluginHistory, rememberDelay, rememberTrack, saveResumeSnapshot, toggleLinkPosters, trackWishFor, undoForget } from '$lib/history.svelte';
 import { player } from '$lib/player.svelte';
 import { sourceId } from '$lib/source';
 
@@ -41,6 +41,7 @@ import { contentOf } from '$lib/sync/content';
 import { BEGINNING } from './resume-decision';
 import { addPluginSource, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
 
+const dropped = forgetPoster as unknown as ReturnType<typeof vi.fn>;
 const purged = purgeLinkPosters as unknown as ReturnType<typeof vi.fn>;
 
 const URL_OF_FILM = 'http://192.168.1.20:8420/films/item-1/stream.mkv?static=true&token=s3cret';
@@ -227,6 +228,28 @@ describe('what is kept of a plugin’s film', () => {
     setActivePlugins(['org.example.shelf']);
     persistPosition(URL_OF_FILM, 700, 6000, 'A film');
     expect(ownRecordOf(REF)).toMatchObject({ pos: 700 });
+  });
+
+  it('goes with its poster when the plugin is removed, the one playing too, and is not put back by an undo', async () => {
+    const forgotten = () => dropped.mock.calls.map(([args]) => (args as { id: string }).id);
+    persistPosition(URL_OF_FILM, 600, 6000, 'A film');
+    await loadRecent();
+    player.filePath = URL_OF_FILM;
+    dropped.mockClear();
+    purgePluginHistory('org.example.shelf');
+    expect(forgotten()).toEqual([REF]);
+    player.filePath = null;
+
+    setActivePlugins(['org.example.shelf']);
+    persistPosition(URL_OF_FILM, 600, 6000, 'A film');
+    await loadRecent();
+    forgetRecents(history.recent, 'A film');
+    dropped.mockClear();
+    purgePluginHistory('org.example.shelf');
+    expect(forgotten()).toEqual([REF]);
+    undoForget();
+    expect(ownRecordOf(REF)).toBeNull();
+    expect(history.removedName).toBeNull();
   });
 
   it('goes with its plugin when the plugin is removed, and another plugin’s stays', async () => {

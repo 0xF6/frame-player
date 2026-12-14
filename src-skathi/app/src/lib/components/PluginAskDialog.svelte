@@ -29,7 +29,7 @@
   /// Only against files the viewer agreed to is there a difference to show.
   const was = $derived(ask.kind === 'install' && ask.inspection.installed?.approved ? ask.inspection.installed : null);
   const name = $derived(pluginName(pack, locale()));
-  const change = $derived(was ? consentChange(was.manifest, manifest) : null);
+  const change = $derived(was ? consentChange(was.manifest, manifest, was.refused) : null);
   const asked = $derived(change ? change.added : consentLines(manifest));
   const weighty = $derived(asked.filter((l) => l.tier !== 'info'));
   const small = $derived(asked.filter((l) => l.tier === 'info'));

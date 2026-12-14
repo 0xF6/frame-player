@@ -12,7 +12,7 @@
 
 import { isGuestWindow } from '$host/new-window';
 import { isDemoSource } from './demo.svelte';
-import { groupOf, isPluginRef, isPluginSource, noteGone, parsePluginRef, pluginIsGone, pluginIsOn, pluginsKnown, refOf, refPrefixOf } from './plugins/sources';
+import { groupOf, isPluginRef, isPluginSource, noteGone, parsePluginRef, pluginIsOn, pluginsKnown, refIsGone, refOf, refPrefixOf } from './plugins/sources';
 import type { OwnRecord } from './plugins/resume-decision';
 import { isAnnouncementSource } from './announce/played';
 
@@ -994,7 +994,7 @@ export function isPrivatePath(path: string): boolean {
 function refuses(path: string): boolean {
   const ref = refOf(path);
   if (!ref) return isPrivatePath(path);
-  return isPrivatePath(ref) || pluginIsGone(parsePluginRef(ref)?.plugin ?? '');
+  return isPrivatePath(ref) || refIsGone(ref);
 }
 
 /**
@@ -2342,7 +2342,8 @@ export function purgeTorrentHistory(infoHash: string) {
  * Forget everything recorded about a plugin's films: the plugin was removed, and a card nothing can
  * open is a record of what was watched with no use left. An id-shaped question, as a torrent's is:
  * every film of one plugin is filed under `plugin://<its id>/`. No "forgotten" marks are left: it is
- * the plugin that was removed, not the viewer's wish that the films were never seen.
+ * the plugin that was removed, not the viewer's wish that the films were never seen. Their posters go
+ * with them.
  */
 export function purgePluginHistory(plugin: string) {
   const prefix = refPrefixOf(plugin);
@@ -2350,6 +2351,11 @@ export function purgePluginHistory(plugin: string) {
   // One may be playing: its next position would write the record straight back.
   noteGone(plugin);
   if (lastKnownPos && mine(refOf(lastKnownPos.path) ?? '')) lastKnownPos = null;
+  // A removal of one's card that could still be undone, which would put it back.
+  if (removed?.paths.some((path) => mine(sourceId(path)))) forgetUndo();
+  // The saved posters by name: the prune that follows a purge keeps the playing film's.
+  const kept = [positionsLoad(), pinsLoad(), seenLoad(), upNextLoad()].flatMap((store) => Object.keys(store));
+  for (const id of new Set([...kept, refOf(player.filePath) ?? ''])) if (mine(id)) dropPoster(id);
   purgeStores(mine);
   dropRecent((item) => mine(item.id));
   void loadRecent();

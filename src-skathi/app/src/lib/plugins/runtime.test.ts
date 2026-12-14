@@ -65,7 +65,7 @@ const host: PluginHost = {
   install: async (_, hash) => {
     if (hash !== next.hash) throw new Error('not the package that was looked at');
     const old = find(ID);
-    disk = disk.filter((r) => r !== old).concat({ ...next, on: false, approved: false, origins: old?.origins ?? [] });
+    disk = disk.filter((r) => r !== old).concat({ ...next, on: !!old?.on && !old.dev, approved: true, origins: old?.origins ?? [] });
     return structuredClone(find(ID));
   },
   setEnabled: async (id, on) => {
@@ -77,7 +77,10 @@ const host: PluginHost = {
   grantOrigin: async (id, origin) => [...(find(id).origins = [...new Set([...find(id).origins, origin])])],
   revokeOrigin: async (id, origin) => [...(find(id).origins = find(id).origins.filter((o) => o !== origin))],
   setLevel: async (id, level) => void (find(id).level = level),
-  setPermission: async () => {},
+  setPermission: async (id, permission, on) => {
+    const was = (find(id).refused ?? []).filter((p) => p !== permission);
+    find(id).refused = on ? was : [...was, permission];
+  },
   filmCookies: async () => cookies,
   pictures: async (id) => `http://127.0.0.1:9/p/${id}/`,
   filmProxy: async () => 'http://fp:ticket@127.0.0.1:9',
@@ -85,6 +88,13 @@ const host: PluginHost = {
   blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
 };
+
+/** `work` while this function of the host's fails. */
+async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin', work: () => Promise<void>): Promise<void> {
+  const spy = vi.spyOn(host, name).mockRejectedValueOnce(new Error('the disk is full'));
+  await work();
+  spy.mockRestore();
+}
 
 type Player = Record<string, (...args: unknown[]) => Promise<unknown>>;
 const playerOf = (isolate: FakeIsolate) => isolate.options.expose.player as unknown as Player;
@@ -255,6 +265,14 @@ describe('switching a plugin off', () => {
     expect(plugins.active).toHaveLength(1);
   });
 
+  it('takes a list that cannot be read for no news: what runs goes on', async () => {
+    openPluginSection(ID, 'home');
+    await settle();
+    await failing('list', refreshPlugins);
+    expect(plugins.list).toHaveLength(1);
+    expect(isolator.alive).toHaveLength(1);
+  });
+
   it('ends one the host no longer lists', async () => {
     openPluginSection(ID, 'home');
     await settle();
@@ -291,6 +309,26 @@ describe('installing', () => {
     expect(now().calls.some(([n]) => n === 'fpMount')).toBe(true);
   });
 
+  it('leaves the switch to the host, which keeps it', async () => {
+    const set = vi.spyOn(host, 'setEnabled');
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    expect(set).not.toHaveBeenCalled();
+    expect(pluginById(ID)).toMatchObject({ on: true, hash: 'h2' });
+    // A package in the place of a developer's folder comes off.
+    disk = [record({ dev: true })];
+    await refreshPlugins();
+    const again = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await again;
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(pluginById(ID)).toMatchObject({ on: true, hash: 'h2' });
+    set.mockRestore();
+  });
+
   it('lists a package it cannot read as one that cannot run', async () => {
     disk = [record({ manifest: { ...manifest(), hosts: ['*'] } })];
     await refreshPlugins();
@@ -315,6 +353,44 @@ describe('installing', () => {
   });
 });
 
+describe('a removal', () => {
+  const REF = `plugin://${ID}/_/1`;
+  const watched = async () => {
+    noteGesture(ID);
+    await manager.ensure(ID);
+    await playerOf(now()).open({ key: '1', url: FILM, title: 'A film' });
+    persistPosition(latest(), 500, 3600);
+  };
+
+  it('that the host could not do leaves the plugin on, and its films', async () => {
+    await watched();
+    await failing('remove', () => removePlugin(pluginById(ID) as PluginRecord));
+    expect(plugins.error).toBe('the disk is full');
+    expect(plugins.active).toHaveLength(1);
+    expect(ownRecordOf(REF)?.pos).toBe(500);
+    await refreshPlugins();
+    expect(ownRecordOf(REF)?.pos).toBe(500);
+  });
+
+  it('that the player ended in is finished by the next run', async () => {
+    await watched();
+    const was = host.remove;
+    host.remove = async (id) => {
+      await was(id);
+      return new Promise(() => {});
+    };
+    void removePlugin(pluginById(ID) as PluginRecord);
+    await settle();
+    host.remove = was;
+    expect(ownRecordOf(REF)?.pos).toBe(500);
+    // The next run: nothing of this one is under way.
+    plugins.busy = false;
+    await refreshPlugins();
+    expect(ownRecordOf(REF)).toBeNull();
+    expect(localStorage.getItem('frameplayer.pluginsLeaving')).toBeNull();
+  });
+});
+
 describe('what a plugin may call', () => {
   it('is what it declares, and no more', async () => {
     disk = [record({ manifest: manifest({ userHosts: false, permissions: [{ name: 'net' }] }) })];
@@ -333,6 +409,19 @@ describe('what a plugin may call', () => {
     await settle();
     expect(isolator.made).toHaveLength(2);
     expect(Object.keys(playerOf(now()))).not.toContain('toast');
+    // Nor is it back with the next reading of the list.
+    await refreshPlugins();
+    await manager.stopAll();
+    await manager.ensure(ID);
+    expect(Object.keys(playerOf(now()))).not.toContain('toast');
+  });
+
+  it('has a permission back on the page when the host could not take it', async () => {
+    disk = [record({ manifest: manifest({ permissions: [{ name: 'net' }, { name: 'toast', optional: true }] }) })];
+    await refreshPlugins();
+    await failing('setPermission', () => setPluginPermission(pluginById(ID) as PluginRecord, 'toast', false));
+    expect(plugins.error).toBe('the disk is full');
+    expect(pluginById(ID)?.refused).toBeUndefined();
   });
 
   it('puts its films on only in the wake of a press', async () => {
@@ -438,11 +527,37 @@ describe('an address the viewer gives', () => {
     const { requestOrigin } = playerOf(now());
     expect(await requestOrigin(HOME)).toBe(false);
     noteGesture(ID);
-    for (const name of ['http://media-box:8420', 'http://media.local', 'http://media.lan', 'http://nas.home.arpa']) {
+    for (const name of ['http://media-box:8420', 'http://media.local', 'http://media.lan', 'http://nas.home.arpa', 'http://media.local.', 'http://nas.home.arpa.']) {
       await expect(requestOrigin(name)).rejects.toThrow('digits');
     }
     await expect(requestOrigin('ftp://media.example.org')).rejects.toThrow();
     expect(plugins.ask).toBeNull();
+  });
+
+  it('is in no start from the moment it is taken back, and stays when the host could not', async () => {
+    disk = [record({ origins: [HOME] })];
+    await refreshPlugins();
+    const was = host.revokeOrigin;
+    let done: () => void = () => {};
+    host.revokeOrigin = async (id, origin) => {
+      await new Promise<void>((resolve) => (done = resolve));
+      return was(id, origin);
+    };
+    const work = revokePluginOrigin(pluginById(ID) as PluginRecord, HOME);
+    await settle();
+    openPluginSection(ID, 'home');
+    await settle();
+    expect(now().options.net?.fetch).toEqual(['https://media.example.org/*']);
+    done();
+    await work;
+    host.revokeOrigin = was;
+    expect(isolator.alive).toHaveLength(1);
+    expect(now().options.net?.fetch).toEqual(['https://media.example.org/*']);
+
+    disk = [record({ origins: [HOME] })];
+    await refreshPlugins();
+    await failing('revokeOrigin', () => revokePluginOrigin(pluginById(ID) as PluginRecord, HOME));
+    expect(pluginById(ID)?.origins).toEqual([HOME]);
   });
 
   it('is gone from the plugin the moment it is taken back', async () => {
@@ -465,6 +580,18 @@ it('runs at the level the viewer chose, from the next isolate on', async () => {
   await settle();
   expect(isolator.made.map((i) => i.options.level)).toEqual(['vm', 'process']);
   expect(isolator.alive).toHaveLength(1);
+});
+
+it('runs at the level chosen while it was starting', async () => {
+  const was = host.pictures;
+  host.pictures = (id) => new Promise((resolve) => setTimeout(() => resolve(`http://127.0.0.1:9/p/${id}/`), 50));
+  openPluginSection(ID, 'home');
+  await settle();
+  const work = setPluginLevel(pluginById(ID) as PluginRecord, 'process');
+  await vi.advanceTimersByTimeAsync(200);
+  await work;
+  host.pictures = was;
+  expect(isolator.made.map((i) => i.options.level)).toEqual(['process']);
 });
 
 describe('a film of a plugin’s', () => {

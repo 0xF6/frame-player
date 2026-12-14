@@ -8,6 +8,7 @@
  *
  * Pure: it names keys of the dictionaries and gives no text.
  */
+import { asGranted } from './grants';
 import { has } from './manifest';
 import type { Manifest, Permission } from './types';
 
@@ -80,33 +81,29 @@ export interface ConsentChange {
   same: ConsentLine[];
 }
 
-/** What an update asks for against what the viewer agreed to. */
-export function consentChange(was: Manifest, now: Manifest): ConsentChange {
-  const before = new Map(consentLines(was).map((l) => [l.id, l]));
+/**
+ * What an update asks for against what the viewer agreed to. A permission the viewer withholds
+ * (`refused`) was never agreed to: an update that cannot do without it asks for it anew.
+ */
+export function consentChange(old: Manifest, now: Manifest, refused: readonly Permission[] = []): ConsentChange {
+  const was = asGranted({ manifest: old, refused: refused.filter((name) => now.permissions.some((p) => p.name === name && !p.optional)) });
+  const before = consentLines(was);
   const after = consentLines(now);
-  const added: ConsentLine[] = [];
-  const removed: ConsentLine[] = [];
-  const same: ConsentLine[] = [];
+  const change: ConsentChange = { added: [], removed: [], same: [] };
+  const put = (to: ConsentLine[], line: ConsentLine, hosts: string[]) => hosts.length && to.push({ ...line, hosts });
+  // Hosts are compared one by one and not by their line: a wildcard that became one of its names is
+  // another line, and no new host.
   for (const line of after) {
-    const old = before.get(line.id);
-    before.delete(line.id);
-    if (!old) {
-      added.push(line);
-      continue;
-    }
-    const fresh = line.hosts.filter((h) => !covered(was.hosts, h));
-    const gone = old.hosts.filter((h) => !covered(now.hosts, h));
-    if (fresh.length) added.push({ ...line, hosts: fresh });
-    if (gone.length) removed.push({ ...old, hosts: gone });
-    if (!line.hosts.length || line.hosts.some((h) => !fresh.includes(h))) same.push({ ...line, hosts: line.hosts.filter((h) => !fresh.includes(h)) });
+    if (isHosts(line)) {
+      put(change.added, line, line.hosts.filter((h) => !covered(was.hosts, h)));
+      put(change.same, line, line.hosts.filter((h) => covered(was.hosts, h)));
+    } else (before.some((l) => l.id === line.id) ? change.same : change.added).push(line);
   }
-  // A list that became a wildcard (or back) is one line gone and another come; what the other still
-  // covers is neither gained nor lost.
-  for (const old of before.values()) {
-    const gone = old.hosts.filter((h) => !covered(now.hosts, h));
-    if (!old.hosts.length || gone.length) removed.push({ ...old, hosts: gone });
+  for (const line of before) {
+    if (isHosts(line)) put(change.removed, line, line.hosts.filter((h) => !covered(now.hosts, h)));
+    else if (!after.some((l) => l.id === line.id)) change.removed.push(line);
   }
-  return { added: added.map((l) => (l.hosts.length ? { ...l, hosts: l.hosts.filter((h) => !covered(was.hosts, h)) } : l)).filter((l) => l.hosts.length || !isHosts(l)), removed, same };
+  return change;
 }
 
 const isHosts = (line: ConsentLine): boolean => line.id === 'hosts' || line.id === 'hosts_wide';

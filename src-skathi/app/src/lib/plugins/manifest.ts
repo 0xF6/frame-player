@@ -16,9 +16,9 @@ const MAX_SECTIONS = 4;
 
 const ID = /^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$/;
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
-const HOST = new RegExp(`^(\\*\\.)?((?:${LABEL}\\.)+${LABEL})(?::([0-9]{1,5}))?$`);
+const HOST = new RegExp(`^(\\*\\.)?((?:${LABEL}\\.)+${LABEL})(?::0*([0-9]{1,5}))?$`);
 /** What a developer's folder may name besides: one label, an address, `http://` in front. */
-const DEV_HOST = new RegExp(`^(http://)?(\\*\\.)?((?:${LABEL}\\.)*${LABEL})(?::([0-9]{1,5}))?$`);
+const DEV_HOST = new RegExp(`^(http://)?(\\*\\.)?((?:${LABEL}\\.)*${LABEL})(?::0*([0-9]{1,5}))?$`);
 /** Names of a network's own, not the world's: the host refuses the same ones (`manifest.rs`). */
 const PRIVATE = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);
 /** Path data and nothing else: letters of the commands, numbers, separators. */
@@ -34,14 +34,16 @@ const fail = (why: string): never => {
 const line = (v: unknown, max: number): string =>
   typeof v === 'string' ? v.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 
-const badPort = (port: string | undefined): boolean => port !== undefined && (Number(port) < 1 || Number(port) > 65535 || port.startsWith('0'));
+const badPort = (port: string | undefined): boolean => port !== undefined && (Number(port) < 1 || Number(port) > 65535);
 
 /**
  * One entry of `hosts`, in the one spelling it is kept in; throws for anything that is not a public name.
  * `dev`: the plugin runs from its author's folder, whose own server is `http://localhost:8080`.
  */
-export function readHost(entry: unknown, dev = false): string {
-  if (typeof entry !== 'string') return fail('a host is a string');
+export function readHost(raw: unknown, dev = false): string {
+  if (typeof raw !== 'string') return fail('a host is a string');
+  // As the host reads it (`parse_host_rule`), whose answer carries the entry as the author wrote it.
+  const entry = raw.trim().toLowerCase();
   if (dev) {
     const [, http = '', wildcard = '', name = '', port] = DEV_HOST.exec(entry) ?? [];
     if (!name || name.length > 253 || badPort(port)) return fail(`"${line(entry, 80)}" is not a host name`);

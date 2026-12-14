@@ -60,7 +60,7 @@ describe('what an update changes', () => {
     const now = manifest({ hosts: ['api.example.org', 'new.example.org'], permissions: perms('net', 'toast', 'playback') });
     const { added, removed, same } = consentChange(was, now);
     expect(added.map((l) => [l.id, l.hosts])).toEqual([['playback', []], ['hosts', ['new.example.org']]]);
-    expect(removed.map((l) => [l.id, l.hosts])).toEqual([['hosts', ['img.example.org']], ['secrets', []]]);
+    expect(removed.map((l) => [l.id, l.hosts])).toEqual([['secrets', []], ['hosts', ['img.example.org']]]);
     expect(same.map((l) => [l.id, l.hosts])).toEqual([['hosts', ['api.example.org']], ['toast', []]]);
   });
 
@@ -70,7 +70,17 @@ describe('what an update changes', () => {
     expect(consentChange(narrow, wide).added.map((l) => [l.id, l.hosts])).toEqual([['hosts_wide', ['*.example.org']]]);
     expect(consentChange(narrow, wide).removed).toEqual([]);
     expect(consentChange(wide, narrow).added).toEqual([]);
+    expect(consentChange(wide, narrow).same.map((l) => [l.id, l.hosts])).toEqual([['hosts', ['api.example.org']]]);
     expect(consentChange(wide, narrow).removed.map((l) => l.hosts)).toEqual([['*.example.org']]);
+  });
+
+  it('asks for a permission the viewer withheld once the plugin cannot do without it', () => {
+    const optional = manifest({ hosts: ['api.example.org'], permissions: [{ name: 'net', optional: true }, { name: 'playback', optional: true }] });
+    const needs = manifest({ hosts: ['api.example.org'], permissions: perms('net', 'playback') });
+    expect(ids(consentChange(optional, needs, ['net', 'playback']).added)).toEqual(['sensitive playback', 'ordinary hosts']);
+    expect(consentChange(optional, needs).added).toEqual([]);
+    // Still the viewer's to withhold: nothing to agree to.
+    expect(consentChange(optional, optional, ['net', 'playback']).added).toEqual([]);
   });
 
   it('knows what a wildcard covers', () => {

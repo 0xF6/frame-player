@@ -100,6 +100,8 @@ describe('a host of a manifest', () => {
   it('is a public name, a wildcard under one, either with a port', () => {
     for (const good of ['api.example.org', '*.example.org', '*.a.b.example.org', 'h.example.org:8443', 'xn--e1afmkfd.example.org', 'a-b.example.org']) expect(readHost(good)).toBe(good);
     expect(readHost('api.example.org:443')).toBe('api.example.org');
+    expect(readHost(' Media.Example.ORG:0443 ')).toBe('media.example.org');
+    expect(readHost('media.example.org:08443')).toBe('media.example.org:8443');
     for (const good of ['localhost:8443', 'nas', '127.0.0.1', 'http://localhost:8080', 'http://api.example.org']) expect(readHost(good, true)).toBe(good);
     expect(readHost('http://localhost:80', true)).toBe('http://localhost');
     for (const bad of ['http://', 'http://a/b', 'ftp://a', 'http://u@a', 'a b', 'a:0']) expect(() => readHost(bad, true)).toThrow(ManifestError);
@@ -108,8 +110,8 @@ describe('a host of a manifest', () => {
 
   it.each([
     '*', '*.*', '*.org', '*.*.org', 'a.*.org', '*example.org', 'api.example.org/*', 'api.example.org/', 'https://api.example.org', 'http://api.example.org',
-    'api.example.org:*', 'api.example.org:', 'api.example.org:0', 'api.example.org:08443', 'api.example.org:99999', ':sub.example.org', '(.*).example.org', '{a.}?example.org', 'a+.example.org',
-    'a\\.example.org', 'user@api.example.org', 'api.example.org?x', 'api.example.org#x', 'API.example.org', 'пример.example.org', ' api.example.org', 'api.example.org\n', 'api..example.org',
+    'api.example.org:*', 'api.example.org:', 'api.example.org:0', 'api.example.org:99999', ':sub.example.org', '(.*).example.org', '{a.}?example.org', 'a+.example.org',
+    'a\\.example.org', 'user@api.example.org', 'api.example.org?x', 'api.example.org#x', 'пример.example.org', 'api..example.org',
     '.example.org', 'api.example.org.', '-a.example.org', 'a-.example.org', 'a_b.example.org', '192.168.1.20', '192.168.1.20:8420', '1.1.1.1', '0x7f.1', '2130706433', '[::1]', '::1', 'localhost', 'a.localhost', 'localhost:8080',
     'nas.local', 'metadata.internal', 'router.home.arpa', 'example', '', 'a'.repeat(64) + '.example.org', `${'a.'.repeat(130)}org`,
   ])('is not %j', (bad) => {

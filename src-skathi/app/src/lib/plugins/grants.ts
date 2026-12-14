@@ -63,7 +63,7 @@ export interface Grants {
 export const may = (record: Pick<PluginRecord, 'manifest' | 'refused'>, name: Permission): boolean => has(record.manifest, name) && !record.refused?.includes(name);
 
 /** The manifest as it stands with what the viewer withholds taken out. */
-const had = (record: Pick<PluginRecord, 'manifest' | 'refused'>): Manifest => {
+export const asGranted = (record: Pick<PluginRecord, 'manifest' | 'refused'>): Manifest => {
   const { manifest, refused } = record;
   if (!refused?.length) return manifest;
   const net = !refused.includes('net');
@@ -87,7 +87,7 @@ export function originPattern(origin: string): string | null {
 
 /** What the page's own check reads: the same hosts and addresses the isolate's patterns are made from. */
 export function accessOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refused'>): Access {
-  const manifest = had(record);
+  const manifest = asGranted(record);
   return {
     hosts: manifest.hosts,
     // Addresses the viewer granted to a version that could ask for them do not outlive that right.
@@ -106,7 +106,7 @@ function playerCalls(manifest: Manifest): PlayerCall[] {
 }
 
 export function grantsOf(record: PluginRecord): Grants {
-  const manifest = had(record);
+  const manifest = asGranted(record);
   const level: Level = record.level === 'process' ? 'process' : 'vm';
   const modules: string[] = [...PURE_MODULES];
   if (has(manifest, 'storage') || has(manifest, 'storage.synced') || has(manifest, 'secrets')) modules.push('native:pluginapi');

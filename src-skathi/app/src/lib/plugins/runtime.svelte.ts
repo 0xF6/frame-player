@@ -130,7 +130,37 @@ function put(record: PluginRecord): void {
   tellActive();
 }
 
-/** Reads the list again, and ends whatever runs that may no longer, or is not what it was. */
+/** The plugins being removed, until what the player kept of their films is gone too: over a run that ended in between. */
+const LEAVING_KEY = 'frameplayer.pluginsLeaving';
+
+function leaving(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(LEAVING_KEY) ?? '[]');
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function setLeaving(ids: string[]): void {
+  try {
+    if (ids.length) localStorage.setItem(LEAVING_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(LEAVING_KEY);
+  } catch {
+    // Nowhere to keep it: the removal is finished by the run that began it, or not at all.
+  }
+}
+
+/** A removal the last run did not get to the end of: the host has let go of the plugin, the history had not. */
+function finishRemovals(): void {
+  for (const id of leaving()) if (!pluginById(id)) purgePluginHistory(id);
+  setLeaving([]);
+}
+
+/**
+ * Reads the list again, and ends whatever runs that may no longer, or is not what it was. A list that
+ * cannot be read says nothing of any plugin: the last one stands, and what runs goes on.
+ */
 export async function refreshPlugins(): Promise<void> {
   if (!plugins.available || !seam.host) {
     tellActive();
@@ -149,8 +179,13 @@ export async function refreshPlugins(): Promise<void> {
     plugins.list = read.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
   } catch (e) {
     console.warn(`[plugins] list: ${String(e)}`);
+    plugins.loaded = true;
+    tellActive();
+    return;
   }
   plugins.loaded = true;
+  // Not while this run is removing one itself.
+  if (!plugins.busy) finishRemovals();
   tellActive();
   for (const id of manager.ids()) {
     const record = pluginById(id);
@@ -210,6 +245,24 @@ async function guarded(work: () => Promise<void>): Promise<void> {
   }
 }
 
+/** The host's answer to a change the page has made already. When it could not, the page shows what the host has. */
+async function settled<T>(work: Promise<T> | undefined): Promise<T | undefined> {
+  try {
+    return await work;
+  } catch (e) {
+    await refreshPlugins();
+    throw e;
+  }
+}
+
+/** It runs, or is on its way to: a start has read its record already. */
+const runs = (id: string): boolean => manager.ids().includes(id);
+
+/** What is on screen of it is drawn again; nothing else starts it. */
+async function resume(id: string): Promise<void> {
+  if (manager.held(id)) await manager.ensure(id).catch(() => {});
+}
+
 /** The package looked at, the viewer asked, then installed. One that was on stays on, with its new files. */
 export function installPlugin(path: string): Promise<void> {
   return guarded(async () => {
@@ -224,11 +277,13 @@ export function installPlugin(path: string): Promise<void> {
     await stopPlugin(id);
     try {
       // By the hash the viewer was shown: a file exchanged in between is another package.
-      put(readRecord(await host.install(path, inspection.hash)));
-      if (was?.on) put(readRecord(await host.setEnabled(id, true, inspection.hash)));
+      const installed = readRecord(await settled(host.install(path, inspection.hash)));
+      put(installed);
+      // The switch is kept by the host, but for a package in the place of a developer's folder.
+      if (was?.on && !installed.on) put(readRecord(await settled(host.setEnabled(id, true, inspection.hash))));
     } finally {
       const now = pluginById(id);
-      if (held && now && mayRun(now)) void manager.ensure(id).catch(() => {});
+      if (held && now && mayRun(now)) void resume(id);
     }
   });
 }
@@ -265,12 +320,7 @@ export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<voi
       void stopPlugin(id);
       gestures.delete(id);
     }
-    try {
-      put(readRecord(await seam.host?.setEnabled(id, on, record.hash)));
-    } catch (e) {
-      await refreshPlugins();
-      throw e;
-    }
+    put(readRecord(await settled(seam.host?.setEnabled(id, on, record.hash))));
   });
 }
 
@@ -282,8 +332,13 @@ export function removePlugin(record: PluginRecord): Promise<void> {
     gestures.delete(id);
     // Its partition is deleted with it, which nothing may hold.
     await stopPlugin(id);
-    await seam.host?.remove(id);
-    purgePluginHistory(id);
+    setLeaving([...leaving(), id]);
+    try {
+      await settled(seam.host?.remove(id));
+      purgePluginHistory(id);
+    } finally {
+      setLeaving(leaving().filter((other) => other !== id));
+    }
     await refreshPlugins();
   });
 }
@@ -292,10 +347,12 @@ export function removePlugin(record: PluginRecord): Promise<void> {
 export function setPluginLevel(record: PluginRecord, level: Level): Promise<void> {
   const id = record.manifest.id;
   return guarded(async () => {
-    await seam.host?.setLevel(id, level);
+    // Before the host is asked: a start from here on reads it. One before it is ended below.
     const now = pluginById(id);
     if (now) put({ ...now, level });
-    if (manager.live(id)) await again(id);
+    const was = runs(id);
+    await settled(seam.host?.setLevel(id, level));
+    if (was) await again(id);
   });
 }
 
@@ -305,13 +362,14 @@ export function setPluginPermission(record: PluginRecord, permission: Permission
   return guarded(async () => {
     // Taken back here at once, whatever the host has to do for it.
     const refuse = (now: PluginRecord, off: boolean) => put({ ...now, refused: [...(now.refused ?? []).filter((p) => p !== permission), ...(off ? [permission] : [])] });
-    if (!on) refuse(pluginById(id) ?? record, true);
-    const was = manager.live(id) !== null;
-    if (!on) await stopPlugin(id);
-    await seam.host?.setPermission(id, permission, on);
+    if (!on) {
+      refuse(pluginById(id) ?? record, true);
+      return endedFor(id, () => seam.host?.setPermission(id, permission, false));
+    }
+    await settled(seam.host?.setPermission(id, permission, true));
     const now = pluginById(id);
-    if (now && on) refuse(now, false);
-    if (was) await again(id);
+    if (now) refuse(now, false);
+    if (runs(id)) await again(id);
   });
 }
 
@@ -319,13 +377,22 @@ export function setPluginPermission(record: PluginRecord, permission: Permission
 export function revokePluginOrigin(record: PluginRecord, origin: string): Promise<void> {
   const id = record.manifest.id;
   return guarded(async () => {
-    const was = manager.live(id) !== null;
-    await stopPlugin(id);
-    const origins = (await seam.host?.revokeOrigin(id, origin)) ?? [];
-    const now = pluginById(id);
-    if (now) put({ ...now, origins });
-    if (was && manager.held(id)) await manager.ensure(id).catch(() => {});
+    // Gone from the record before anything is awaited: a start while the host is asked is made without it.
+    const now = pluginById(id) ?? record;
+    put({ ...now, origins: now.origins.filter((o) => o !== origin) });
+    await endedFor(id, () => seam.host?.revokeOrigin(id, origin));
   });
+}
+
+/** Ends what runs with a right it has no more, has the host write that down, and starts it again if it is on screen. */
+async function endedFor(id: string, write: () => Promise<unknown> | undefined): Promise<void> {
+  const was = runs(id);
+  await stopPlugin(id);
+  try {
+    await settled(write());
+  } finally {
+    if (was) await resume(id);
+  }
 }
 
 async function again(id: string): Promise<void> {
@@ -373,7 +440,11 @@ setCall('log', (plugin, level, text) => {
 const granted = new Map<string, string>();
 
 /** A name that only a home's own router or the system answers for: it is a private address however it is spelled. */
-const homeName = (host: string): boolean => !host.startsWith('[') && !/^[0-9.]+$/.test(host) && (!host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)) && host !== 'localhost';
+function homeName(hostname: string): boolean {
+  // `media.local.` is the same name.
+  const host = hostname.replace(/\.$/, '');
+  return !host.startsWith('[') && !/^[0-9.]+$/.test(host) && (!host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)) && host !== 'localhost';
+}
 
 setCall('requestOrigin', async (plugin, address) => {
   const origin = originOf(String(address ?? '').slice(0, 2000));
