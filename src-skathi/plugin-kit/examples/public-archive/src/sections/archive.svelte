@@ -13,6 +13,7 @@
   let failed = $state(false);
   let open = $state.raw(null);
   let kept = $state.raw([]);
+  let keeping = $state(false);
 
   const isKept = $derived(open && kept.some((f) => f.id === open.id));
 
@@ -41,11 +42,20 @@
 
   const list = async () => void (kept = (await ask('/list')).films);
 
+  // One press at a time: a second one before the answer would ask for the same again. And the film is the one
+  // that was open at the press, whatever is open by the time the answer comes.
   async function keep() {
+    if (keeping) return;
+    const { id, title } = open;
     const on = !isKept;
-    await ask(`/list/${open.id}`, on ? 'PUT' : 'DELETE');
-    await list();
-    void toast(on ? t('kept', { title: open.title }) : t('let_go', { title: open.title }));
+    keeping = true;
+    try {
+      await ask(`/list/${id}`, on ? 'PUT' : 'DELETE');
+      await list();
+      void toast(t(on ? 'kept' : 'let_go', { title }));
+    } finally {
+      keeping = false;
+    }
   }
 
   // The words and the genre are read here, so the list is asked for again when either changes.
@@ -74,7 +84,7 @@
   >
     <fp-row gap="s">
       <fp-button kind="primary" icon="play" onpress={() => player.open({ key: open.id, title: open.title, url: `${ARCHIVE}/stream/${open.id}.mp4` })}>{t('play')}</fp-button>
-      <fp-button icon={isKept ? 'check' : 'plus'} onpress={keep}>{isKept ? t('in_list') : t('to_list')}</fp-button>
+      <fp-button icon={isKept ? 'check' : 'plus'} busy={keeping} onpress={keep}>{isKept ? t('in_list') : t('to_list')}</fp-button>
     </fp-row>
     <fp-divider />
     <fp-text tone="faint" size="s">{t('rights')}</fp-text>
