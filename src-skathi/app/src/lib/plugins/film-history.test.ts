@@ -207,6 +207,24 @@ describe('what is kept of a plugin’s film', () => {
     expect(await contentOf('https://media.example.com/another.mkv', { title: 'B', duration: 1, torrent: null })).toMatchObject({ kind: 'url' });
   });
 
+  it('is a film whatever its key ends in', () => {
+    const url = 'https://media.example.com/7.mkv';
+    addPluginSource(film({ key: 'preview.mp3', url }));
+    persistPosition(url, 590, 600, 'A short film');
+    expect(JSON.parse(localStorage.getItem('frameplayer.seen') ?? '{}')['plugin://org.example.shelf/home/preview.mp3']).toMatchObject({ done: true });
+  });
+
+  it('has its tracks under its own group when its address looks like a torrent’s', () => {
+    const hash = 'a'.repeat(40);
+    const of = (key: string) => film({ key, url: `http://127.0.0.1:8000/t/${hash}/${key}`, group: 'season-1' });
+    addPluginSource(of('0'));
+    addPluginSource(of('1'));
+    const wish = { lang: 'de', title: 'Main', codec: 'aac', forced: false, index: 1 };
+    rememberTrack(of('0').url, 'audio', wish);
+    expect(trackWishFor(of('1').url, 'audio')).toEqual(wish);
+    expect(stored()).not.toContain(hash);
+  });
+
   it('is not told to a room either when its address looks like a torrent’s', async () => {
     const url = `http://127.0.0.1:8000/t/${'a'.repeat(40)}/0`;
     addPluginSource(film({ url }));

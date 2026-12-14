@@ -440,11 +440,11 @@ const FOLDER_TRACKS_KEY = 'frameplayer.tracks.folder';
  * store that until now could never hold anything it was looking for.
  */
 function folderScopeKey(path: string): string | null {
+  // A plugin's film belongs to what its plugin says it does (a season), or to nothing, whatever its address looks like.
+  if (isPluginSource(path)) return groupOf(path);
   const torrent = parseTorrentUrl(path);
   // `parseTorrentUrl` lower-cases the hash, exactly as `sourceId` does.
   if (torrent) return torrentFolderKey(torrent.infoHash);
-  // A plugin's film belongs to what its plugin says it does (a season), or to nothing.
-  if (isPluginSource(path)) return groupOf(path);
   if (isNetworkSource(path)) return null;
   const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   return (cut > 0 ? path.slice(0, cut) : path).toLowerCase();
@@ -1167,7 +1167,8 @@ export function onEntered(hook: (path: string, dur: number) => void) {
 
 /// Played past its start: on top of "Recently watched", and no longer an offered next file (its own
 /// position, or its end, says what it is now). A song is not something to come back to, as below.
-function noteSeen(id: string, path: string, pos: number, dur: number, title: string | undefined, done: boolean) {
+/// `src` is how it is opened again: for a plugin's film a reference, which says nothing of the kind of file.
+function noteSeen(id: string, path: string, src: string, pos: number, dur: number, title: string | undefined, done: boolean) {
   const next = upNextLoad();
   if (id in next) {
     delete next[id];
@@ -1177,9 +1178,9 @@ function noteSeen(id: string, path: string, pos: number, dur: number, title: str
   const map = seenLoad();
   // New to the history, or first played in this run: a cover that failed or expired is asked again
   // when the file is played, never because of a launch (the hook's own checks skip a decided one).
-  if (!(id in map) || !enteredThisRun.has(id)) for (const hook of enteredHooks) hook(path, dur);
+  if (!(id in map) || !enteredThisRun.has(id)) for (const hook of enteredHooks) hook(src, dur);
   enteredThisRun.add(id);
-  map[id] = { ts: Date.now(), pos, dur, title: title || map[id]?.title, src: path, done };
+  map[id] = { ts: Date.now(), pos, dur, title: title || map[id]?.title, src, done };
   entriesSave(SEEN_KEY, map, seenLimit());
 }
 
@@ -1206,7 +1207,7 @@ export function persistPosition(
     const before = Object.keys(map);
     const finished = finishedAt(path, pos, dur, credits);
     if (finished) for (const hook of finishedHooks) hook(path);
-    if (startedAt(pos, dur)) noteSeen(id, src, pos, dur, title, finished);
+    if (startedAt(pos, dur)) noteSeen(id, path, src, pos, dur, title, finished);
     if (ref && startedAt(pos, dur)) noteFinished(id, finished ? { ts: Date.now(), dur, title } : null);
     if (!positionKept(path, pos, dur, credits)) delete map[id];
     // The title is only overwritten by a real one: mpv reports `media-title` a
