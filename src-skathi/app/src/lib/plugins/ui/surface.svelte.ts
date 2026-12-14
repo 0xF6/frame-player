@@ -2,7 +2,7 @@
  * One place on the page a plugin draws in: its batches in, its events out, and the end of it when the
  * stream is not what it should be.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { UiTree, type Dropped, type UiNode } from './tree.svelte';
 import { readBatch, WireError, type WireFault } from './wire';
 
@@ -39,6 +39,12 @@ export class Surface {
   stopped = $state.raw<{ fault: WireFault; detail: string } | null>(null);
   /** The element everything is drawn in, for the keyboard's place (`#keepFocus`). */
   host = $state.raw<HTMLElement | undefined>();
+
+  /**
+   * Moves on when what is drawn stands elsewhere and no size says so: its element was lent to another
+   * box, or the plugin put two parts in another order. What follows the view is measured anew (`watchView`).
+   */
+  place = $state.raw(0);
 
   #seq = 0;
   #queue: ArrayBuffer[] = [];
@@ -103,17 +109,26 @@ export class Surface {
       return this.stop(error.fault, error.message);
     }
     this.#keepFocus(() => this.tree.commit());
+    if (this.tree.takeReordered()) this.moved();
     const took = performance.now() - started;
     if (took > LONG_MS) this.#resumeAt = performance.now() + took * 2;
   }
 
-  /** The element with the keyboard is moved by a reorder, and an element that is moved loses it. */
+  moved(): void {
+    this.place = untrack(() => this.place) + 1;
+  }
+
+  /**
+   * The element with the keyboard is moved by a reorder, and an element that is moved loses it. Given
+   * back only when nobody has it: a field the batch drew with `autofocus` has taken it on purpose.
+   */
   #keepFocus(change: () => void): void {
     const had = this.host?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const field = had?.tagName === 'INPUT' ? { from: (had as HTMLInputElement).selectionStart, to: (had as HTMLInputElement).selectionEnd } : null;
     change();
     flushSync();
-    if (!had || document.activeElement === had || !this.host?.contains(had)) return;
+    const now = document.activeElement;
+    if (!had || (now && now !== document.body && now !== document.documentElement) || !this.host?.contains(had)) return;
     had.focus({ preventScroll: true });
     if (field && field.from !== null) (had as HTMLInputElement).setSelectionRange(field.from, field.to);
   }

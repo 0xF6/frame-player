@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { gridCells, gridStep, inView, lengthOf, listCells } from './cards';
+import { cardStep, entryOf, gridCells, gridStep, inView, lengthOf, listCells } from './cards';
 
 it('a grid fills its width with whole pixels and never goes under two columns', () => {
   for (const shape of ['poster', 'wide', 'square'] as const) {
@@ -40,4 +40,28 @@ it('the arrows walk a grid and stay in it', () => {
   expect(gridStep('ArrowLeft', 0, 10, 4)).toBe(null);
   expect(gridStep('End', 0, 10, 4)).toBe(9);
   expect(gridStep('ArrowRight', 3, 10, 1)).toBe(null);
+});
+
+it('a key goes over the cards that are switched off', () => {
+  const step = (key: string, at: number, columns: number, off: number[]) => cardStep(key, at, 10, columns, (i) => !off.includes(i));
+  expect(step('ArrowRight', 0, 4, [1, 2])).toBe(3);
+  expect(step('ArrowDown', 1, 4, [5])).toBe(9);
+  expect(step('ArrowUp', 9, 4, [5, 1])).toBe(null);
+  expect(step('Home', 5, 1, [0, 1])).toBe(2);
+  expect(step('End', 0, 4, [9])).toBe(8);
+  expect(step('End', 8, 4, [9])).toBe(null);
+  // A shelf is one line: the ends are of all its cards, drawn or not.
+  expect(step('End', 0, Infinity, [])).toBe(9);
+  expect(step('ArrowRight', 3, Infinity, [])).toBe(4);
+  expect(step('ArrowDown', 3, Infinity, [])).toBe(null);
+});
+
+it('the Tab key comes to a card that is drawn and can be pressed', () => {
+  const on = (i: number) => i !== 0 && i !== 20;
+  expect(entryOf([0, 1, 2], -1, on)).toBe(1);
+  expect(entryOf([0, 1, 2], 2, on)).toBe(2);
+  // The last one is scrolled out of the page, or was switched off.
+  expect(entryOf([20, 21, 22], 2, on)).toBe(21);
+  expect(entryOf([20, 21, 22], 20, on)).toBe(21);
+  expect(entryOf([], -1, on)).toBe(-1);
 });

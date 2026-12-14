@@ -103,6 +103,8 @@ export interface SurfaceEvent {
 export interface SurfaceView {
   /** A batch as it came: the decoder finds what is wrong with it, and tells `onstop`. */
   apply(buffer: unknown): void;
+  /** Its element stands in another box than it did. */
+  moved(): void;
   destroy(): void;
   /** What the plugin sent that this player does not draw, counted by name. */
   readonly dropped?: unknown;

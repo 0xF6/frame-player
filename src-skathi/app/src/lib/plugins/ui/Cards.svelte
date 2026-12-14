@@ -4,7 +4,7 @@
   import { tick } from 'svelte';
   import { fadeTo } from '$lib/loop';
   import Card from './Card.svelte';
-  import { asShape, gridCells, gridStep, inView, lengthOf, listCells } from './cards';
+  import { asShape, cardStep, entryOf, gridCells, inView, lengthOf, listCells } from './cards';
   import type { TagProps } from './schema';
   import { scrollerOf, watchView } from './scroller';
   import type { Surface } from './surface.svelte';
@@ -33,7 +33,6 @@
   const from = $derived(span[0]);
   const to = $derived(span[1]);
   const at = $derived(current?.live ? cards.indexOf(current) : -1);
-  const entry = $derived(at >= 0 ? at : Math.min(from, Math.max(0, cards.length - 1)));
 
   const shown = $derived.by(() => {
     const list: { card: UiNode; i: number }[] = [];
@@ -42,6 +41,8 @@
     if (held && at >= to) list.push({ card: cards[at], i: at });
     return list;
   });
+  const usable = (i: number) => (cards[i].props as TagProps<'fp-card'>).disabled !== true;
+  const entry = $derived(entryOf(shown.map((s) => s.i), at, usable));
   const shownGhosts = $derived.by(() => {
     const list: number[] = [];
     for (let i = Math.max(from, cards.length); i < to; i++) list.push(i);
@@ -49,6 +50,7 @@
   });
 
   $effect(() => {
+    void surface.place;
     if (el) return watchView(el, (next) => (seen = next));
   });
 
@@ -67,7 +69,7 @@
     // The arrows are the player's seek and volume: among cards they are the cards'.
     e.preventDefault();
     e.stopPropagation();
-    const to = gridStep(e.key, Number(from.dataset.at), cards.length, cells.columns);
+    const to = cardStep(e.key, Number(from.dataset.at), cards.length, cells.columns, usable);
     if (to === null) return;
     current = cards[to];
     held = true;

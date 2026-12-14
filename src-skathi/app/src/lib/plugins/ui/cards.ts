@@ -75,7 +75,7 @@ export function inView(step: number, size: number, perLine: number, count: numbe
   return [first * perLine, Math.min(count, (last + 1) * perLine)];
 }
 
-/** Which card an arrow key leads to in a grid, or `null`: the key is not one of these, or there is nothing that way. */
+/** Where a key leads in a grid, or `null`: the key is not one of these, or there is nothing that way. */
 export function gridStep(key: string, at: number, count: number, columns: number): number | null {
   let to: number;
   if (key === 'Home') to = 0;
@@ -86,4 +86,19 @@ export function gridStep(key: string, at: number, count: number, columns: number
   else if (key === 'ArrowDown') to = at + columns < count ? at + columns : Math.floor(at / columns) < Math.floor((count - 1) / columns) ? count - 1 : at;
   else return null;
   return to >= 0 && to < count && to !== at ? to : null;
+}
+
+/** Which card a key leads to: the one that way, over those that are switched off. */
+export function cardStep(key: string, at: number, count: number, columns: number, usable: (i: number) => boolean): number | null {
+  let to = gridStep(key, at, count, columns);
+  const on = key === 'Home' ? 'ArrowRight' : key === 'End' ? 'ArrowLeft' : key;
+  // From an end the way is along the cards, however many stand in a line.
+  while (to !== null && to !== at && !usable(to)) to = gridStep(on, to, count, on === key ? columns : Infinity);
+  return to === at ? null : to;
+}
+
+/** Which of the cards drawn the Tab key comes to: the last one that had the keyboard, else the first that can; -1 for none. */
+export function entryOf(drawn: readonly number[], last: number, usable: (i: number) => boolean): number {
+  if (drawn.includes(last) && usable(last)) return last;
+  return drawn.find(usable) ?? -1;
 }

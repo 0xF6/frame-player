@@ -1,10 +1,11 @@
 <script lang="ts">
   /// `fp-shelf`: the home screen's rail with a plugin's cards, of which only those in view are in the page.
+  import { tick } from 'svelte';
   import Rail from '$lib/components/start/Rail.svelte';
   import { railLength } from '$lib/home-layout';
   import { fadeTo } from '$lib/loop';
   import Card from './Card.svelte';
-  import { asShape, GAP, inView, shelfCells } from './cards';
+  import { asShape, cardStep, GAP, inView, shelfCells } from './cards';
   import type { TagProps } from './schema';
   import { watchView } from './scroller';
   import type { Surface } from './surface.svelte';
@@ -22,6 +23,7 @@
   let held = $state.raw<UiNode | null>(null);
 
   $effect(() => {
+    void surface.place;
     if (el) return watchView(el, (seen) => (view = Math.floor(seen.width)));
   });
 
@@ -38,6 +40,20 @@
     if (at >= to) list.push({ card: cards[at], i: at });
     return list;
   });
+
+  /// The rail walks the cards it finds in the page, which are those in view: the way over all of them is here.
+  async function onkeydown(e: KeyboardEvent) {
+    const from = (e.target as HTMLElement).closest<HTMLElement>('[data-at]');
+    if (!from || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !/^(Arrow|Home$|End$)/.test(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const to = cardStep(e.key, Number(from.dataset.at), cards.length, Infinity, (i) => (cards[i].props as TagProps<'fp-card'>).disabled !== true);
+    if (to === null) return;
+    held = cards[to];
+    await tick();
+    // The rail brings into view what the keyboard came to.
+    el?.querySelector<HTMLElement>(`[data-at="${to}"]`)?.focus({ preventScroll: true });
+  }
 
   let told = -1;
   $effect(() => {
@@ -57,8 +73,10 @@
   {#if view > 0 && (cards.length || ghosts)}
     <Rail label={p.title ?? ''} height={cells.height} {view} {length} pad={{ left: 0, right: 0 }} gap={0} arrow={cells.picture.height / 2} bind:x>
       <!-- The rail's row is one box as long as all of them, and each card stands at its place in it. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="shelf-cells"
+        {onkeydown}
         style="width: {length}px; height: {cells.height}px"
         onfocusin={(e) => (held = cards[Number((e.target as HTMLElement).closest<HTMLElement>('[data-at]')?.dataset.at)] ?? null)}
         onfocusout={() => (held = null)}

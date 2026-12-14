@@ -17,7 +17,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const NAMES = ['fp-form', 'fp-input', 'fp-switch', 'input', 'submit', 'name', 'value', 'press', 'fp-button', 'change', 'fp-card'];
+const NAMES = ['fp-form', 'fp-input', 'fp-switch', 'input', 'submit', 'name', 'value', 'press', 'fp-button', 'change', 'fp-card', 'fp-grid', 'fp-select', 'choices'];
 const text = (s: string) => {
   const out = [s.length];
   for (let i = 0; i < s.length; i += 2) out.push((s.charCodeAt(i) | ((i + 1 < s.length ? s.charCodeAt(i + 1) : 0) << 16)) >>> 0);
@@ -76,6 +76,19 @@ describe('a field', () => {
     owned.edit('ab');
     apply(str(2, 'value', ''));
     expect(owned.value).toBe('ab');
+  });
+
+  it('was changed only by the viewer: what the plugin puts in is no change of theirs', () => {
+    const { owned, apply } = field();
+    apply(str(2, 'value', 'A'));
+    apply(str(2, 'value', 'B'));
+    expect(owned.left()).toBe(false);
+    owned.edit('C');
+    expect(owned.left()).toBe(true);
+    expect(owned.left()).toBe(false);
+    owned.edit('CD');
+    owned.edit('C');
+    expect(owned.left()).toBe(false);
   });
 
   it('that went sends nothing', () => {
@@ -162,4 +175,39 @@ describe('a plugin that writes faster than the page draws', () => {
     for (let i = 0; i < 300; i++) surface.apply(batch([]));
     expect(surface.stopped?.fault).toBe('flood');
   });
+});
+
+it('a choice is kept by the plugin’s own word for it, whatever is in the word', () => {
+  const { surface, apply } = made();
+  const choices = [{ value: 'a\u202e', label: 'One' }, { value: 'a', label: 'Two' }];
+  apply(el(2, 'fp-select'), [...op(OP.prop, 2, 'choices', VALUE.json), ...text(JSON.stringify(choices))], str(2, 'value', 'a\u202e'));
+  const node = surface.tree.node(2)!;
+  expect((node.props.choices as readonly { value: string }[]).map((c) => c.value)).toEqual(['a\u202e', 'a']);
+  expect(node.owned!.value).toBe('a\u202e');
+});
+
+it('what follows the view is told when two parts of the page change places, and not two cards', () => {
+  const { surface, apply } = made();
+  apply(el(2, 'fp-grid'), el(3, 'fp-grid'), el(4, 'fp-card', 2), el(5, 'fp-card', 2));
+  apply(op(OP.move, 5).concat(4));
+  expect(surface.place).toBe(0);
+  apply(op(OP.move, 3).concat(2));
+  expect(surface.place).toBe(1);
+});
+
+it('the keyboard goes back to what a batch moved, and not from a field the batch gave it to', () => {
+  const { surface, apply } = made();
+  const focus = vi.fn();
+  const had = { tagName: 'BUTTON', focus } as unknown as HTMLElement;
+  surface.host = { contains: () => true } as unknown as HTMLElement;
+  const doc = document as unknown as { activeElement: unknown };
+  const drawn = (then: unknown) => {
+    doc.activeElement = had;
+    vi.spyOn(surface.tree, 'commit').mockImplementationOnce(() => void (doc.activeElement = then));
+    apply();
+  };
+  drawn(null);
+  expect(focus).toHaveBeenCalledTimes(1);
+  drawn({ tagName: 'INPUT' });
+  expect(focus).toHaveBeenCalledTimes(1);
 });

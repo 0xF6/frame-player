@@ -117,7 +117,7 @@ connectPlugins({
   mountSurface: (_, __, options) => {
     const view = { options, applied: [] as unknown[], destroyed: false };
     views.push(view);
-    return { apply: (b) => void view.applied.push(b), destroy: () => void (view.destroyed = true) };
+    return { apply: (b) => void view.applied.push(b), moved: () => {}, destroy: () => void (view.destroyed = true) };
   },
 });
 initPluginSurfaces();

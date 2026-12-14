@@ -16,6 +16,8 @@
 
   function lend(node: HTMLElement) {
     node.appendChild(surface.el);
+    // Another box scrolls it from here on.
+    surface.view?.moved();
     return () => {
       // Another slot may have taken it already.
       if (surface.el.parentNode === node) surface.el.remove();

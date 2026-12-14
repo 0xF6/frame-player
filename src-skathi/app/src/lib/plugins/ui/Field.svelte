@@ -15,8 +15,6 @@
 
   let el = $state<HTMLInputElement | undefined>();
   let composing = $state(false);
-  /// What the viewer last left in it, for `change`.
-  let left = '';
 
   const text = () => String(node.owned?.value ?? '');
 
@@ -30,7 +28,6 @@
   });
 
   onMount(() => {
-    left = text();
     // Only from nobody, or from this plugin: an answer that comes late must not take the keyboard from
     // a field the viewer has gone on to.
     const now = document.activeElement;
@@ -38,9 +35,7 @@
   });
 
   function settle() {
-    if (text() === left) return;
-    left = text();
-    surface.fire(node, 'change', { value: left });
+    if (node.owned?.left()) surface.fire(node, 'change', { value: text() });
   }
 
   function onkeydown(e: KeyboardEvent) {

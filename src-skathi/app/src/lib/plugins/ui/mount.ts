@@ -9,6 +9,8 @@ export type { SurfaceEvent, SurfaceOptions } from './surface.svelte';
 export interface MountedSurface {
   /** A batch as it came from the isolate, whatever it is: nothing thrown here is the plugin's doing. */
   apply(buffer: unknown): void;
+  /** Its element stands in another box than it did. */
+  moved(): void;
   destroy(): void;
   /** What the plugin sent that this player does not draw, for its log. */
   readonly dropped: Dropped;
@@ -20,6 +22,7 @@ export function mountSurface(target: HTMLElement, id: number, options: SurfaceOp
   const view = mount(SurfaceView, { target, props: { surface } });
   return {
     apply: (buffer) => surface.apply(buffer),
+    moved: () => surface.moved(),
     destroy() {
       surface.end();
       void unmount(view);

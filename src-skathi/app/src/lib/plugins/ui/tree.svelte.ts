@@ -29,6 +29,8 @@ export class OwnedValue {
   #seen = 0;
   #flying = false;
   #waiting = false;
+  /** What it was when the viewer began to change it, until `left`. */
+  #before: string | boolean | null = null;
   readonly #send: (value: string | boolean, revision: number) => boolean;
 
   /** `send` says whether anybody listens: a change nobody hears is not waited for. */
@@ -40,10 +42,18 @@ export class OwnedValue {
   /** The viewer changed it. */
   edit(value: string | boolean): void {
     if (value === this.value) return;
+    this.#before ??= this.value;
     this.value = value;
     this.#made++;
     if (this.#flying) this.#waiting = true;
     else this.#go();
+  }
+
+  /** The viewer is done with it: whether they changed it. What the plugin alone changed is no change of theirs. */
+  left(): boolean {
+    const before = this.#before;
+    this.#before = null;
+    return before !== null && before !== this.value;
   }
 
   /** Sends what waits now: something that depends on it follows (a form is sent). */
@@ -173,6 +183,8 @@ export class UiTree implements WireSink {
   readonly #owners = new Set<OwnedValue>();
   #lastId = ROOT_ID;
   #dirty: UiNode[] = [];
+  /** Something other than a card changed its place among its siblings since this was last asked. */
+  #reordered = false;
   readonly #allowedImage: (url: string) => boolean;
   readonly #sendOwned: (node: UiNode, value: string | boolean, revision: number) => boolean;
 
@@ -285,7 +297,9 @@ export class UiTree implements WireSink {
     if (!node.spec) return;
     const spec = propSpec(node.spec, name);
     if (!spec) return this.#drop(`prop ${node.tag}.${name}`);
-    const good = coerce(spec, value, this.#allowedImage);
+    // Which of the choices: the plugin's own word for one, never shown, and kept as `choices` keeps it.
+    const choice = name === node.ownedName && 'choices' in node.spec.props && typeof value === 'string' && value.length <= 200;
+    const good = choice ? value : coerce(spec, value, this.#allowedImage);
     if (good === undefined) this.#drop(`value of ${node.tag}.${name}`);
     this.#set(node, name, good);
   }
@@ -310,6 +324,13 @@ export class UiTree implements WireSink {
     if (before === node || before === node.next) return;
     this.#unlink(node);
     this.#link(node, parent, before);
+    if (node.tag !== 'fp-card') this.#reordered = true;
+  }
+
+  takeReordered(): boolean {
+    const was = this.#reordered;
+    this.#reordered = false;
+    return was;
   }
 
   remove(id: number): void {
