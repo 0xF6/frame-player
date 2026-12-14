@@ -757,8 +757,7 @@
      the root rule or without it, en and ru rows are the same to the pixel; the zh rules made a
      label 17.33px against Edge's 16 and the tab row 34 against 32, and without them it is 16 and 32. */
 
-  /* `--ui-shadow-drop` (the logo over the video, +page.svelte; the window buttons have an outline
-     of their own, TopBar.svelte `.halo`) is two
+  /* `--ui-shadow-drop` (the logo over the video, +page.svelte; the window buttons have none) is two
      drop-shadows; Skathi keeps the first and drops the second, the 6px halo ("dropped a second
      drop-shadow()"), and the logo's shadow came out at 62% of WebView2's darkness. One shadow,
      a little wider and darker, is 90% (measured on a white strip at a88f6683, Edge 158). */
@@ -931,13 +930,13 @@
     :global(html[data-hdr-text][data-glass][data-bar^='v1'] .osc .controls button.speed),
     :global(html[data-hdr-text] .player.mini .osc.pip .seekrow .time),
     :global(html[data-hdr-text] .hovertip .tiptext),
+    :global(html[data-hdr-text] .winbtn),
     :global(html[data-hdr-text] .mini-play),
     :global(html[data-hdr-text] .mini-corner),
     :global(html[data-hdr-text] .osd .osd-text),
     :global(html[data-hdr-text] .precise-hint > span.on) {
       color: var(--hdr-white) !important;
     }
-    :global(html[data-hdr-text] .winbtn),
     :global(html[data-hdr-text] .hovertip .hover-chapter),
     :global(html[data-hdr-text] .osd .osd-sub),
     :global(html[data-hdr-text] .precise-hint > span:not(.on)) {
@@ -954,12 +953,8 @@
     :global(html[data-hdr-text] .seekpiece.played .seekbuffered) {
       display: none !important;
     }
-    /* The caption buttons' glyphs: their dark halo path, and a stroke-only path's default fill, give the
-       icon a colour of its own, which Skathi clips at white; without them it is a `currentColor` mask and
-       takes the tone. The dense shade under the title bar stands in for the halo. */
-    :global(html[data-hdr-text] .winbtn .halo) {
-      stroke: none !important;
-    }
+    /* The caption buttons' glyphs: a stroke-only path's default fill gives the icon a colour of its own,
+       which Skathi clips at white; without it the icon is a `currentColor` mask and takes the tone. */
     :global(html[data-hdr-text] .winbtn svg path[stroke]) {
       fill: none !important;
     }
