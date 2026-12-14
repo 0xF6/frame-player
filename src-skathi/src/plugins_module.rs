@@ -15,6 +15,8 @@
 //! function cannot hand back a promise to settle from a thread of its own.
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Once;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +46,31 @@ fn word<T: serde::de::DeserializeOwned>(text: String) -> Result<T, String> {
     serde_json::from_value(Value::String(text)).map_err(|e| e.to_string())
 }
 
+/// Deletes a partition, or empties it while something holds it, or leaves it to
+/// [`sweep_partitions`]. A file held for a moment is waited for, as in `plugins::disk`.
+fn drop_partition(id: &str) {
+    let gone = skathi::isolate_partition(id).and_then(|partition| {
+        for _ in 0..9 {
+            if partition.delete().is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        partition.delete().or_else(|_| partition.clear(None))
+    });
+    if let Err(e) = gone {
+        eprintln!("[plugins] {id}: its partition is left for later: {e}");
+    }
+}
+
+/// Deletes the partitions of plugins that are not here any more. Without it a plugin installed again
+/// would find the session cookies of the one that was removed. With an unreadable state nothing is
+/// known to be gone, and nothing goes.
+fn sweep_partitions(store: &Store) {
+    let (Ok(kept), Ok(found)) = (store.ids(), skathi::isolate_partitions()) else { return };
+    found.iter().filter(|id| !kept.contains(*id)).for_each(|id| drop_partition(id));
+}
+
 #[derive(Default)]
 pub struct PluginsModule;
 
@@ -52,7 +79,10 @@ impl PluginsModule {
     /// Every plugin, as `plugins::Info`.
     #[task]
     pub fn list(&self, caller: skathi::Caller) -> Result<Value, String> {
-        Ok(value(page_only(&caller)?.list()))
+        let store = page_only(&caller)?;
+        static SWEPT: Once = Once::new();
+        SWEPT.call_once(|| sweep_partitions(&store));
+        Ok(value(store.list()))
     }
 
     /// The package at `path` (a `.fpplugin` file or a folder), looked at and not installed:
@@ -65,13 +95,17 @@ impl PluginsModule {
     /// Installs the package at `path` if it is still the one inspected (`hash`).
     #[task]
     pub fn install(&self, caller: skathi::Caller, path: String, hash: String) -> Result<Value, String> {
-        page_only(&caller)?.install(Path::new(&path), &hash).map(value)
+        let store = page_only(&caller)?;
+        sweep_partitions(&store);
+        store.install(Path::new(&path), &hash).map(value)
     }
 
     /// Runs a plugin from its author's folder (developer mode).
     #[task]
     pub fn dev_folder(&self, caller: skathi::Caller, path: String) -> Result<Value, String> {
-        page_only(&caller)?.dev_folder(Path::new(&path)).map(value)
+        let store = page_only(&caller)?;
+        sweep_partitions(&store);
+        store.dev_folder(Path::new(&path)).map(value)
     }
 
     /// Switches a plugin on (approving the files `hash` names) or off.
@@ -93,12 +127,12 @@ impl PluginsModule {
     }
 
     /// Removes a plugin with its stores, its secrets, its grants and its partition. The page has
-    /// ended its isolate first; a partition still held is emptied instead.
+    /// ended its isolate first. A partition somebody holds does not keep the plugin: it goes later.
     #[task]
     pub fn remove(&self, caller: skathi::Caller, id: String) -> Result<(), String> {
         page_only(&caller)?.remove(&id)?;
-        let partition = skathi::isolate_partition(&id)?;
-        partition.delete().or_else(|_| partition.clear(None))
+        drop_partition(&id);
+        Ok(())
     }
 
     /// The code of a plugin that is on: `{main, locales, hash}`.

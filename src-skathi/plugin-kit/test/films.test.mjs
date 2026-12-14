@@ -1,4 +1,4 @@
-// `open` of a plugin: the film it answers with is played, and one it played itself is not played twice.
+// `open` of a plugin: the film it answers with goes to the player, which plays it; one it played itself is not answered.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { folder, start } from './run.mjs';
@@ -9,16 +9,16 @@ const plugin = (open) => folder(
   { permissions: [{ name: 'player.open' }] },
 );
 
-test('the film that open answers with is played, with the key it was asked for', async () => {
+test('the film that open answers with is the player’s to play', async () => {
   const played = [];
   const { plugin: p } = await start(plugin(`async ({ key }) => ({ key, url: 'https://films.example/' + key, title: 'One' })`), { host: { open: async (film) => void played.push(film) } });
-  await p.fpOpen({ key: '1', resume: null });
-  assert.deepEqual(played, films);
+  assert.deepEqual(await p.fpOpen({ key: '1', resume: null }), films[0]);
+  assert.deepEqual(played, []);
 });
 
 test('one that plays it itself and answers nothing is not asked twice', async () => {
   const played = [];
   const { plugin: p } = await start(plugin(`async ({ key }) => { await player.open({ key, url: 'https://films.example/' + key, title: 'One' }); }`), { host: { open: async (film) => void played.push(film) } });
-  await p.fpOpen({ key: '1', resume: null });
+  assert.equal(await p.fpOpen({ key: '1', resume: null }), undefined);
   assert.deepEqual(played, films);
 });

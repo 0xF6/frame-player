@@ -5,6 +5,7 @@ import VECTORS from './access-vectors.txt?raw';
 import { accessOf, grantsOf, hostPattern, originPattern, PURE_MODULES } from './grants';
 import { sameFile } from './permissions';
 import { readHost, readManifest, ManifestError } from './manifest';
+import { reach } from './origin';
 import { PERMISSIONS, type PluginRecord } from './types';
 
 const manifest = (over: Record<string, unknown> = {}) =>
@@ -113,6 +114,18 @@ describe('a host of a manifest', () => {
     'nas.local', 'metadata.internal', 'router.home.arpa', 'example', '', 'a'.repeat(64) + '.example.org', `${'a.'.repeat(130)}org`,
   ])('is not %j', (bad) => {
     expect(() => readHost(bad)).toThrow(ManifestError);
+  });
+
+  it('may be this machine over http for a plugin run from its author’s folder, and for no other', () => {
+    for (const own of ['http://localhost:47812', 'http://127.0.0.1:8096', 'localhost:8443', 'nas', 'api.example.org']) expect(readHost(own, true)).toBe(own);
+    expect(readHost('http://localhost:80', true)).toBe('http://localhost');
+    for (const bad of ['http://*:80', 'http://localhost/*', 'http://localhost:0', 'http://u@localhost', 'https://localhost', '*', '(.*)', 'http://[::1]:80']) expect(() => readHost(bad, true), bad).toThrow(ManifestError);
+    const hosts = { hosts: ['http://localhost:47812'], permissions: perms('net') };
+    expect(() => manifest(hosts)).toThrow(ManifestError);
+    const dev: PluginRecord = { ...record(), dev: true, manifest: readManifest({ ...record().manifest, ...hosts }, true) };
+    expect(grantsOf(dev).net?.fetch).toEqual(['http://localhost:47812/*']);
+    expect(reach(accessOf(dev), 'http://localhost:47812/art/1.jpg')).toBe('declared');
+    for (const other of ['https://localhost:47812/', 'http://localhost/', 'http://127.0.0.1:47812/']) expect(reach(accessOf(dev), other)).toBeNull();
   });
 
   it('is not anything but text', () => {

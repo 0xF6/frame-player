@@ -75,6 +75,7 @@ function readPermissions(raw: unknown): PermissionEntry[] {
   return out;
 }
 
+/** `dev`: the manifest of a folder its author runs it from (`readHost`). */
 export function readManifest(raw: unknown, dev = false): Manifest {
   const m = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : fail('there is no manifest');
   const id = typeof m.id === 'string' && ID.test(m.id) ? m.id : fail('its id is not one');

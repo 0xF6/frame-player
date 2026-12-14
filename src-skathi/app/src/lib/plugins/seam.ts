@@ -68,8 +68,8 @@ export interface CreateOptions {
   modules: readonly string[];
   net?: { fetch: readonly string[]; cookies: 'own'; cache: true };
   limits: { memory: number; taskTime: number };
-  wasm: false;
   jit?: true;
+  wasm: false;
   expose: { player: HostFunctions };
 }
 

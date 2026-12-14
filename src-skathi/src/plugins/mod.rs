@@ -19,12 +19,13 @@
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
 pub mod gate;
+mod disk;
 pub mod manifest;
 pub mod package;
 pub mod state;
 pub mod values;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -176,12 +177,32 @@ impl Store {
 
     fn state(&self) -> State {
         let _held = locked();
-        State::load(&self.state_file())
+        State::load(&self.state_file()).unwrap_or_else(|e| {
+            eprintln!("[plugins] {e}");
+            State::default()
+        })
+    }
+
+    /// Every plugin with a record or a folder here, for deciding what else may go: an error where
+    /// either cannot be read, and a folder counts because a broken state begins empty.
+    pub fn ids(&self) -> Result<BTreeSet<String>, String> {
+        let _held = locked();
+        let mut ids: BTreeSet<String> = State::load(&self.state_file())?.plugins.into_keys().collect();
+        match std::fs::read_dir(&self.root) {
+            Ok(entries) => {
+                for entry in entries {
+                    ids.insert(entry.map_err(|e| e.to_string())?.file_name().to_string_lossy().into_owned());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        Ok(ids)
     }
 
     fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        let mut state = State::load(&self.state_file());
+        let mut state = State::load(&self.state_file())?;
         let out = f(&mut state)?;
         state.save(&self.state_file())?;
         Ok(out)
@@ -274,7 +295,7 @@ impl Store {
     /// reads the manifest again. Refused for a plugin that is installed: its store and its secrets
     /// would be handed to other files under the same name.
     pub fn dev_folder(&self, path: &Path) -> Result<Info, String> {
-        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = disk::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let package = Package::read_dir(&path, true)?;
         speaks(&package.manifest)?;
         let id = package.manifest.id.clone();
@@ -351,18 +372,25 @@ impl Store {
     /// Removes a plugin and everything kept for it: its package (never an author's folder), its
     /// stores, its secrets, what was granted to it. May block on the system's secret store. Its
     /// partition is the caller's to delete (`plugins_module.rs`): only a running app has any.
+    ///
+    /// Both folders leave in one step each or stay: one that is held (on Windows, a file open in it)
+    /// keeps the plugin whole, to be removed again.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let dir = self.dir_of(id)?;
         let record = self.change(|s| {
-            for folder in [&dir, &self.data.join(id)] {
-                match std::fs::remove_dir_all(folder) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("removing the plugin: {e}")),
-                    _ => {}
+            let err = |e: std::io::Error| format!("removing the plugin: {e}");
+            let package = disk::set_aside(&dir).map_err(err)?;
+            disk::set_aside(&self.data.join(id)).map_err(|e| {
+                if let Some(package) = &package {
+                    let _ = disk::rename(package, &dir);
                 }
-            }
+                err(e)
+            })?;
             Ok(s.plugins.remove(id))
         })?;
         gate::forget(id);
+        disk::sweep(&self.root);
+        disk::sweep(&self.data);
         for key in record.map(|r| r.secrets).unwrap_or_default() {
             // A secret that cannot be removed does not keep the plugin installed.
             if let Err(e) = crate::credentials::delete(&secret_store(id), &key) {
@@ -430,7 +458,7 @@ impl Store {
     /// removed meanwhile does not get its folder back.
     fn values<R>(&self, id: &str, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        allowed(&State::load(&self.state_file()), id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
+        allowed(&State::load(&self.state_file())?, id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
         self.dir_of(id)?;
         let dir = self.data.join(id);
         let mut values = Values::load(&dir, synced)?;
@@ -693,6 +721,20 @@ mod tests {
         assert!(store.set_enabled(id, true, &listed.hash).unwrap().enabled);
         assert_eq!(store.source(id).unwrap().main, "2");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_may_go_is_decided_by_records_and_folders_and_by_neither_when_the_state_is_unreadable() {
+        let root = temp_dir("ids");
+        let store = Store { root: root.join("plugins"), data: root.join("plugin-data") };
+        assert!(store.ids().unwrap().is_empty());
+        std::fs::create_dir_all(store.root.join("org.example.shelf")).unwrap();
+        std::fs::write(store.state_file(), "{ not json").unwrap();
+        assert!(store.ids().unwrap().contains("org.example.shelf"));
+        // A folder where the file should be: an error on every system, and not "nothing is here".
+        std::fs::create_dir_all(store.state_file()).unwrap();
+        assert!(store.ids().is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
