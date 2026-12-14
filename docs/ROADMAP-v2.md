@@ -1188,7 +1188,7 @@ does not divide the display's (24p on 60, 120 or 144 Hz), a refresh that falls
 between two frames gets a blend of them, weighted by where it falls, instead of
 one frame held for an uneven number of refreshes. It removes the uneven cadence
 (judder). It does not invent motion, so it is not the 24 → 60 "smooth video" of a
-television or SVP (that is a separate question, see "Considered").
+television or SVP (that is V2-35).
 
 Why it is cheap in version 2: it needs `video-sync=display-resample`, and on
 Windows the host already plays a film with it (`src-skathi/src/windows/mpv.rs`,
@@ -1300,6 +1300,96 @@ at 24/23.976/25p (16 px a frame on screen), and is unchanged at 30p and at
   those without blending. The texture-saving hooks of the known issue were not
   hit by it.
 - HDR10 at 4K: the same.
+
+### V2-35. Frame generation: 24 → 60 with new frames between the film's own (planned, 2026-12-14; prototypes first)
+
+**Size: large; each graphics vendor is a step of its own.**
+
+Unlike V2-22, which blends the film's own frames to even out the cadence, this draws frames that were not in the
+film, as SVP, RIFE or a television's "smooth motion" do. Off by default, a choice of the viewer. The conditions are
+quality and size: the installer does not grow by hundreds of megabytes, and a runtime of its own is taken on only if
+a large share of viewers can use it.
+
+**The shape.** The new frames have to enter mpv's timeline, through a video filter, or seeking, frame steps and audio
+sync stop working. The filter also sees the picture before subtitles and the OSD are drawn, so neither is
+interpolated. It adds a frame of latency, and it goes before any driver upscaler (V2-28): generate at the source's
+size, then upscale.
+
+**What was measured** (2026-12-13 and 14; an RTX 5080 and an M3 Max). "Real time" is the headroom for 24 → 60, where
+48 of the 60 frames each second are generated; below 1× it does not keep up. Frames were already in the memory each
+method reads, so the cost of getting them there comes on top, except that the RIFE ncnn runs include reading and
+writing JPEG.
+
+| Method | 1080p | 4K | Extra size |
+|---|---|---|---|
+| FFmpeg's `fruc_vulkan` (NVIDIA optical flow), RTX 5080 | 2.2× (`perf=slow`) | 0.57×; 3.1× with `grid=4` | nothing but FFmpeg's Vulkan code |
+| RIFE 4.6 through ncnn and Vulkan, RTX 5080 | 1.7–2.3× | 0.4–0.5× | about 18 MB |
+| RIFE 4.6 through Windows ML and TensorRT-RTX, RTX 5080 (the model corrected, see below) | 5.0×, 2.6× with copies through the CPU | 1.33×, 0.65× with the copies | a 443 MB download by Windows, not in the installer |
+| VideoToolbox frame rate conversion, M3 Max | 1.38× median, 1.11× at the 95th percentile | 0.59× | nothing |
+| RIFE 4.6 through ncnn and MoltenVK, M3 Max | 0.53× | 0.12× | about 21 MB |
+
+Quality, as PSNR of a generated frame against the real one that was taken out (60 fps animation, every other frame).
+The two machines' runs are not comparable with each other. On the PC, at 1080p: RIFE 44.0–44.2 dB, `fruc_vulkan` 43.4,
+FFmpeg's `minterpolate` 41.5 (and 0.07× of real time), blending 38.9. On the Mac, in the frames with motion at 1080p:
+RIFE 38.1–38.2 dB, VideoToolbox 37.8, blending 31.3. In fast motion `fruc_vulkan` tears into pieces and draws thin
+lines along edges, where RIFE blurs softly.
+
+**The plan by platform.**
+
+1. **NVIDIA: `fruc_vulkan`**, with `grid=4` at 4K (nearly the same quality). Version 2 draws with D3D11, and the RTX
+   modes of V2-28 work only there, so the output stays D3D11 and only the filter runs on Vulkan. That takes two
+   things. First, a Windows library set with Vulkan on in FFmpeg (off today) and the filter in it: it is in FFmpeg
+   9.1, and the set ships 8.1.2, which the thumbnail decoder's bindings are held to as well, so it is either a move to
+   9.1 or the filter carried back as a patch. Second, a bridge of our own that shares D3D11 textures with Vulkan and
+   back, because FFmpeg's `hwmap` from D3D11 to Vulkan is not implemented; estimated at a few hundred lines of C.
+   Without it the copies through the CPU cost about 50 ms per second of video at 1080p and 170 ms at 4K. It needs a
+   card with the optical-flow engine; the oldest one it runs on is not checked.
+2. **AMD: the driver's own frame rate conversion (AMF)**, on D3D11 as the player is. mpv has it as `amf_frc`, and the
+   Windows library set is already built with AMF. mpv plans to deprecate that filter for FFmpeg's `frc_amf` (mpv
+   #18690), which also needs FFmpeg 9.1 and several open FFmpeg and mpv changes to keep frames on the GPU; which of
+   the two to use is decided when the work starts. It only doubles the rate: 24 → 48, even on a 48, 96, 144 or 240 Hz
+   display and uneven on 60 Hz. **Not measured here**: the test machines have no AMD card, so it needs a tester before
+   it is offered.
+3. **macOS: VideoToolbox frame rate conversion** (`VTFrameRateConversion`, macOS 15.4), up to 1080p, as a filter of
+   our own in version 2's libmpv, like `vtsuperres` (V2-28). It takes only half-float RGBA, so frames are converted
+   both ways; the first session at a new size takes 8–9 s (0.4–1 s afterwards) and has to be made off the playback
+   path. The headroom is thin and it takes 50–62 % of the GPU, so the filter times itself and steps back when it
+   falls behind. The low-latency interpolator is out: it stops at 921,600 pixels, takes 8-bit only, and is softer than
+   blending.
+4. **RIFE through ncnn: later, if at all**, as an optional download for 1080p on Windows. It is 0.6–0.8 dB better than
+   `fruc_vulkan`. It would also be the one path for Intel, where nothing has been measured.
+
+**Needed on every platform.**
+- **A scene-cut detector.** VideoToolbox, RIFE and `fruc_vulkan` all morph or blend two scenes across a cut. On a cut
+  the frame is repeated instead.
+- **A bypass** while paused and for frame steps, so a step lands on a frame of the film.
+- **A way back when the machine is too slow**: to doubling, or to V2-22's blending, rather than dropped frames.
+- **A switch shown only where it works**, like the upscalers of V2-28, and never together with V2-22's blending by
+  accident: which of the two is on has to be plain in the settings.
+- **The output rate from the display**, not a fixed doubling, where the method allows it.
+
+**Rejected, with the reason.**
+- **RIFE on TensorRT-RTX through Windows ML.** It needs Windows 11 24H2 and an RTX 30 or newer, and a session for
+  every picture size (3–8 s the first time, 0.25–0.63 s from a prepared cache). Its compiler silently broke two RIFE
+  models of four (4.6 and 4.25-lite, 10–14 dB) at a fixed size: a `GridSample` over a batch of two; split into two
+  single ones, all four models are right at the ten sizes tried. At 1080p ncnn keeps up anyway. The only reason to
+  come back is RIFE at 4K on RTX, and that needs frames handed to CUDA without a copy. A model in mixed fp16 loses at
+  most 0.002 dB and is about 10 MB.
+- **TensorRT itself**: a download behind a developer login, and terms that do not go with the GPL.
+- **RIFE on DirectML**: the picture is corrupt above about 4 megapixels, at any precision.
+- **A Vulkan layer over the swap chain**, as mpvFG does on Android: it is outside mpv's timeline, 8-bit SDR only, and
+  interpolates the subtitles and the OSD. Its ideas for a filter of our own (a global estimate for pans, a median over
+  the vector field, blending by confidence) stay useful.
+
+**Steps.**
+1. A prototype of the D3D11 ↔ Vulkan bridge with `fruc_vulkan` in the player: how much of the 3.1× at 4K is left, and
+   whether RTX Video Super Resolution and RTX Video HDR run after it.
+2. The scene-cut detector and the bypass, which every platform shares in behaviour.
+3. The VideoToolbox filter, measured on an M1 and an M2 as well before it is offered there.
+4. AMD, once somebody can test it.
+
+**Open.** 2D animation, where a drawing is held for two or three frames: no anime clip was measured on Windows, and
+one drawn short on macOS. HDR through each filter. Power, on battery above all. Weaker cards than an RTX 5080.
 
 ### V2-27. A slow torrent member is not seeked into what they have not downloaded (planned, 2026-12-07)
 
@@ -2215,7 +2305,3 @@ cards render it as a line of its own. Changesets themselves stay free of names.
   the window's own size step, and nearly every application shows the same. The bars are already away for the whole
   of a resize (`chrome.unsteady`). Not worth research of our own; it moves with Skathi's live-resize work ("Live
   resize at the display's rate everywhere") and is looked at again when that lands.
-- **Motion-compensated interpolation** (24 → 60 with frames drawn between the
-  film's own, as SVP or RIFE do): being looked into (2026-12-04). Unlike V2-22
-  the new frames have to enter mpv's timeline, through a video filter, or seeking,
-  frame steps and audio sync stop working.
