@@ -35,6 +35,22 @@ test('changes are made in the order they were asked for, and one that failed hol
   assert.deepEqual(p.log, ['info: full', 'info: 3']);
 });
 
+test('a secret taken away right after it was kept stays away', async () => {
+  const kept = {};
+  let written;
+  const native = {
+    secretSet: (key, value) => new Promise((go) => (written = () => ((kept[key] = value), go()))),
+    secretRemove: async (key) => void delete kept[key],
+    secretGet: async (key) => kept[key],
+  };
+  const p = await pressed(`const go = async () => { secrets.set('token', 'a'); secrets.remove('token'); log.info(String(await secrets.get('token'))); };`, native);
+  await settle();
+  assert.deepEqual(p.log, []);
+  written();
+  await settle();
+  assert.deepEqual([kept, p.log], [{}, ['info: undefined']]);
+});
+
 test('a plugin starts without an optional permission, and its calls are refused', async () => {
   // The player gives the module whenever it is declared and refuses the call, and leaves a function of its own out.
   const native = { secretGet: async () => Promise.reject(new Error('withheld')) };

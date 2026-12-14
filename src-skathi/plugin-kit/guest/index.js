@@ -89,6 +89,16 @@ function write(level, parts) {
   }
 }
 
+/** One at a time, in the order they were asked for: the player works on several at once, and may end them in another. */
+function queue() {
+  let last = Promise.resolve();
+  return (work) => {
+    const mine = last.then(work);
+    last = mine.catch(() => {});
+    return mine;
+  };
+}
+
 function store(synced, permission) {
   // Every call to the player waits for its next frame, so the whole store is read once and kept.
   let all;
@@ -100,13 +110,7 @@ function store(synced, permission) {
       all = undefined;
       throw error;
     }));
-  // One change at a time, in the order they were asked for: two answers may come in another.
-  let last = Promise.resolve();
-  const inTurn = (change) => {
-    const mine = last.then(change);
-    last = mine.catch(() => {});
-    return mine;
-  };
+  const inTurn = queue();
   return {
     async get(key) {
       return (await read()).get(key);
@@ -143,11 +147,12 @@ function native(name, permission) {
 /** Kept on this computer. A value is anything JSON can hold. `storage.synced` is for what may follow the viewer to another one. */
 export const storage = { ...store(false, 'storage'), synced: store(true, 'storage.synced') };
 
+const secretsInTurn = queue();
 /** Kept in the system's own keychain: a password, a token. */
 export const secrets = {
-  get: async (key) => (await native('secretGet', 'secrets')(key)) ?? undefined,
-  set: async (key, value) => void (await native('secretSet', 'secrets')(key, String(value))),
-  remove: async (key) => void (await native('secretRemove', 'secrets')(key)),
+  get: (key) => secretsInTurn(async () => (await native('secretGet', 'secrets')(key)) ?? undefined),
+  set: (key, value) => secretsInTurn(async () => void (await native('secretSet', 'secrets')(key, String(value)))),
+  remove: (key) => secretsInTurn(async () => void (await native('secretRemove', 'secrets')(key))),
 };
 
 export const VIEW = Symbol('view');
