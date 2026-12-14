@@ -94,14 +94,17 @@ try {
     // What the code imports from elsewhere, and the folders it is in.
     let used = new Set();
     const outside = new Set();
+    // A build that failed does not say what it read: until one ends well, everything beside those files counts.
+    let failed = false;
     const make = async () => {
       const built = await intoFolder(true).catch(problems);
+      failed = !built;
       if (!built) return;
       used = new Set(built.inputs.filter((file) => !within(join(dir, 'src'), file)));
       for (const folder of new Set([...used].map(dirname))) {
         if (outside.has(folder)) continue;
         outside.add(folder);
-        watch(folder, (_, name) => used.has(join(folder, name ?? '')) && again()).on('error', () => outside.delete(folder));
+        watch(folder, (_, name) => (failed || used.has(join(folder, name ?? ''))) && again()).on('error', () => outside.delete(folder));
       }
     };
     await make();

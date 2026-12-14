@@ -20,13 +20,13 @@ import { locale, t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
 import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
-import { beginOpen, loadFiles, player } from '$lib/player.svelte';
+import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
 
 import { addressesOf, asObject, loadOptions, loggedForms, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
-import { forgetEarlierGestures, forgetGestures, manager, mayRun, noteGesture, pluginById, pressedLately, setCall } from './runtime.svelte';
+import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
 import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
@@ -60,17 +60,17 @@ let startTimer: ReturnType<typeof setTimeout> | undefined;
 let seen = false;
 /** A report of the place under way: the next is not sent on top of it. */
 let reporting = false;
-/** When a film of this plugin's last ended, by plugin. */
-const endedAt = new Map<string, number>();
+/** When a film of this plugin's last ended, by plugin, and whether anything was opened since. */
+const endedAt = new Map<string, { at: number; opens: Attempt }>();
 let opened = 0;
-/** The film asked for and not loaded yet: another plugin's that ends meanwhile is not followed over it. */
-let coming: { plugin: string; run: Attempt } | null = null;
+/** The opening each film came by: stale once something else is opened, loaded yet or not. */
+const runs = new WeakMap<PluginSource, Attempt>();
 
 /** Tells the film's plugin. One that went idle or fell is not started again for it: it is held while its film plays. */
 function send(source: PluginSource, type: PlaybackEvent, ms?: number): Promise<void> {
   const record = pluginById(source.plugin);
   const session = manager.live(source.plugin);
-  if (!record || !mayRun(record) || !may(record, 'playback') || !session || session.has.playback === false) return Promise.resolve();
+  if (source.orphan || !record || !mayRun(record) || !may(record, 'playback') || !session || session.has.playback === false) return Promise.resolve();
   const event = {
     type,
     session: source.session,
@@ -115,7 +115,9 @@ function leave(): void {
   // Left before it was said to have started: said now, so that the plugin never hears of an end without a beginning.
   sayStarted();
   playing = null;
-  const done = Promise.all([blankLog(source), send(source, 'stopped', LAST_WORD_MS)]).then(() => {
+  // The time is for all of it: a plugin that is starting again is waited for no longer than one that runs.
+  const told = Promise.race([send(source, 'stopped', LAST_WORD_MS), new Promise<void>((resolve) => setTimeout(resolve, LAST_WORD_MS))]);
+  const done = Promise.all([blankLog(source), told]).then(() => {
     manager.release(source.plugin, 'film');
     leaving.delete(done);
   });
@@ -125,7 +127,6 @@ function leave(): void {
 /** A file opened in mpv (`file-loaded`, from the bridge). */
 export function pluginFileLoaded(): void {
   const source = pluginSourceOf(player.filePath);
-  coming = null;
   if (playing && playing !== source) leave();
   if (!source) {
     // Something else plays now (a file dropped over a plugin's section, a link).
@@ -194,7 +195,8 @@ export function pluginPropertyChanged(name: string, data?: unknown): void {
       if (player.eofReached && !ended) {
         ended = true;
         if (duration > 0) position = duration;
-        if (!coming || coming.run.stale || coming.plugin === playing.plugin) endedAt.set(playing.plugin, Date.now());
+        // With another film on its way there is nothing to follow.
+        if (!runs.get(playing)?.stale) endedAt.set(playing.plugin, { at: Date.now(), opens: watchOpens() });
         sayStarted();
         tell('ended');
       } else if (!player.eofReached) {
@@ -205,17 +207,22 @@ export function pluginPropertyChanged(name: string, data?: unknown): void {
 }
 
 const followsItsOwn = (id: string): boolean => {
-  const at = endedAt.get(id);
-  return at !== undefined && Date.now() - at <= FOLLOW_MS;
+  const end = endedAt.get(id);
+  return !!end && Date.now() - end.at <= FOLLOW_MS && !end.opens.stale;
 };
 
-const allowed = (id: string): boolean => pressedLately(id) || followsItsOwn(id);
+/** Neither the press nor the end counts once something else was opened after it: a late plugin opens nothing over that. */
+const allowed = (id: string): boolean => pressStands(id) || followsItsOwn(id);
 
-/** The viewer pressed for a film of this plugin: another's does not follow its own over it, nor come late to an earlier press. */
-function turnedTo(id: string): void {
-  if (!pressedLately(id)) return;
-  for (const other of endedAt.keys()) if (other !== id) endedAt.delete(other);
-  forgetEarlierGestures(id);
+/** This plugin's own opening takes neither from it: one that failed may be tried again. */
+function ownOpen(id: string): Attempt {
+  const followed = followsItsOwn(id);
+  const pressed = pressStands(id);
+  const run = beginOpen();
+  if (pressed) keepPress(id);
+  const end = endedAt.get(id);
+  if (followed && end) end.opens = watchOpens();
+  return run;
 }
 
 /** The films asked for again from their cards, by reference: the plugin may open one itself before it answers. */
@@ -231,10 +238,8 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   const name = pluginName(plugin, locale());
   const request = readOpen(args, accessOf(plugin), name);
   if (!allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
-  turnedTo(id);
   const film = { plugin: id, source: request.source, key: request.key };
-  const run = asked.get(pluginRef(film)) ?? beginOpen();
-  coming = { plugin: id, run };
+  const run = asked.get(pluginRef(film)) ?? ownOpen(id);
   const still = () => {
     if (run.stale) throw new Error('player.open: the viewer opened something else');
   };
@@ -263,6 +268,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
       subtitle: request.subtitle,
     };
     addPluginSource(source);
+    runs.set(source, run);
     // A film's end is followed once.
     endedAt.delete(id);
     // The section steps aside for the film, and is come back to when the film is left.
@@ -271,7 +277,6 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     if (!(await loadFiles([source.url], run))) still();
     return { session: source.session };
   } catch (e) {
-    if (coming?.run === run) coming = null;
     // The busy state is this open's to take down, unless a newer one has it.
     if (!run.stale) opening.busy = false;
     throw e;
@@ -297,11 +302,9 @@ async function openFilm(ref: string): Promise<void> {
     showOsd(t('plugin.card_off', { name }));
     return;
   }
-  noteGesture(film.plugin);
-  turnedTo(film.plugin);
   const run = beginOpen();
+  noteGesture(film.plugin);
   asked.set(ref, run);
-  coming = { plugin: film.plugin, run };
   // Said before it starts: the plugin asks its server before anything reaches mpv.
   opening.busy = true;
   const before = opened;
@@ -329,11 +332,8 @@ async function openFilm(ref: string): Promise<void> {
     if (!run.stale) showOsd(t('plugin.card_failed', { name }));
   } finally {
     if (asked.get(ref) === run) asked.delete(ref);
-    if (opened === before) {
-      if (coming?.run === run) coming = null;
-      // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.
-      if (!run.stale) opening.busy = false;
-    }
+    // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.
+    if (opened === before && !run.stale) opening.busy = false;
   }
 }
 

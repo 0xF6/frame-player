@@ -293,6 +293,10 @@ describe('what is kept of a plugin’s film', () => {
     purgePluginHistory('org.example.shelf');
     expect(Object.keys(JSON.parse(localStorage.getItem('frameplayer.positions') ?? '{}'))).toEqual(['plugin://org.example.other/_/x']);
     expect(Object.keys(JSON.parse(localStorage.getItem('frameplayer.seen') ?? '{}'))).toEqual(['plugin://org.example.other/_/x']);
+    // A title that has the words of a reference in it is nothing of the plugin's.
+    persistPosition('/films/mine.mkv', 600, 6000, 'plugin://org.example.shelf/home/a');
+    expect(purgePluginHistory('org.example.shelf')).toBe(true);
+    localStorage.setItem('frameplayer.positions', JSON.stringify({ 'plugin://org.example.other/_/x': { pos: 600, dur: 6000, ts: 1 } }));
     // A plugin whose id begins with another's is another plugin.
     purgePluginHistory('org.example');
     expect(Object.keys(JSON.parse(localStorage.getItem('frameplayer.positions') ?? '{}'))).toEqual(['plugin://org.example.other/_/x']);

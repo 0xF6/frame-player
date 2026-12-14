@@ -21,6 +21,7 @@
 //! The redaction stays in the page, over the assembled report (`redact.ts`): nothing here filters.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -116,11 +117,24 @@ fn mpv_log_dir() -> PathBuf {
 static ROTATED: std::sync::Once = std::sync::Once::new();
 
 /// What the last run left readable of a plugin's film, because it was ended before its own last
-/// blanking, is blanked: once, before anything of this run is written to the log or marked in it. Asked
-/// for at every start, not only where something is played (the first list of the plugins).
-pub fn blank_last_run() {
-    static DONE: std::sync::Once = std::sync::Once::new();
-    DONE.call_once(|| close_in(&mpv_log_dir()));
+/// blanking, is blanked, before anything of this run is written to the log: asked for at every start (the
+/// first list of the plugins), and again until it is done or the log is put away. Whether it is done.
+pub fn blank_last_run() -> bool {
+    let mut done = LAST_RUN_DONE.lock().unwrap_or_else(|p| p.into_inner());
+    *done = *done || close_in(&mpv_log_dir());
+    *done
+}
+
+static LAST_RUN_DONE: Mutex<bool> = Mutex::new(false);
+
+/// The last run's log is kept as `mpv.prev.log`, or goes when it could not be blanked.
+fn rotate_in(dir: &Path, blanked: bool) {
+    let path = dir.join("mpv.log");
+    if blanked {
+        let _ = std::fs::rename(&path, dir.join("mpv.prev.log"));
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// Where mpv writes its log for this session: `logs/mpv.log` in the cache folder, which is worth
@@ -131,11 +145,10 @@ pub fn mpv_log_path() -> Result<String, String> {
     let dir = mpv_log_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join("mpv.log");
-    blank_last_run();
     ROTATED.call_once(|| {
-        if path.exists() {
-            let _ = std::fs::rename(&path, dir.join("mpv.prev.log"));
-        }
+        rotate_in(&dir, blank_last_run());
+        // From here on the log and its mark are this run's.
+        *LAST_RUN_DONE.lock().unwrap_or_else(|p| p.into_inner()) = true;
     });
     Ok(path.to_string_lossy().into_owned())
 }
@@ -157,9 +170,10 @@ pub fn mpv_log_opened(expanded: Option<String>) {
         _ => p,
     });
     *MPV_LOG.lock().unwrap_or_else(|p| p.into_inner()) = path;
-    // mpv has emptied the file: a mark in what it was says nothing of this one.
+    // mpv has emptied the file: a mark in what it was says nothing of this one. With a plugin's film
+    // opened there is one: the first film of a run starts mpv, so it was marked before the last run's went.
     let mark = mpv_log_dir().join(PRIVATE_FROM);
-    if mark.exists() {
+    if PLUGIN_FILMS.load(Ordering::Relaxed) || mark.exists() {
         let _ = std::fs::write(mark, "0");
     }
 }
@@ -223,10 +237,13 @@ const PRIVATE_FROM: &str = "mpv.private-from";
 /// knew of, so neither the film nor the server of a line can be told: the addresses of other films
 /// opened after a plugin's in the same session go as well.
 pub fn plugin_film_opens() {
+    PLUGIN_FILMS.store(true, Ordering::Relaxed);
     // Before the mark of this run: mpv is started for its first film after this, and the last run's mark goes then.
     blank_last_run();
     mark_in(&mpv_log_dir());
 }
+
+static PLUGIN_FILMS: AtomicBool = AtomicBool::new(false);
 
 fn mark_in(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
@@ -242,11 +259,10 @@ pub fn mpv_log_closed() {
     close_in(&mpv_log_dir());
 }
 
-fn close_in(dir: &Path) {
+/// Whether nothing is left to blank.
+fn close_in(dir: &Path) -> bool {
     let mark = dir.join(PRIVATE_FROM);
-    if mark.exists() && blank_in(dir, &[]).is_ok() {
-        let _ = std::fs::remove_file(mark);
-    }
+    !mark.exists() || (blank_in(dir, &[]).is_ok() && std::fs::remove_file(mark).is_ok())
 }
 
 /// What a plugin's film carries that can be told without knowing it, each to the end of its line: an
@@ -389,6 +405,24 @@ mod tests {
             assert!(!after.contains(gone), "{gone}: {after}");
         }
         assert!(after.starts_with(before) && after.contains("hls: HLS request for url '*") && after.contains("192.0.2.1 port 8977\n") && after.ends_with("\nOpening done"), "{after}");
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_blanked_is_not_kept() {
+        let dir = scratch("unblanked");
+        let (log, prev) = (dir.join("mpv.log"), dir.join("mpv.prev.log"));
+        // A folder in its place: nothing can be read or written there.
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(dir.join(PRIVATE_FROM), "0").unwrap();
+        assert!(!close_in(&dir) && dir.join(PRIVATE_FROM).exists(), "it is tried again");
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, "Opening https://films.example.com/a\n").unwrap();
+        rotate_in(&dir, false);
+        assert!(!log.exists() && !prev.exists());
+        std::fs::write(&log, "Opening https://films.example.com/a\n").unwrap();
+        let blanked = close_in(&dir);
+        rotate_in(&dir, blanked);
+        assert!(blanked && !std::fs::read_to_string(prev).unwrap().contains("films.example.com"));
     }
 
     #[test]

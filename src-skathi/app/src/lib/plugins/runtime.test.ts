@@ -27,8 +27,10 @@ const commands: string[] = [];
 vi.mock('$host/mpv', async (orig) => ({ ...(await orig<typeof import('$host/mpv')>()), command: vi.fn(async (name: string) => void commands.push(name)) }));
 const raised: { title: string }[] = [];
 let still = () => true;
-vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean }) => {
+let chosen = () => {};
+vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean; played: () => void }) => {
     raised.push(named);
+    chosen = arrival.played;
     still = arrival.still;
   }) }));
 
@@ -45,7 +47,7 @@ import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './p
 import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, loadDevPlugin, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
-import { openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
+import { noteGone, openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import type { Manifest, PluginRecord } from './types';
 
@@ -901,6 +903,47 @@ describe('a film of a plugin’s', () => {
     expect(events().at(-1)).toBe('stopped 12');
   });
 
+  it('is waited for no longer by a plugin that is starting again', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    isolator.plugin = () => guest({ fpStart: () => new Promise(() => {}) as never });
+    void manager.restart(ID).catch(() => {});
+    await vi.advanceTimersByTimeAsync(100);
+    let quit = false;
+    void beforeQuit().then(() => (quit = true));
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(quit).toBe(true);
+  });
+
+  it('is not told to another plugin under the id of the removed one', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    await settle();
+    noteGone(ID);
+    await setPluginEnabled(pluginById(ID) as PluginRecord, false);
+    await setPluginEnabled(pluginById(ID) as PluginRecord, true);
+    await manager.ensure(ID);
+    player.timePos = 50;
+    pluginPropertyChanged('time-pos');
+    await settle();
+    expect(callsOf(now(), 'fpPlayback')).toEqual([]);
+  });
+
+  it('does not come late over something else that is still opening, for a press or after an end', async () => {
+    await manager.ensure(ID);
+    noteGesture(ID);
+    beginOpen();
+    await expect(playerOf(now()).open({ key: '1', url: FILM })).rejects.toThrow('press');
+    await start();
+    playing(latest(), 12, 100);
+    forgetGestures();
+    player.eofReached = true;
+    pluginPropertyChanged('eof-reached');
+    player.eofReached = false;
+    beginOpen();
+    await expect(playerOf(now()).open({ key: '2', url: FILM })).rejects.toThrow('press');
+  });
+
   it('is asked for again from its card, with the place the player has', async () => {
     isolator.plugin = () => {
       const p = guest();
@@ -1019,6 +1062,9 @@ it('opens the player’s catalog from its page alone, and hears nothing of what 
   closePluginSection();
   openPluginSection(ID, 'home');
   expect(still()).toBe(false);
+  // Nor does what is chosen there close this one.
+  chosen();
+  expect(pluginSection.open).not.toBeNull();
 });
 
 

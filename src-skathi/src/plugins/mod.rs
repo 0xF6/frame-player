@@ -448,10 +448,11 @@ impl Store {
             })?;
             return if record.is_some() || dir.exists() { Ok(self.info(id, record.as_ref())) } else { Err("no such plugin".into()) };
         }
-        let package = self.package(id, self.state()?.plugins.get(id))?;
         self.clean(id)?;
-        let record = self.change(|s| {
+        let (package, record) = self.change(|s| {
             nothing_left(s, id)?;
+            // Read here, after what an earlier change left half done was put right: that may take files away.
+            let package = self.package(id, s.plugins.get(id))?;
             speaks(&package.manifest)?;
             if package.hash() != hash && s.plugins.get(id).and_then(Record::dev).is_none() {
                 return Err("the plugin's files changed since they were looked at".into());
@@ -459,7 +460,8 @@ impl Store {
             s.approve(&package.manifest, &package.hash());
             let record = s.plugins.entry(id.to_string()).or_default();
             record.enabled = true;
-            Ok(record.clone())
+            let record = record.clone();
+            Ok((package, record))
         })?;
         Ok(info_of(&package, Some(&record)))
     }
@@ -1067,6 +1069,20 @@ mod tests {
         assert!(store.list().unwrap().is_empty() && !place.exists() && asides(&store) == 0);
         store.install(&file, &hash).unwrap();
         assert!(store.list().unwrap()[0].approved && asides(&store) == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_a_failed_installation_left_is_not_switched_on_as_it_goes() {
+        let (store, dir) = store("leftover");
+        let id = "org.example.leftover";
+        std::fs::create_dir_all(&store.root).unwrap();
+        let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
+        // Written, not saved, and held when it was to be undone.
+        Package::read(&file).unwrap().write_to(&store.root.join(id)).unwrap();
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+        assert!(store.set_enabled(id, true, &hash).is_err());
+        assert!(store.state().unwrap().plugins.is_empty() && !store.root.join(id).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

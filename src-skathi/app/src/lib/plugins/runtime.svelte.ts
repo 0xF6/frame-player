@@ -19,7 +19,8 @@ import { isGuestWindow } from '$host/new-window';
 import { loadRecent, purgePluginHistory } from '$lib/history.svelte';
 import { locale, onLocale, t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
-import { player } from '$lib/player.svelte';
+import type { Attempt } from '$lib/latest';
+import { player, watchOpens } from '$lib/player.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
 
 import { cleanLine } from './film';
@@ -128,6 +129,8 @@ function tellActive(): void {
 
 /** Moves on at every change of the list made here and at the end of every one the host wrote down: a list asked for before is of before. */
 let changes = 0;
+/** The host's list was read in this run: one that never was says of no plugin that it is gone. */
+let everRead = false;
 const writing = new Set<Promise<unknown>>();
 
 function put(record: PluginRecord): void {
@@ -189,6 +192,7 @@ export async function refreshPlugins(): Promise<void> {
       raws = await seam.host.list();
     } while (asked !== changes || writing.size);
     changes++;
+    everRead = true;
     const read: PluginRecord[] = [];
     for (const raw of raws) {
       try {
@@ -234,26 +238,29 @@ export function answerPluginAsk(yes: boolean): void {
 }
 
 /** When the viewer last pressed something of a plugin's. Over a new start of it too: it is the same viewer. */
-const gestures = new Map<string, number>();
+const gestures = new Map<string, { at: number; opens: Attempt }>();
 export const GESTURE_MS = 60_000;
 
 /** The viewer pressed something of this plugin's: a button of its page, its section, a card of its film. */
 export function noteGesture(id: string): void {
-  gestures.set(id, Date.now());
+  gestures.set(id, { at: Date.now(), opens: watchOpens() });
 }
 
 /** The viewer turned to something else. */
 export const forgetGestures = (): void => gestures.clear();
 
-/** The viewer turned to this plugin: what they pressed of another's before that is over. */
-export function forgetEarlierGestures(id: string): void {
-  const at = gestures.get(id) ?? 0;
-  for (const [other, then] of gestures) if (other !== id && then <= at) gestures.delete(other);
+export function pressedLately(id: string): boolean {
+  const press = gestures.get(id);
+  return !!press && Date.now() - press.at <= GESTURE_MS;
 }
 
-export function pressedLately(id: string): boolean {
-  const at = gestures.get(id);
-  return at !== undefined && Date.now() - at <= GESTURE_MS;
+/** Whether a film may still be opened for that press: not once something else was opened after it, loaded yet or not. */
+export const pressStands = (id: string): boolean => pressedLately(id) && !gestures.get(id)?.opens.stale;
+
+/** What was opened just now was this plugin's own: its press stands. */
+export function keepPress(id: string): void {
+  const press = gestures.get(id);
+  if (press) press.opens = watchOpens();
 }
 
 // ---- Installing, switching, removing ----
@@ -303,7 +310,7 @@ export function installPlugin(path: string): Promise<void> {
   return guarded(async () => {
     const host = seam.host;
     if (!host) return;
-    clearedOfRemoved();
+    await clearedOfRemoved();
     const inspection = readInspection(await host.inspect(path));
     if (!(await askViewer({ kind: 'install', inspection }))) return;
     const id = inspection.manifest.id;
@@ -325,8 +332,10 @@ export function installPlugin(path: string): Promise<void> {
 }
 
 /** Nothing comes in under an id whose last plugin has left cards and places behind: they would be its own. */
-function clearedOfRemoved(): void {
-  if (!finishRemovals()) throw new Error(t('plugin.history_kept'));
+async function clearedOfRemoved(): Promise<void> {
+  if (!leaving().length) return;
+  if (!everRead) await refreshPlugins();
+  if (!everRead || !finishRemovals()) throw new Error(t('plugin.history_kept'));
 }
 
 /** "Install from a file…" */
@@ -343,7 +352,7 @@ export async function loadDevFolder(): Promise<void> {
 
 export function loadDevPlugin(path: string): Promise<void> {
   return guarded(async () => {
-    clearedOfRemoved();
+    await clearedOfRemoved();
     const record = readRecord(await settled(seam.host?.devFolder(path)));
     const id = record.manifest.id;
     const held = manager.held(id);

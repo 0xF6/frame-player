@@ -66,6 +66,13 @@ test('dev follows what the code imports from beside the plugin, and not what it 
     assert.ok(dev.builds() < 4, dev.said);
     writeFileSync(join(beside, 'words.js'), "export const word = 'second';");
     await until(() => script().includes("'second'") || script().includes('"second"'));
+    // Another file beside it, broken at first: the build that failed names none, and the mended one is built.
+    writeFileSync(join(beside, 'more.js'), 'export const word = ;');
+    writeFileSync(join(dir, 'src', 'Section.svelte'), readFileSync(join(dir, 'src', 'Section.svelte'), 'utf8').replace('words.js', 'more.js'));
+    await until(() => dev.said.includes('more.js'));
+    await new Promise((done) => setTimeout(done, 300));
+    writeFileSync(join(beside, 'more.js'), "export const word = 'third';");
+    await until(() => script().includes("'third'") || script().includes('"third"'));
   } finally {
     dev.kill();
   }

@@ -53,6 +53,8 @@ export interface PluginSource extends FilmId {
   start: FilmStart;
   audio: TrackChoice | null;
   subtitle: TrackChoice | null;
+  /** The plugin that opened it was removed: another one under its id hears nothing of it. */
+  orphan?: boolean;
 }
 
 const REF = 'plugin://';
@@ -251,6 +253,7 @@ export const pluginsCameLate = (): boolean => late;
 
 export function noteGone(id: string): void {
   gone.add(id);
+  for (const source of sources.values()) if (source.plugin === id) source.orphan = true;
 }
 
 /** Whether the plugin of this film was removed in this run. */

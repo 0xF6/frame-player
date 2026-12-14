@@ -2363,7 +2363,10 @@ export function purgePluginHistory(plugin: string): boolean {
   dropRecent((item) => mine(item.id));
   void loadRecent();
   try {
-    return !IDENTIFIED_STORES.some((store) => localStorage.getItem(store.key)?.includes(prefix));
+    // Asked by identity, as the purge is: somebody's title may have the same words in it. Nothing is purged here.
+    let left = false;
+    for (const store of IDENTIFIED_STORES) store.purge((id) => ((left ||= mine(id)), false));
+    return !left;
   } catch {
     return false;
   }
