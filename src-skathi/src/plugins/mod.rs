@@ -502,7 +502,11 @@ impl Store {
     /// installed under its id.
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let dir = self.dir_of(id)?;
+        // A folder put there by hand where a plugin was removed: with that removal still named in the
+        // state, one that fails here would pass for done, and its files would go.
+        self.clean(id)?;
         self.change(|s| {
+            nothing_left(s, id)?;
             disk::set_aside(&dir).map_err(|e| format!("removing the plugin: {e}"))?;
             let secrets = s.plugins.remove(id).map(|r| r.secrets).unwrap_or_default();
             s.leaving.entry(id.to_string()).or_default().extend(secrets);
@@ -1114,6 +1118,27 @@ mod tests {
 
         store.drop_partition = drops;
         store.install(&file, &hash).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_folder_put_where_a_plugin_is_still_leaving_is_not_lost_to_a_removal_that_failed() {
+        let (mut store, dir) = store("twice");
+        let id = "org.example.twice";
+        running(&store, &dir, id, false, "[]");
+        let drops = store.drop_partition;
+        store.drop_partition = |_| Err("held".into());
+        store.remove(id).unwrap();
+        let place = by_hand(&store, id, "by hand");
+        assert!(store.remove(id).unwrap_err().contains("held") && place.join("main.js").exists());
+        store.drop_partition = drops;
+        saves_fail(&store, true);
+        assert!(store.remove(id).is_err());
+        store.tidy();
+        assert!(place.join("main.js").exists() && asides(&store) == 0);
+        saves_fail(&store, false);
+        store.remove(id).unwrap();
+        assert!(!place.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
