@@ -36,7 +36,7 @@
     {:else}
       <div class="slot-bad"><Glyph name="warn" size={20} /></div>
       <div>{t(endWords(failed.end.reason))}</div>
-      <button class="btn-outline" onclick={restart}>{t('plugin.restart')}</button>
+      {#if failed.end.reason !== 'stuck'}<button class="btn-outline" onclick={restart}>{t('plugin.restart')}</button>{/if}
     {/if}
   </div>
 {:else if surface.error}

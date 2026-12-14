@@ -200,6 +200,53 @@ pub fn diag_mpv_tail() -> Value {
     }
 }
 
+/// Where `values` stand in `text`, and every address of `origin` to its end, as byte ranges.
+fn private_ranges(text: &[u8], values: &[String], origin: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut every = |needle: &str, to_the_end: bool| {
+        let needle = needle.as_bytes();
+        // A word this short is in any log.
+        if needle.len() < 4 {
+            return;
+        }
+        let mut at = 0;
+        while let Some(next) = text[at..].windows(needle.len()).position(|w| w == needle) {
+            let start = at + next;
+            at = start + needle.len();
+            if to_the_end {
+                at += text[at..].iter().position(|b| b.is_ascii_whitespace() || *b == b'"').unwrap_or(text.len() - at);
+            }
+            found.push(start..at);
+        }
+    };
+    values.iter().for_each(|v| every(v, false));
+    every(origin, true);
+    found
+}
+
+/// Writes `*` over `values` and over every address of `origin` in the log mpv is writing: what a
+/// plugin's film carried (its token, its cookies, where it plays from) is nobody's to read there, and
+/// mpv writes its options and every address it opens. In place and byte for byte, because mpv goes on
+/// writing at its own offset. A log the viewer asked mpv for in mpv.conf is theirs and left alone.
+pub fn blank_in_mpv_log(values: &[String], origin: &str) -> Result<(), String> {
+    let ours = mpv_log_dir().join("mpv.log");
+    let recorded = MPV_LOG.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if recorded.as_deref() != Some(&ours) {
+        return Ok(());
+    }
+    blank_in(&ours, values, origin).map_err(|e| format!("mpv's log: {e}"))
+}
+
+fn blank_in(path: &Path, values: &[String], origin: &str) -> std::io::Result<()> {
+    let text = std::fs::read(path)?;
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    for range in private_ranges(&text, values, origin) {
+        file.seek(SeekFrom::Start(range.start as u64))?;
+        std::io::Write::write_all(&mut file, &vec![b'*'; range.len()])?;
+    }
+    Ok(())
+}
+
 // ---- The host's own log
 
 const NATIVE_LOG: &str = "frameplayer.log";
@@ -240,6 +287,19 @@ pub fn diag_build() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_plugins_film_carried_is_blanked_where_it_stands() {
+        let path = std::env::temp_dir().join(format!("fp-blank-{}.log", std::process::id()));
+        let text = "Run loadfile url=\"https://films.example.com/a?key=1\", next\n'authorization: Bearer abcd'\nOpening https://films.example.com/b.ts\nOpening https://other.example.com/c\n";
+        std::fs::write(&path, text).unwrap();
+        blank_in(&path, &["Bearer abcd".into(), "no".into()], "https://films.example.com").unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(after.len(), text.len());
+        assert!(!after.contains("abcd") && !after.contains("films.example.com") && !after.contains("key=1") && !after.contains("b.ts"), "{after}");
+        assert!(after.contains("\", next\n'authorization: *") && after.contains("https://other.example.com/c"), "{after}");
+    }
 
     #[test]
     fn the_style_engine_stays_out_of_the_verbose_log() {

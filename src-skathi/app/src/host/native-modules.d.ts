@@ -449,6 +449,7 @@ declare module 'native:plugins' {
   /** The proxy one film of the plugin's is opened through, for mpv's `http-proxy`. */
   export function filmProxy(id: string): Promise<string>;
   /** Why pictures and films of the plugin's were refused since the last time this was asked. */
+  export function blankLog(values: string[], url: string): Promise<void>;
   export function refusals(id: string): Promise<string[]>;
   /** What this build decodes, by FFmpeg's codec names. */
   export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;

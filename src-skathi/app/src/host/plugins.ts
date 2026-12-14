@@ -73,5 +73,7 @@ export const pluginPictures = (id: string): Promise<string> => ask('pictures', (
 /** The proxy one film of the plugin's is opened through, for mpv's `http-proxy`: every request of the file is held to the plugin's addresses there. */
 export const pluginFilmProxy = (id: string): Promise<string> => ask('filmProxy', (h) => h.filmProxy(id));
 /** Why either was refused since the last time, for the plugin's own log. */
+/** What a plugin's film carried, and the addresses it played from, blanked in mpv's log. */
+export const blankPluginLog = (values: string[], url: string): Promise<void> => ask('blankLog', (h) => h.blankLog(values, url));
 export const pluginRefusals = (id: string): Promise<string[]> => ask('refusals', (h) => h.refusals(id));
 export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.capabilities());

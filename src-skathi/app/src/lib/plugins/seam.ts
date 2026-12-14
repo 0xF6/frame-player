@@ -32,6 +32,8 @@ export interface PluginHost {
   filmProxy(id: string): Promise<string>;
   /** Why pictures and films were refused since this was last asked, in words for its author. */
   refusals(id: string): Promise<string[]>;
+  /** Blanks these words, and every address of the server of `url`, in mpv's log. */
+  blankLog(values: string[], url: string): Promise<void>;
   /** Installs a folder in place, for whoever is writing the plugin in it. */
   devFolder(path: string): Promise<unknown>;
 }

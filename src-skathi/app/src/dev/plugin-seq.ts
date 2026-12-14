@@ -12,6 +12,7 @@
 //   log                               the list, what runs, the section, the film, the stores
 //   plog=<id>                         the plugin's own log
 //   gap                               the longest the page's thread and its frames stood still since the last `gap`
+//   report                            the issue report with the debug log on, a `[report]` line for each of its lines
 //   reload                            the page loaded again, as after its own failure
 import { openPluginRef, pluginSourceOf } from '$lib/plugins/sources';
 import { closePluginSection, openPluginSection, pluginSection, setQuery } from '$lib/plugins/section.svelte';
@@ -20,6 +21,7 @@ import { pluginLog } from '$lib/plugins/log';
 import { closeWindow } from '$lib/chrome.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
 import { player } from '$lib/player.svelte';
+import { buildReport, setDebugLog } from '$lib/report.svelte';
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
 
@@ -90,6 +92,11 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         Object.assign(worst, { timer: 0, frame: 0, frames: 0 });
         if (!worst.watching) watchGaps();
         return;
+      case 'report': {
+        await setDebugLog(true);
+        for (const line of JSON.stringify(await buildReport(), null, 1).split(/\n|\\n/)) console.log(`[report] ${line}`);
+        return;
+      }
       case 'reload': say('reload'); location.reload(); return;
       case 'log': break;
       default: say(`unknown step ${what}`); return;

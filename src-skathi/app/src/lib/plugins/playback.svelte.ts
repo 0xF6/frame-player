@@ -28,7 +28,7 @@ import { decideStart } from './resume-decision';
 import { forgetGestures, manager, mayRun, noteGesture, pluginById, pressedLately, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
+import { addPluginSource, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -95,6 +95,13 @@ function tell(type: PlaybackEvent): void {
   if (type === 'progress') void sent.finally(() => (reporting = false));
 }
 
+/** How long after it was asked for a film is open or has failed: what mpv wrote of it on the way is blanked then. */
+const OPENED_MS = 3000;
+
+/** mpv writes to its log every option and every address it opens, this film's token with them. */
+const blankLog = (source: PluginSource): Promise<void> =>
+  Promise.resolve(seam.host?.blankLog(carriedSecrets(), source.url)).catch((e) => console.warn('[plugins] mpv\'s log was not blanked:', e));
+
 /** The film is no longer mpv's: its plugin is told where it was left, and waited for a moment. */
 async function leave(): Promise<void> {
   const source = playing;
@@ -102,7 +109,8 @@ async function leave(): Promise<void> {
   // Left before it was said to have started: said now, so that the plugin never hears of an end without a beginning.
   sayStarted();
   playing = null;
-  await send(source, 'stopped', LAST_WORD_MS);
+  // The log first: leaving the player waits for both, and the log's own answer is a moment's.
+  await Promise.all([blankLog(source), send(source, 'stopped', LAST_WORD_MS)]);
   manager.release(source.plugin, 'film');
 }
 
@@ -227,6 +235,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   endedAt.delete(id);
   // The section steps aside for the film, and is come back to when the film is left.
   parkPluginSection();
+  setTimeout(() => void blankLog(source), OPENED_MS);
   await loadFiles([request.url]);
   return { session: source.session };
 }

@@ -173,6 +173,14 @@ impl PluginsModule {
         plugins::gate::film(&page_only(&caller)?, &id)
     }
 
+    /// Blanks in mpv's log what a plugin's film carried (`values`) and every address of where it plays from.
+    #[task]
+    pub fn blank_log(&self, caller: skathi::Caller, values: Vec<String>, url: String) -> Result<(), String> {
+        page_only(&caller)?;
+        let origin = reqwest::Url::parse(&url).map_err(|e| e.to_string())?.origin().ascii_serialization();
+        crate::logs::blank_in_mpv_log(&values, &origin)
+    }
+
     /// Why pictures and films of the plugin's were refused since the last time this was asked.
     #[task]
     pub fn refusals(&self, caller: skathi::Caller, id: String) -> Result<Vec<String>, String> {

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const opened: string[] = [];
+const blanked: [string[], string][] = [];
 const said: unknown[][] = [];
 vi.mock('$lib/player.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/player.svelte')>()), loadFiles: vi.fn(async (paths: string[]) => void opened.push(...paths)) }));
 vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/osd.svelte')>()), showOsd: vi.fn((...args: unknown[]) => void said.push(args)) }));
@@ -69,6 +70,7 @@ const host: PluginHost = {
   pictures: async (id) => `http://127.0.0.1:9/p/${id}/`,
   filmProxy: async () => 'http://fp:ticket@127.0.0.1:9',
   refusals: async () => [],
+  blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
 };
 
@@ -359,6 +361,12 @@ describe('what a plugin may call', () => {
     cookie = 'sid=abc; v=2';
     await playerOf(now()).open({ key: '1', url: FILM, headers: { 'X-Token': 't' } });
     expect(optionsFor(FILM)).toContain('X-Token: t,Cookie: sid=abc; v=2');
+    // mpv writes all of it to its log: blanked there once the film is open, or has failed to.
+    blanked.length = 0;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(blanked).toHaveLength(1);
+    expect(blanked[0][1]).toBe(FILM);
+    expect(blanked[0][0]).toEqual(expect.arrayContaining(['http://fp:ticket@127.0.0.1:9', 'sid=abc', 'sid=abc; v=2']));
   });
 
   it('shows a word under its own name, one at a time', async () => {
