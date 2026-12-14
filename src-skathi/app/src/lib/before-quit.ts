@@ -13,6 +13,10 @@ export function onBeforeQuit(hook: () => Promise<void>): void {
   hooks.push(hook);
 }
 
-export async function beforeQuit(): Promise<void> {
-  await Promise.all(hooks.map((hook) => hook().catch(() => {})));
+let quitting: Promise<void> | null = null;
+
+/** One wait for everybody who asks while it lasts: a second press of the close button does not cut it short. */
+export function beforeQuit(): Promise<void> {
+  quitting ??= Promise.all(hooks.map((hook) => hook().catch(() => {}))).then(() => void (quitting = null));
+  return quitting;
 }

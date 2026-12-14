@@ -863,7 +863,8 @@ export async function openNamedTitle(named: NamedTitle, arrival: { played?: () =
   const names = [...new Set([named.original.trim(), named.title.trim()].filter(Boolean))];
   if (!names.length) return;
   const run = searches.begin();
-  const wanted = () => !run.stale && (arrival.still?.() ?? true);
+  // The catalog may be switched off in the settings meanwhile: nothing is asked or raised from then on.
+  const wanted = () => !run.stale && catalog.enabled && (arrival.still?.() ?? true);
 
   /// The panel, as it comes up for this title: never with a page of the viewer's own behind it.
   const raise = (query: string) => {
@@ -902,7 +903,7 @@ export async function openNamedTitle(named: NamedTitle, arrival: { played?: () =
         (proxy) => catalogSearch<CatalogItem[]>({ proxy, query: name, locale: locale() }),
         networkFailure,
       );
-      if (run.stale) return;
+      if (!wanted()) return;
       match = matchNamed(list, named);
       // What the viewer is left with when nothing matches: the first name's
       // answers, or the first that had any.

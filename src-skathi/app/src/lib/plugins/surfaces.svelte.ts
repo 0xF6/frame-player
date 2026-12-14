@@ -98,11 +98,17 @@ function draw(surface: Surface, session: Session): void {
       if (surface.session === session) fail(surface, new Error(`what it drew could not be read (${fault}): ${detail}`));
     },
   });
-  session.call('fpMount', [surface.n, { ...surface.target }]).catch((e) => {
-    // An end is told by the plugin's state.
-    if (surface.session !== session || e instanceof PluginEndedError) return;
-    fail(surface, e);
-  });
+  session.call('fpMount', [surface.n, { ...surface.target }]).then(
+    () => {
+      // Mounted. A page with nothing on it sends nothing: it is empty, not on its way.
+      if (surface.session === session && !surface.error) surface.drawn = true;
+    },
+    (e) => {
+      // An end is told by the plugin's state.
+      if (surface.session !== session || e instanceof PluginEndedError) return;
+      fail(surface, e);
+    },
+  );
 }
 
 function clear(surface: Surface): void {

@@ -21,13 +21,20 @@ vi.mock('$lib/player.svelte', async (orig) => ({
 }));
 vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/osd.svelte')>()), showOsd: vi.fn((...args: unknown[]) => void said.push(args)) }));
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
+// It imports a component of Skathi's, which Node does not have.
+vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null }));
 const raised: { title: string }[] = [];
-vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }) => void raised.push(named)) }));
+let still = () => true;
+vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean }) => {
+    raised.push(named);
+    still = arrival.still;
+  }) }));
 
 import { beforeQuit } from '$lib/before-quit';
 import { catalog } from '$lib/catalog.svelte';
 import { ownRecordOf, persistPosition } from '$lib/history.svelte';
 import { opening } from '$lib/open.svelte';
+import { closeTopmost, overlays } from '$lib/overlays.svelte';
 import { beginOpen, player } from '$lib/player.svelte';
 
 import { FakeIsolator, type FakeIsolate, type FakePlugin } from './fake-isolator';
@@ -184,6 +191,24 @@ describe('a plugin’s section', () => {
     expect(views[0].applied).toHaveLength(1);
     expect(pluginSection.shown?.drawn).toBe(true);
     expect(pluginSection.shown?.title).toBe('A page');
+  });
+
+  it('is empty, and not on its way, when the plugin mounted it with nothing in it', async () => {
+    openPluginSection(ID, 'home');
+    await settle();
+    expect(views[0].applied).toHaveLength(0);
+    expect(pluginSection.shown?.drawn).toBe(true);
+  });
+
+  it('closes after the settings over it, and before what is under it', async () => {
+    openPluginSection(ID, 'home');
+    overlays.settings = true;
+    overlays.settingsApart = false;
+    closeTopmost();
+    expect(overlays.settings).toBe(false);
+    expect(pluginSection.open).not.toBeNull();
+    closeTopmost();
+    expect(pluginSection.open).toBeNull();
   });
 
   it('is drawn again in its place after a crash', async () => {
@@ -657,6 +682,8 @@ describe('a film of a plugin’s', () => {
     await start();
     playing(latest(), 12, 100);
     let quit = false;
+    void beforeQuit();
+    // A second press of the close button waits for the same.
     void beforeQuit().then(() => (quit = true));
     await vi.advanceTimersByTimeAsync(1400);
     expect(quit).toBe(false);
@@ -778,6 +805,11 @@ it('opens the player’s catalog from its page alone, and hears nothing of what 
   await settle();
   expect(await playerOf(now()).catalogOpen({ title: 'A film', year: 1950 })).toBe(true);
   expect(raised).toMatchObject([{ title: 'A film', year: 1950 }]);
+  expect(still()).toBe(true);
+  // Closed and opened again while the title is looked up: it was not asked for from there.
+  closePluginSection();
+  openPluginSection(ID, 'home');
+  expect(still()).toBe(false);
 });
 
 

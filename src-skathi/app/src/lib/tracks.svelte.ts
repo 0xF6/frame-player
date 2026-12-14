@@ -95,7 +95,7 @@ let delayWriteTimer: ReturnType<typeof setTimeout> | undefined;
 function wishOfPlugin(choice: TrackChoice): TrackWish | null {
   if (choice === false) return 'no';
   if (typeof choice === 'number') return null;
-  return { lang: choice.lang ?? null, title: choice.title ?? null, codec: null, forced: false, index: -1 };
+  return { lang: choice.lang ?? null, title: choice.title ?? null, codec: null, forced: null, index: -1 };
 }
 
 /// Arm the restore for the file that has just loaded.

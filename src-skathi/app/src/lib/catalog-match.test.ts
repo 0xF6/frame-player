@@ -27,6 +27,12 @@ describe('the answer that is the named title', () => {
     expect(matchNamed([two[0]], { title: 'Фьорд', original: 'Fjord', year: 2026, kind: null })).toBe(two[0]);
   });
 
+  it('goes by a known year before none when the namer knew no year', () => {
+    const two = [film('Fjord', 'Fjord', null), film('Fjord', 'Fjord', 2026)];
+    expect(matchNamed(two, { title: '', original: 'Fjord', year: null, kind: null })).toBe(two[1]);
+    expect(matchNamed([two[0]], { title: '', original: 'Fjord', year: null, kind: null })).toBe(two[0]);
+  });
+
   it('is nobody when the year is another film’s, or the name is', () => {
     expect(matchNamed(answers, { title: 'Простая история', original: 'The Straight Story', year: 1985, kind: null })).toBeNull();
     expect(matchNamed(answers, { title: 'Непростая история', original: '', year: 1999, kind: null })).toBeNull();

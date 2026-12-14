@@ -61,8 +61,10 @@ export function matchNamed<T extends Listed>(items: readonly T[], named: NamedTi
   for (const item of items) {
     if (named.kind && item.kind !== named.kind) continue;
     if (!wanted.has(nameKey(item.title)) && !wanted.has(nameKey(item.original_title))) continue;
-    let rank = 2;
-    if (named.year !== null && item.year !== null) {
+    let rank = item.year === null ? 2 : 0;
+    if (named.year === null) {
+      // Any year is as good as another, and better than none.
+    } else if (item.year !== null) {
       const apart = Math.abs(item.year - named.year);
       if (apart > 1) continue;
       rank = apart;

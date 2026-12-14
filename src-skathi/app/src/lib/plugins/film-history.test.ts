@@ -34,7 +34,7 @@ vi.mock('$host/files', async (orig) => ({
 import { forgetPoster, purgeLinkPosters } from '$host/thumbs';
 import { forgetRecents, history, isPrivatePath, linkPostersOn, loadRecent, ownRecordOf, persistPosition, delaysFor, purgePluginHistory, rememberDelay, rememberTrack, saveResumeSnapshot, toggleLinkPosters, trackWishFor, undoForget } from '$lib/history.svelte';
 import { player } from '$lib/player.svelte';
-import { sourceId } from '$lib/source';
+import { parseTorrentUrl, sourceId } from '$lib/source';
 
 import { contentOf } from '$lib/sync/content';
 
@@ -196,6 +196,13 @@ describe('what is kept of a plugin’s film', () => {
   it('is not told to a room, which gets a file with no name', async () => {
     expect(await contentOf(URL_OF_FILM, { title: 'A film', duration: 6000, torrent: null })).toEqual({ kind: 'hidden' });
     expect(await contentOf('https://media.example.com/another.mkv', { title: 'B', duration: 1, torrent: null })).toMatchObject({ kind: 'url' });
+  });
+
+  it('is not told to a room either when its address looks like a torrent’s', async () => {
+    const url = `http://127.0.0.1:8000/t/${'a'.repeat(40)}/0`;
+    addPluginSource(film({ url }));
+    expect(parseTorrentUrl(url)).not.toBeNull();
+    expect(await contentOf(url, { title: 'A film', duration: 6000, torrent: null })).toEqual({ kind: 'hidden' });
   });
 
   it('has its tracks remembered for itself and for its group, of that source alone', () => {

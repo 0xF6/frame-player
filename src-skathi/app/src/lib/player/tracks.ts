@@ -28,7 +28,8 @@ export interface TrackDesc {
   lang: string | null;
   title: string | null;
   codec: string | null;
-  forced: boolean;
+  /// Null when nobody said: either will do, the full one before the forced.
+  forced: boolean | null;
   index: number;
 }
 
@@ -219,7 +220,8 @@ export function matchTrack(list: Track[], want: TrackDesc): { track: Track; scor
     if (want.codec && track.codec === want.codec) score += 12;
     // A forced track is a different thing from full subtitles — one carries the
     // alien dialogue, the other the whole script. Never silently swap them.
-    if (want.forced !== track.forced) score -= 50;
+    if (want.forced === null) score += track.forced ? 0 : 5;
+    else if (want.forced !== track.forced) score -= 50;
     // Position only breaks ties; on its own it means nothing across files.
     if (index === want.index) score += 5;
     if (score >= MATCH_FLOOR && (!best || score > best.score)) best = { track, score };

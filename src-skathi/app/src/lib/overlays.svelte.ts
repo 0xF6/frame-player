@@ -294,27 +294,8 @@ export function closeTopmost() {
     else closeCatalog();
     return;
   }
-  // A plugin's section: its page gives the one before it back, and its first page closes it.
-  if (unwindPluginSection()) return;
-  if (opening.pick) {
-    opening.pick = null;
-    return;
-  }
-  if (opening.feedPick) {
-    opening.feedPick = null;
-    return;
-  }
-  if (opening.updateFor) {
-    // A swap under way is seen through, as its × says too.
-    if (!opening.updateBusy) opening.updateFor = null;
-    return;
-  }
   if (subs.open) {
     subs.open = false;
-    return;
-  }
-  if (diag.open) {
-    diag.open = false;
     return;
   }
   if (overlays.info) {
@@ -331,6 +312,26 @@ export function closeTopmost() {
   }
   if (overlays.settings && !apart) {
     if (!overlays.settingsOnKeys) closeSettings();
+    return;
+  }
+  // A plugin's section: its page gives the one before it back, and its first page closes it. After the
+  // sheets drawn over it (the settings opened from a page of its) and before those drawn under it.
+  if (unwindPluginSection()) return;
+  if (opening.pick) {
+    opening.pick = null;
+    return;
+  }
+  if (opening.feedPick) {
+    opening.feedPick = null;
+    return;
+  }
+  if (opening.updateFor) {
+    // A swap under way is seen through, as its × says too.
+    if (!opening.updateBusy) opening.updateFor = null;
+    return;
+  }
+  if (diag.open) {
+    diag.open = false;
     return;
   }
   // Painted under the sheets above (`Dialogs.svelte` draws them first), so they close after them.
