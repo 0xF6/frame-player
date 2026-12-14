@@ -119,9 +119,7 @@ pub fn freeze(target: Option<(u32, u32)>, fill: bool) {
     if let Some((w, h)) = target {
         let want = (w as u64) << 32 | h as u64;
         if WANT.swap(want, Ordering::Relaxed) != want {
-            if let Some(k) = KICK.get() {
-                k();
-            }
+            kick();
         }
     }
     unsafe {
@@ -595,9 +593,7 @@ pub fn thaw() {
     }
     let want = HELD.load(Ordering::Relaxed);
     if WANT.swap(want, Ordering::Relaxed) != want {
-        if let Some(k) = KICK.get() {
-            k();
-        }
+        kick();
     }
     eprintln!("[fpui fs] t={:.0}ms thaw to {:?}", ms(), wanted_size(&c.layer));
 }
@@ -869,12 +865,53 @@ pub fn geometry() -> String {
 /// Called after a placement changes the size: the render thread draws again at once.
 /// A redraw of the picture (glass.rs: a paused picture under a bar that moved).
 pub fn kick() {
-    if let Some(k) = KICK.get() {
-        k();
+    if let Ok(k) = KICK.read() {
+        if let Some(k) = k.as_ref() {
+            k();
+        }
     }
 }
 
-pub static KICK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+type Kick = Box<dyn Fn() + Send + Sync>;
+/// The way to mpv's render thread, while there is one (mpv.rs `render_thread_child`): it comes and goes with
+/// mpv, which is unloaded on the start screen and made again for the next file.
+static KICK: std::sync::RwLock<Option<Kick>> = std::sync::RwLock::new(None);
+
+/// Render thread: from here on `kick` reaches it, or (`None`) nothing again.
+pub fn set_kick(k: Option<Kick>) {
+    *KICK.write().unwrap_or_else(|p| p.into_inner()) = k;
+}
+
+/// mpv's render thread is there.
+pub fn drawing() -> bool {
+    KICK.read().is_ok_and(|k| k.is_some())
+}
+
+/// mpv's render context is gone (mpv.rs `unload`): the layer lets go of the last film's picture and of its pool
+/// of window-sized drawables, and is the SDR layer it was before the first file. On the unload's thread.
+///
+/// A drawable of one black pixel is presented in the picture's place. Never `contents` set to nil: that takes
+/// the layer off its drawables for good, and the next film is presented, counted and black (measured).
+pub fn empty() {
+    use objc2_metal::{MTLClearColor, MTLCommandEncoder, MTLLoadAction, MTLRenderPassDescriptor, MTLStoreAction};
+    let Some(c) = CHILD.get() else { return };
+    want_format(false);
+    let _ = crate::sys::on_main(std::time::Duration::ZERO, apply_format);
+    set_drawable_size(&c.layer, (1, 1));
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let (Some(drawable), Some(cb)) = (c.layer.nextDrawable(), c.queue.commandBuffer()) else { return };
+        let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+        let to = pass.colorAttachments().objectAtIndexedSubscript(0);
+        to.setTexture(Some(&drawable.texture()));
+        to.setLoadAction(MTLLoadAction::Clear);
+        to.setStoreAction(MTLStoreAction::Store);
+        to.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
+        let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass) else { return };
+        enc.endEncoding();
+        cb.presentDrawable(ProtocolObject::from_ref(&*drawable));
+        cb.commit();
+    });
+}
 
 pub fn get() -> Option<&'static Child> {
     CHILD.get()
@@ -1115,9 +1152,7 @@ impl skathi::Layer for VideoLayer {
         let want = pw << 32 | ph;
         let resized = WANT.swap(want, Ordering::Relaxed) != want;
         if resized {
-            if let Some(k) = KICK.get() {
-                k();
-            }
+            kick();
         }
         if log_on() || n <= 3 {
             eprintln!(
@@ -1168,6 +1203,21 @@ unsafe fn make(window: *mut AnyObject) -> Result<Child, String> {
 /// The layer's pool of drawables (`make`): 2, or `FPUI_CHILD_DRAWABLES`.
 fn drawable_count() -> usize {
     std::env::var("FPUI_CHILD_DRAWABLES").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
+}
+
+/// The format the video layer is to have: HDR or not. Set where it is decided, read when it lands on the main
+/// thread, so that a change still queued there when the next render context starts sets that one's format.
+static WANT_HDR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn want_format(hdr: bool) {
+    WANT_HDR.store(hdr, Ordering::Release);
+}
+
+/// Main thread: the video layer takes the format asked for last.
+pub fn apply_format() {
+    if let Some(c) = CHILD.get() {
+        configure(&c.layer, WANT_HDR.load(Ordering::Acquire));
+    }
 }
 
 /// SDR: BGRA8Unorm, sRGB. HDR: RGBA16Float, extended linear sRGB, EDR.

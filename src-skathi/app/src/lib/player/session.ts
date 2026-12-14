@@ -18,6 +18,7 @@ import {
   observeProperties,
   setProperty,
   type MpvConfig,
+  unload,
 } from '$host/mpv';
 
 import { beforeClose } from '../before-close';
@@ -33,7 +34,7 @@ import { IS_MAC, IS_WINDOWS } from '../platform';
 import { loadChapters } from './chapters';
 import { applyLoopMode, loadAmplify, loadLoopMode, loopOptions, volumeCeiling } from './commands';
 import { AUDIO_EXTENSIONS, isAudioPath, PATH_LIST_SEP, SUB_DIRS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS } from './files';
-import { applyNormalize, applySdrColor, loadNormalize, loadSdrColor, setUserConfKeys } from './filters';
+import { applyNormalize, applySdrColor, forgetSdrColor, loadNormalize, loadSdrColor, setUserConfKeys } from './filters';
 import { applyProperty, OBSERVED, resyncState, type ObservedName } from './mirrors';
 import { player } from './state.svelte';
 import { attachTrack, loadTracks } from './tracks';
@@ -104,9 +105,14 @@ async function libmpvLoadError(): Promise<string | null> {
  * the page sets up on a running mpv (its scripts, its timers) and could not set
  * up before.
  */
-export function initPlayer(config: PlayerHooks, started?: () => Promise<void>): Array<() => void> {
+export function initPlayer(
+  config: PlayerHooks,
+  started?: () => Promise<void>,
+  leaving?: () => void,
+): Array<() => void> {
   hooks = config;
   afterStart = started ?? null;
+  beforeUnload = leaving ?? null;
   const unlisteners: Array<() => void> = [];
 
   // Before the options: both the ceiling and the restored volume depend on it,
@@ -160,8 +166,16 @@ export function initPlayer(config: PlayerHooks, started?: () => Promise<void>): 
 
 /// What `initPlayer` was handed to run once mpv is up.
 let afterStart: (() => Promise<void>) | null = null;
+/// And what it was handed to run as mpv goes (`unloadPlayer`).
+let beforeUnload: (() => void) | null = null;
 /// The one creation of mpv: every open waits on the same promise.
 let starting: Promise<boolean> | null = null;
+/// When something last asked for mpv (`performance.now()`).
+let wantedAt = -Infinity;
+
+export function playerWantedAt(): number {
+  return wantedAt;
+}
 
 /// The saved volume, held under the ceiling the amplification switch sets.
 function savedVolume(): number {
@@ -174,13 +188,38 @@ function savedVolume(): number {
  * so that whatever else the open does (a torrent's metadata, the folder's
  * external tracks) runs while mpv starts — and at start when the player was
  * launched with something to play, where it stands where the creation always
- * stood. Not torn down when the viewer goes back to the start screen: a second
- * creation would cost the next open what the first one did, and an mpv with
- * no file is quiet on the page's side (its polls stand on `player.hasFile`).
+ * stood. On the start screen it may have been ended since (`unloadPlayer`),
+ * and then this creates it again.
  */
 export function startPlayer(): Promise<boolean> {
-  starting ??= createPlayer();
+  wantedAt = performance.now();
+  if (!starting) {
+    const mine = createPlayer();
+    starting = mine;
+    // A start that failed is not the session's last word: the next open tries again.
+    const failed = () => {
+      if (starting === mine) starting = null;
+    };
+    void mine.then((up) => up || failed(), failed);
+  }
   return starting;
+}
+
+/**
+ * mpv ends while the start screen stands (`mpv-idle.svelte.ts` says when), and
+ * the page is where it was before the first open: settings written meanwhile are
+ * held, and the next open creates mpv, waiting for this one to be gone. The
+ * host carries over what this mpv was told (`carry.rs`). Nothing here waits.
+ * `contextOnly` keeps mpv and ends its render context, for measuring.
+ */
+export function unloadPlayer(contextOnly = false): void {
+  if (!player.ready || !unload(contextOnly) || contextOnly) return;
+  beforeUnload?.();
+  player.ready = false;
+  // The next mpv's first report is a change again, not a repeat of this one's.
+  player.voConfigured = false;
+  forgetSdrColor();
+  starting = null;
 }
 
 async function createPlayer(): Promise<boolean> {
@@ -362,6 +401,11 @@ async function createPlayer(): Promise<boolean> {
    * plugin, and that costs nothing: the second failure lands on the same
    * `initError` the single attempt used to produce.
    */
+  // This mpv's answers, not those of one that was here before it.
+  const refusedBefore = player.confError;
+  player.confError = null;
+  player.initError = null;
+  setUserConfKeys(new Set());
   const start = async (): Promise<boolean> => {
     const attempt = async (options: Record<string, string | number | boolean>) => {
       const config: MpvConfig = { initialOptions: options, observedProperties: OBSERVED };
@@ -393,7 +437,8 @@ async function createPlayer(): Promise<boolean> {
   // Said out loud rather than left in the console: the viewer's settings are
   // silently not in force, and the alternative to a popup is finding out weeks
   // later that the subtitle size in that file never applied.
-  if (player.confError) showOsd(t('osd.conf_ignored'), { sub: player.confError });
+  // Once: mpv made again after an unload refuses the same line each time.
+  if (player.confError && player.confError !== refusedBefore) showOsd(t('osd.conf_ignored'), { sub: player.confError });
   // The user's mpv.conf is merged over `initialOptions`, so a `loop-file` line
   // in it would win — and the repeat button would then be lying about what the
   // player is doing. A control with its own persisted state has to be the
