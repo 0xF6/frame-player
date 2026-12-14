@@ -29,11 +29,11 @@ export const app = {
   },
 };
 
+const refusal = (permission) => new Error(`Not permitted: "${permission}" is not among the "permissions" of plugin.json, or the viewer has not allowed it`);
+
 function granted(name, permission) {
   const call = host.player[name];
-  if (typeof call !== 'function') {
-    throw new Error(`Not permitted: add "${permission}" to "permissions" in plugin.json`);
-  }
+  if (typeof call !== 'function') throw refusal(permission);
   return call;
 }
 
@@ -100,6 +100,13 @@ function store(synced, permission) {
       all = undefined;
       throw error;
     }));
+  // One change at a time, in the order they were asked for: two answers may come in another.
+  let last = Promise.resolve();
+  const inTurn = (change) => {
+    const mine = last.then(change);
+    last = mine.catch(() => {});
+    return mine;
+  };
   return {
     async get(key) {
       return (await read()).get(key);
@@ -110,23 +117,26 @@ function store(synced, permission) {
     async set(key, value) {
       const text = JSON.stringify(value);
       if (text === undefined) return this.remove(key);
-      const kept = await read();
-      await native('storeSet', permission)(synced, key, text);
-      kept.set(key, JSON.parse(text));
+      return inTurn(async () => {
+        const kept = await read();
+        await native('storeSet', permission)(synced, key, text);
+        kept.set(key, JSON.parse(text));
+      });
     },
     async remove(key) {
-      const kept = await read();
-      await native('storeRemove', permission)(synced, key);
-      kept.delete(key);
+      return inTurn(async () => {
+        const kept = await read();
+        await native('storeRemove', permission)(synced, key);
+        kept.delete(key);
+      });
     },
   };
 }
 
 function native(name, permission) {
   const call = host.native?.[name];
-  if (typeof call !== 'function') {
-    throw new Error(`Not permitted: add "${permission}" to "permissions" in plugin.json`);
-  }
+  // There whenever one of its permissions is declared: what the viewer withholds, the player itself refuses.
+  if (typeof call !== 'function') throw refusal(permission);
   return call;
 }
 
