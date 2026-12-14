@@ -35,6 +35,8 @@ export function isolateOptions(plugin: PluginInfo, expose: Record<string, HostFu
     // `cache` and `cookies` are refused without a pattern, and a grant of no pattern is no grant.
     ...(has('net') && plugin.fetch.length > 0 ? { net: { fetch: plugin.fetch, cookies: 'own', cache: true } as const } : {}),
     limits: { memory: MEMORY[plugin.level], taskTime: TASK_MS },
+    // As in `grantsOf` (`lib/plugins/grants.ts`), and for its reason.
+    ...(plugin.level === 'process' ? { jit: true } : {}),
   };
 }
 

@@ -48,6 +48,8 @@ export interface Grants {
   modules: string[];
   net?: { fetch: string[]; cookies: 'own'; cache: true };
   limits: { memory: number; taskTime: number };
+  /** Only at `process`: see `grantsOf`. */
+  jit?: true;
   wasm: false;
   /** The functions of `host:player` this plugin gets. */
   player: PlayerCall[];
@@ -116,6 +118,10 @@ export function grantsOf(record: PluginRecord): Grants {
     modules,
     ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const } } : {}),
     limits: { memory: MEMORY[level], taskTime: TASK_MS },
+    // Skathi's helper has no JIT by default, and there calling what is not a function (`({}).f()`)
+    // ends the process even inside a `try` (argon-chat/skathi#450, seen on macOS and on Windows).
+    // The JIT is what an attack on the engine would use, so this line goes when that is mended.
+    ...(level === 'process' ? { jit: true as const } : {}),
     wasm: false,
     player: playerCalls(manifest),
   };

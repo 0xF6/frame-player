@@ -88,7 +88,8 @@ describe('the options an isolate is created with', () => {
   });
 
   it('are a process only when the viewer said so', () => {
-    expect(grantsOf(record({}, { level: 'process' }))).toMatchObject({ level: 'process', limits: { memory: 192 * 1024 * 1024 } });
+    expect(grantsOf(record({}, { level: 'process' }))).toMatchObject({ level: 'process', jit: true, limits: { memory: 192 * 1024 * 1024 } });
+    expect(grantsOf(record())).not.toHaveProperty('jit');
     expect(grantsOf(record({}, { level: 'realm' as never })).level).toBe('vm');
   });
 });
