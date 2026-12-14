@@ -1,0 +1,122 @@
+/**
+ * What one plugin's isolate is created with: the manifest the viewer agreed to and their record of
+ * the plugin, turned into the options of `isolator.create`.
+ *
+ * Everything a plugin can do is on this one page. What is not asked for is absent in the isolate:
+ * no `fetch` without an address to fetch from, no `host:player` function the manifest does not
+ * declare. Grants cannot change while an isolate lives, so a new address is a new isolate.
+ *
+ * **Addresses are written as patterns, and only from parts that were checked.** A URLPattern is a
+ * small language (`*`, `:name`, `(…)`, `{…}?`), so an entry of a manifest never goes into one as it
+ * came: `readHost` lets host characters through and nothing else, `originOf` writes a granted
+ * address from a parsed URL, and the colons inside an IPv6 address are escaped, where `:fd00` would
+ * otherwise be a named group that matches anything.
+ *
+ * A private address is reached only when its pattern names it literally (Skathi's rule): a grant of
+ * `http://192.168.1.20:8096` works, a grant of a *name* that a home router resolves to that address
+ * does not, whatever the pattern says. `requestOrigin` tells the viewer so.
+ *
+ * Pure.
+ */
+import { originOf } from './origin';
+import type { Access } from './origin';
+import { has } from './manifest';
+import type { Level, Manifest, Permission, PluginRecord } from './types';
+
+const MIB = 1024 * 1024;
+const MEMORY: Record<Level, number> = { vm: 64 * MIB, process: 192 * MIB };
+const TASK_MS = 2000;
+
+/** Standard modules that compute and reach nothing. */
+export const PURE_MODULES = [
+  'skathi:binary',
+  'skathi:collections',
+  'skathi:encoding',
+  'skathi:numeric',
+  'skathi:text',
+  'skathi:time',
+  'skathi:toml',
+  'skathi:units',
+] as const;
+
+export type PlayerCall = 'open' | 'toast' | 'catalogOpen' | 'requestOrigin' | 'log';
+
+export interface Grants {
+  level: Level;
+  name: string;
+  partition: string;
+  modules: string[];
+  net?: { fetch: string[]; cookies: 'own'; cache: true };
+  limits: { memory: number; taskTime: number };
+  wasm: false;
+  /** The functions of `host:player` this plugin gets. */
+  player: PlayerCall[];
+}
+
+/** Whether the plugin has this permission now: declared, and not an optional one the viewer withholds. */
+export const may = (record: Pick<PluginRecord, 'manifest' | 'refused'>, name: Permission): boolean => has(record.manifest, name) && !record.refused?.includes(name);
+
+/** The manifest as it stands with what the viewer withholds taken out. */
+const had = (record: Pick<PluginRecord, 'manifest' | 'refused'>): Manifest => {
+  const { manifest, refused } = record;
+  if (!refused?.length) return manifest;
+  const net = !refused.includes('net');
+  return { ...manifest, hosts: net ? manifest.hosts : [], userHosts: net && manifest.userHosts, permissions: manifest.permissions.filter((p) => !refused.includes(p.name)) };
+};
+
+/** The pattern of a declared host: https, its own port, any path. */
+export function hostPattern(host: string): string {
+  return `https://${host}/*`;
+}
+
+/** The pattern of an address the viewer granted, from `originOf`'s spelling; null when it is not in it. */
+export function originPattern(origin: string): string | null {
+  if (originOf(origin) !== origin) return null;
+  const url = new URL(origin);
+  const host = url.hostname.startsWith('[') ? url.hostname.replace(/:/g, '\\:') : url.hostname;
+  // A name may carry what a pattern reads as syntax only if the URL parser let it through; it did not.
+  if (!/^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?|\[[0-9a-f:\\.]+\])$/.test(host)) return null;
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}/*`;
+}
+
+/** What the page's own check reads: the same hosts and addresses the isolate's patterns are made from. */
+export function accessOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refused'>): Access {
+  const manifest = had(record);
+  return {
+    hosts: manifest.hosts,
+    // Addresses the viewer granted to a version that could ask for them do not outlive that right.
+    origins: manifest.userHosts ? record.origins.filter((o) => originPattern(o) !== null) : [],
+  };
+}
+
+function playerCalls(manifest: Manifest): PlayerCall[] {
+  const calls: PlayerCall[] = [];
+  if (has(manifest, 'player.open')) calls.push('open');
+  if (has(manifest, 'toast')) calls.push('toast');
+  if (has(manifest, 'catalog.open')) calls.push('catalogOpen');
+  if (manifest.userHosts) calls.push('requestOrigin');
+  calls.push('log');
+  return calls;
+}
+
+export function grantsOf(record: PluginRecord): Grants {
+  const manifest = had(record);
+  const level: Level = record.level === 'process' ? 'process' : 'vm';
+  const modules: string[] = [...PURE_MODULES];
+  if (has(manifest, 'storage') || has(manifest, 'storage.synced') || has(manifest, 'secrets')) modules.push('native:pluginapi');
+  if (has(manifest, 'image')) modules.push('skathi:image');
+  const access = accessOf(record);
+  const fetch = has(manifest, 'net')
+    ? [...access.hosts.map(hostPattern), ...access.origins.map((o) => originPattern(o) as string)]
+    : [];
+  return {
+    level,
+    name: manifest.id,
+    partition: manifest.id,
+    modules,
+    ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const } } : {}),
+    limits: { memory: MEMORY[level], taskTime: TASK_MS },
+    wasm: false,
+    player: playerCalls(manifest),
+  };
+}
