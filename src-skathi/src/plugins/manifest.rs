@@ -424,7 +424,7 @@ mod tests {
         for code in ["en", "ru", "zh", "pt-BR", "zh-Hans"] {
             assert!(valid_language(code), "{code}");
         }
-        for code in ["", "e", "EN", "en_US", "en-", "../en", "en-US-x"] {
+        for code in ["", "e", "EN", "en_US", "en-", "../en", "en-US-x", "con", "nul"] {
             assert!(!valid_language(code), "{code}");
         }
     }

@@ -125,7 +125,8 @@ export function readLocales(dir) {
     if (file.startsWith('.')) continue;
     const name = `locales/${file}`;
     const lang = /^([a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\.json$/.exec(file)?.[1];
-    if (!lang) {
+    // What Windows keeps for its devices, as in a plugin's id.
+    if (!lang || /^(con|prn|aux|nul)$/.test(lang)) {
       errors.push(`${name}: a locale file is named by its language, like en.json or pt-BR.json`);
       continue;
     }
