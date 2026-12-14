@@ -107,8 +107,7 @@ try {
         watch(folder, (_, name) => (failed || used.has(join(folder, name ?? ''))) && again()).on('error', () => outside.delete(folder));
       }
     };
-    await make();
-    console.log('watching for changes');
+    // Before the first build, and before it is said: what was saved ahead of a watch is not heard of.
     // The plugin's folder itself, for what is made or replaced in it: a watch on a file ends with that file.
     watch(dir, (_, name) => {
       if (name === 'src' || name === 'locales') follow(name);
@@ -116,6 +115,8 @@ try {
       again();
     });
     for (const name of ['src', 'locales']) follow(name);
+    await (running = make());
+    console.log('watching for changes');
   }
 } catch (error) {
   problems(error);
