@@ -95,18 +95,18 @@ pub struct State {
 
 impl State {
     /// The record as it is on disk. No file is a state with no plugin approved, and so is one that is
-    /// not a record, which is kept beside it. A file that is there and cannot be read now (another
+    /// not a record, once it is kept beside it. A file that is there and cannot be read now (another
     /// program holds it) is an error: taken for an empty state, the next change would write that over
     /// what the viewer decided about every plugin.
     pub fn load(file: &Path) -> Result<State, String> {
         let Some(bytes) = disk::read(file).map_err(|e| format!("reading the plugins' state: {e}"))? else {
             return Ok(State::default());
         };
-        Ok(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        serde_json::from_slice(&bytes).or_else(|e| {
             eprintln!("[plugins] the state was not readable and begins empty: {e}");
-            let _ = disk::rename(file, &file.with_extension("json.broken"));
-            State::default()
-        }))
+            disk::keep_broken(file).map_err(|e| format!("the plugins' state is broken and could not be put aside: {e}"))?;
+            Ok(State::default())
+        })
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
@@ -232,6 +232,11 @@ mod tests {
         std::fs::write(&file, "{ not json").unwrap();
         assert_eq!(State::load(&file).unwrap(), State::default());
         assert_eq!(std::fs::read_to_string(dir.join("state.json.broken")).unwrap(), "{ not json");
+        // What cannot be kept is not replaced: a folder is where it would go.
+        std::fs::write(dir.join("other.json"), "{ not json").unwrap();
+        std::fs::create_dir(dir.join("other.json.broken")).unwrap();
+        assert!(State::load(&dir.join("other.json")).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("other.json")).unwrap(), "{ not json");
         assert_eq!(State::load(&dir.join("missing.json")).unwrap(), State::default());
         // There and not readable: a folder stands for a file another program holds.
         std::fs::create_dir(dir.join("held.json")).unwrap();

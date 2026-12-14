@@ -50,7 +50,9 @@ const PICTURES_AT_ONCE: usize = 12;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 1 << 25;
 /// The pictures kept, as they came. A card scrolled out of view and back is not asked of its server again.
+/// Their addresses and cookies count as well: a small picture may come by a long address.
 const KEPT_BYTES: usize = 48 * 1024 * 1024;
+const KEPT_PICTURES: usize = 4096;
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// Openings of films whose tickets still work: the player's queue may play one again.
@@ -371,11 +373,16 @@ struct Picture {
 
 type Hop = (Url, Option<String>);
 
+impl Picture {
+    fn size(&self) -> usize {
+        self.bytes.len() + self.way.iter().map(|(url, cookies)| url.as_str().len() + cookies.as_ref().map_or(0, String::len)).sum::<usize>()
+    }
+}
+
 #[derive(Default)]
 struct Kept {
     /// The oldest first.
     pictures: VecDeque<(String, String, Picture, Instant)>,
-    size: usize,
 }
 
 impl Kept {
@@ -383,7 +390,6 @@ impl Kept {
         let at = self.pictures.iter().position(|(of, a, ..)| of == id && a == address)?;
         let entry = self.pictures.remove(at)?;
         if entry.3.elapsed() > KEPT_FOR {
-            self.size -= entry.2.bytes.len();
             return None;
         }
         let found = entry.2.clone();
@@ -393,20 +399,21 @@ impl Kept {
 
     fn put(&mut self, id: &str, address: &str, picture: Picture) {
         // Two cards of one picture were fetched at once, or the one kept is no longer the plugin's to see.
-        if let Some(at) = self.pictures.iter().position(|(of, a, ..)| of == id && a == address) {
-            self.size -= self.pictures.remove(at).map_or(0, |old| old.2.bytes.len());
-        }
-        self.size += picture.bytes.len();
+        self.pictures.retain(|(of, a, _, at)| !(of == id && a == address) && at.elapsed() <= KEPT_FOR);
         self.pictures.push_back((id.to_string(), address.to_string(), picture, Instant::now()));
-        while self.size > KEPT_BYTES {
-            let Some(old) = self.pictures.pop_front() else { break };
-            self.size -= old.2.bytes.len();
+        let mut size = self.size();
+        while size > KEPT_BYTES || self.pictures.len() > KEPT_PICTURES {
+            let Some((_, address, old, _)) = self.pictures.pop_front() else { break };
+            size -= address.len() + old.size();
         }
+    }
+
+    fn size(&self) -> usize {
+        self.pictures.iter().map(|(_, address, picture, _)| address.len() + picture.size()).sum()
     }
 
     fn drop_of(&mut self, id: &str) {
         self.pictures.retain(|(of, ..)| of != id);
-        self.size = self.pictures.iter().map(|(.., p, _)| p.bytes.len()).sum();
     }
 }
 
@@ -448,6 +455,15 @@ fn client() -> Result<&'static reqwest::Client, String> {
 
 type Jar = fn(&str, &str) -> Option<String>;
 
+/// Where a plugin may go, as its record says when it is asked: a picture waits for its turn and for every
+/// server on its way, and the viewer may have taken an address back meanwhile.
+type Grants = Arc<dyn Fn() -> Result<Access, String> + Send + Sync>;
+
+async fn now(grants: &Grants) -> Result<Access, String> {
+    let grants = grants.clone();
+    crate::net_runtime::spawn_blocking(move || grants()).await.map_err(|e| e.to_string())?
+}
+
 /// The cookies the plugin's own requests to an address would carry.
 fn own_cookies(id: &str, address: &str) -> Option<String> {
     skathi::isolate_partition(id).ok()?.cookies.header_for(address)
@@ -458,15 +474,15 @@ async fn cookies_for(id: &str, url: &Url, jar: Jar) -> Option<String> {
     crate::net_runtime::spawn_blocking(move || jar(&of, &at)).await.ok().flatten()
 }
 
-/// The picture at `address`, every hop of the way asked of `access`.
-async fn fetch_picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
+/// The picture at `address`, every hop of the way asked of `grants` before it.
+async fn fetch_picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
     static AT_ONCE: Semaphore = Semaphore::const_new(PICTURES_AT_ONCE);
     let _turn = AT_ONCE.acquire().await.map_err(|e| e.to_string())?;
     let mut url = Url::parse(address).map_err(|e| format!("not an address: {e}"))?;
     let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
     let mut way = Vec::new();
     for _ in 0..MAX_HOPS {
-        access.check(&url)?;
+        now(grants).await?.check(&url)?;
         let mut request = client()?.get(url.clone()).header("accept", "image/*");
         let cookies = cookies_for(id, &url, jar).await;
         if let Some(cookies) = &cookies {
@@ -551,11 +567,9 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
     let Some((id, address)) = found.filter(|_| head.method == "GET") else {
         return say(&mut stream, "404 Not Found", "").await;
     };
-    let picture = match Store::of_app().allowed(&id, Permission::Net).map(|record| record.access()) {
-        Ok(access) => picture(&access, &id, &address, own_cookies).await,
-        Err(why) => Err(why),
-    };
-    let Picture { kind, bytes, .. } = match picture {
+    let of = id.clone();
+    let grants: Grants = Arc::new(move || Store::of_app().allowed(&of, Permission::Net).map(|record| record.access()));
+    let Picture { kind, bytes, .. } = match picture(&grants, &id, &address, own_cookies).await {
         Ok(picture) => picture,
         Err(why) => {
             note(&id, format!("a picture was not shown: {why}"));
@@ -572,9 +586,10 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
 /// One kept, or fetched and kept. What is kept is given out only while the whole way to it is the one it
 /// would be fetched by now: every address still the plugin's, with the same cookies. A sign-out, another
 /// account or an address taken back asks the server anew.
-async fn picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
+async fn picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
     let found = kept().get(id, address);
     if let Some(found) = found {
+        let access = now(grants).await?;
         let mut same = true;
         for (url, cookies) in found.way.iter() {
             same = same && access.check(url).is_ok() && cookies_for(id, url, jar).await == *cookies;
@@ -583,7 +598,7 @@ async fn picture(access: &Access, id: &str, address: &str, jar: Jar) -> Result<P
             return Ok(found);
         }
     }
-    let found = fetch_picture(access, id, address, jar).await?;
+    let found = fetch_picture(grants, id, address, jar).await?;
     kept().put(id, address, found.clone());
     Ok(found)
 }
@@ -635,8 +650,9 @@ mod tests {
         [format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat()
     }
 
-    fn granted(origins: &[&str]) -> Access {
-        Access { hosts: Vec::new(), origins: origins.iter().map(|o| o.to_string()).collect() }
+    fn granted(origins: &[&str]) -> Grants {
+        let access = Access { hosts: Vec::new(), origins: origins.iter().map(|o| o.to_string()).collect() };
+        Arc::new(move || Ok(access.clone()))
     }
 
     const NO_JAR: Jar = |_, _| None;
@@ -693,6 +709,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_address_taken_back_while_a_picture_is_on_its_way_is_not_asked() {
+        let (second, second_asked) = server(|_| answer("200 OK", "", PNG)).await;
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let (to, taken) = (second.clone(), held.clone());
+        // Taken back between the first server's answer and the second's turn.
+        let (first, _) = server(move |_| {
+            taken.lock().unwrap().pop();
+            answer("302 Found", &format!("Location: {to}/poster.png\r\n"), b"")
+        })
+        .await;
+        *held.lock().unwrap() = vec![first.clone(), second];
+        let grants: Grants = Arc::new(move || Ok(Access { hosts: Vec::new(), origins: held.lock().unwrap().clone() }));
+        assert!(fetch_picture(&grants, "org.example.taken", &format!("{first}/poster"), NO_JAR).await.map(|p| p.kind).unwrap_err().contains("may reach"));
+        assert_eq!(second_asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn a_picture_is_asked_for_once_while_it_is_kept_and_allowed() {
         let (own, asked) = server(|_| answer("200 OK", "", PNG)).await;
         let address = format!("{own}/poster.png");
@@ -715,7 +748,7 @@ mod tests {
         let to = second.clone();
         let (first, _) = server(move |_| answer("302 Found", &format!("Location: {to}/poster.png\r\n"), b"")).await;
         let (both, address) = (granted(&[&first, &second]), format!("{first}/poster"));
-        let get = |access: Access| { let address = address.clone(); async move { picture(&access, "org.example.way", &address, jar).await.map(|p| p.bytes[19]) } };
+        let get = |access: Grants| { let address = address.clone(); async move { picture(&access, "org.example.way", &address, jar).await.map(|p| p.bytes[19]) } };
         assert_eq!((get(both.clone()).await, get(both.clone()).await), (Ok(1), Ok(1)));
         assert_eq!(second_asked.load(Ordering::SeqCst), 1);
         ACCOUNT.store(2, Ordering::SeqCst);
@@ -732,9 +765,20 @@ mod tests {
         for n in 0..20 {
             kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into(), way: [].into() });
         }
-        assert_eq!((kept.pictures.len(), kept.size), (8, KEPT_BYTES));
+        assert_eq!(kept.pictures.len(), 7, "the addresses take their part");
         kept.drop_of("a");
-        assert_eq!((kept.pictures.len(), kept.size), (0, 0));
+        assert_eq!((kept.pictures.len(), kept.size()), (0, 0));
+        // Small pictures by long addresses, and with large cookies.
+        let way = |n: usize| -> Arc<[Hop]> { [(Url::parse(&format!("https://example.org/{n}")).unwrap(), Some("c".repeat(KEPT_BYTES / 8)))].into() };
+        for n in 0..20 {
+            kept.put("a", &"x".repeat(KEPT_BYTES / 8 + n), Picture { kind: "image/png", bytes: [0].into(), way: way(n) });
+            assert!(kept.size() <= KEPT_BYTES);
+        }
+        assert_eq!(kept.pictures.len(), 3);
+        for n in 0..KEPT_PICTURES + 10 {
+            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: [0].into(), way: [].into() });
+        }
+        assert_eq!(kept.pictures.len(), KEPT_PICTURES);
     }
 
     async fn through(port: u16, ticket: Option<&str>, request: &str) -> String {

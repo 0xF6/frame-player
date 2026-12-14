@@ -62,6 +62,11 @@ pub fn read(file: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Keeps a file that is not what it should be beside its place, before another is written there.
+pub fn keep_broken(file: &Path) -> Result<()> {
+    rename(file, &file.with_extension("json.broken"))
+}
+
 /// Replaces `file` with `bytes` whole: written beside it and moved over it.
 pub fn write(file: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = file.parent() {
@@ -72,12 +77,30 @@ pub fn write(file: &Path, bytes: &[u8]) -> Result<()> {
     rename(&staging, file)
 }
 
+fn beside(dir: &Path, prefix: &str) -> Result<PathBuf> {
+    let parent = dir.parent().ok_or_else(|| Error::other("a folder without a parent"))?;
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    Ok(parent.join(format!("{prefix}{name}-{:x}", rand::random::<u32>())))
+}
+
 /// Moves the folder out of its place in one step, so that it is there whole or not at all; `None`
 /// where there is none. Found again with [`asides`], deleted with [`sweep`].
 pub fn set_aside(dir: &Path) -> Result<Option<PathBuf>> {
-    let parent = dir.parent().ok_or_else(|| Error::other("a folder without a parent"))?;
-    let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let aside = parent.join(format!("{LEAVING}{name}-{:x}", rand::random::<u32>()));
+    move_out(dir, LEAVING)
+}
+
+/// An empty folder among [`asides`]: before the change nothing was in `dir`'s place.
+pub fn nothing_aside(dir: &Path) -> Result<()> {
+    std::fs::create_dir(beside(dir, LEAVING)?)
+}
+
+/// Moves a folder nobody will want back out of its place, under the name of one being written.
+pub fn discard(dir: &Path) -> Result<()> {
+    move_out(dir, INCOMING).map(|_| ())
+}
+
+fn move_out(dir: &Path, prefix: &str) -> Result<Option<PathBuf>> {
+    let aside = beside(dir, prefix)?;
     match rename(dir, &aside) {
         Ok(()) => Ok(Some(aside)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),

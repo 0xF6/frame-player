@@ -60,11 +60,11 @@ impl Values {
             serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
                 .map(|map| map.into_iter().map(|(k, v)| (k, Entry { value: Some(v), at: 0 })).collect())
         };
-        let entries = entries.unwrap_or_else(|e| {
+        let entries = entries.or_else(|e| {
             eprintln!("[plugins] a store was not readable and begins empty: {e}");
-            let _ = disk::rename(&file, &file.with_extension("json.broken"));
-            BTreeMap::new()
-        });
+            disk::keep_broken(&file).map_err(|e| format!("the plugin's store is broken and could not be put aside: {e}"))?;
+            Ok::<_, String>(BTreeMap::new())
+        })?;
         Ok(Values { entries, synced })
     }
 
@@ -180,6 +180,10 @@ mod tests {
         std::fs::write(dir.join("storage.json"), "{ nope").unwrap();
         assert!(Values::load(&dir, false).unwrap().all().is_empty());
         assert!(dir.join("storage.json.broken").exists());
+        // What cannot be kept is not written over: a folder is where it would go.
+        std::fs::write(dir.join("synced.json"), "{ nope").unwrap();
+        std::fs::create_dir(dir.join("synced.json.broken")).unwrap();
+        assert!(Values::load(&dir, true).is_err() && dir.join("synced.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

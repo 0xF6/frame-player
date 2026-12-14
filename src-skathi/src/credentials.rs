@@ -177,6 +177,9 @@ mod imp {
 /// A secret a test's store does not let go of.
 #[cfg(test)]
 pub const STUCK: &str = "stuck";
+/// A secret a test's store does not take.
+#[cfg(test)]
+pub const REFUSED: &str = "refused";
 
 /// A test run keeps its secrets in memory: no test may put a keychain prompt on screen or leave an
 /// item in a developer's keychain.
@@ -197,6 +200,9 @@ mod imp {
     }
 
     pub fn set(service: &str, account: &str, secret: &str) -> Result<(), String> {
+        if secret == super::REFUSED {
+            return Err("not now".into());
+        }
         with(|m| m.insert((service.into(), account.into()), secret.into()));
         Ok(())
     }

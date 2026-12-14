@@ -18,8 +18,8 @@
 //! one way: the folder in place is set aside, the new one put there, the state saved, and then
 //! `Store::settle` deletes what was set aside, or puts it back where the state was not saved. The same
 //! step at the next change or the next start finishes or undoes a change the player was ended in. What a
-//! removed plugin kept is named in the state (`State::leaving`) until it is deleted, and nothing is
-//! installed under its id before that.
+//! removed plugin kept, its partition included, is named in the state (`State::leaving`) until it is
+//! deleted, and nothing is installed or switched on under its id before that.
 //!
 //! **Developer mode** (`Store::dev_folder`): a plugin run from its author's folder, never copied, its
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
@@ -53,6 +53,8 @@ pub struct Store {
     /// `<data>/plugin-data`: a folder per plugin for what it stores, apart from its package so that
     /// an update replaces the one and keeps the other.
     pub data: PathBuf,
+    /// Deletes the partition of a plugin's isolates, its cookies with it, or says why it could not.
+    pub drop_partition: fn(&str) -> Result<(), String>,
 }
 
 /// A plugin as the settings list it: its manifest, and what the viewer decided.
@@ -182,7 +184,7 @@ fn secrets_turn() -> MutexGuard<'static, ()> {
 impl Store {
     pub fn of_app() -> Store {
         let data = crate::commands::data_dir();
-        Store { root: data.join("plugins"), data: data.join("plugin-data") }
+        Store { root: data.join("plugins"), data: data.join("plugin-data"), drop_partition: crate::plugins_module::drop_partition }
     }
 
     fn state_file(&self) -> PathBuf {
@@ -224,22 +226,24 @@ impl Store {
         done
     }
 
-    /// Makes the folders what `state` says. A package set aside goes back where its record still
-    /// stands and the approved files are not in its place (the state was not saved after it left);
-    /// otherwise it is deleted. One that cannot be put back or read now stays for the next time.
+    /// Makes the folders what `state` says. What a change set aside is deleted where the state is of
+    /// after it: the approved files are in its place, or its plugin is removed (`State::leaving`).
+    /// Otherwise it goes back, and what the change put there goes: also a folder no record is of, and
+    /// the empty one that says nothing was there. One that cannot be put back or read now stays for
+    /// the next time.
     fn settle(&self, state: &State) {
         for (id, aside) in disk::asides(&self.root) {
             let dir = self.root.join(&id);
             let record = state.plugins.get(&id).filter(|r| r.dev().is_none());
             let approved = |dir: &Path| record.is_some_and(|r| Package::read_dir(dir, false).is_ok_and(|p| p.hash() == r.approved));
-            if record.is_none() || approved(&dir) {
+            let saved = if record.is_some() { approved(&dir) } else { state.leaving.contains_key(&id) };
+            if saved {
                 let _ = std::fs::remove_dir_all(aside);
-            } else if !dir.exists() || approved(&aside) {
-                let instead = disk::set_aside(&dir);
+            } else if record.is_none() || !dir.exists() || approved(&aside) {
+                let _ = disk::discard(&dir);
                 if disk::rename(&aside, &dir).is_ok() {
-                    if let Ok(Some(instead)) = instead {
-                        let _ = std::fs::remove_dir_all(instead);
-                    }
+                    // Goes only while it is empty.
+                    let _ = std::fs::remove_dir(&dir);
                 }
             }
         }
@@ -271,15 +275,35 @@ impl Store {
         let _turn = secrets_turn();
         let Some(secrets) = self.state()?.leaving.remove(id) else { return Ok(()) };
         let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
+        let partition = (self.drop_partition)(id);
+        {
+            // The package as well, where it could not be deleted at once: without the id in
+            // `leaving` it would be one to put back.
+            let _held = locked();
+            for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
+                std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
+            }
+        }
         disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
         disk::sweep(&self.data);
         for key in secrets {
             crate::credentials::delete(&secret_store(id), &key).map_err(failed)?;
         }
+        partition.map_err(failed)?;
         self.change(|s| {
             s.leaving.remove(id);
             Ok(())
         })
+    }
+
+    /// Before a plugin is put here: nothing one removed under its id kept is left, and a new one finds
+    /// no partition either, also where the state that knew of the old one was lost.
+    fn make_room(&self, id: &str) -> Result<(), String> {
+        self.clean(id)?;
+        if self.state()?.plugins.contains_key(id) || self.dir_of(id)?.exists() {
+            return Ok(());
+        }
+        (self.drop_partition)(id).map_err(|e| format!("the cookies of an earlier plugin {id} are not deleted yet: {e}"))
     }
 
     fn dir_of(&self, id: &str) -> Result<PathBuf, String> {
@@ -368,7 +392,7 @@ impl Store {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let id = &package.manifest.id;
         let dir = self.dir_of(id)?;
-        self.clean(id)?;
+        self.make_room(id)?;
         let record = self.change(|s| {
             nothing_left(s, id)?;
             self.installed(id, s)?;
@@ -383,19 +407,22 @@ impl Store {
     }
 
     /// Runs a plugin from its author's folder, switched on. Called again for the same folder it
-    /// reads the manifest again. Refused for a plugin that is installed: its store and its secrets
-    /// would be handed to other files under the same name.
+    /// reads the manifest again. Refused for a plugin that is installed or runs from another folder: its
+    /// store, its cookies and its secrets would be handed to other files under the same name.
     pub fn dev_folder(&self, path: &Path) -> Result<Info, String> {
         let path = disk::canonical(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let package = Package::read_dir(&path, true)?;
         speaks(&package.manifest)?;
         let id = package.manifest.id.clone();
         let dir = self.dir_of(&id)?;
-        self.clean(&id)?;
+        self.make_room(&id)?;
         let record = self.change(|s| {
             nothing_left(s, &id)?;
             if dir.exists() || s.plugins.get(&id).is_some_and(|r| r.dev().is_none()) {
                 return Err(format!("the plugin {id} is installed: remove it to run it from a folder"));
+            }
+            if s.plugins.get(&id).and_then(Record::dev).is_some_and(|from| from != path) {
+                return Err(format!("the plugin {id} runs from another folder: remove it to run it from this one"));
             }
             s.approve(&package.manifest, &package.hash());
             let record = s.plugins.entry(id).or_default();
@@ -466,8 +493,7 @@ impl Store {
     }
 
     /// Removes a plugin and everything kept for it: its package (never an author's folder), its
-    /// stores, its secrets, what was granted to it. May block on the system's secret store. Its
-    /// partition is the caller's to delete (`plugins_module.rs`): only a running app has any.
+    /// stores, its secrets, its partition, what was granted to it. May block on the system's secret store.
     ///
     /// A package that is held (on Windows, a file open in it) keeps the plugin whole, to be removed
     /// again. What it kept does not: that is tried again at the next start, and before anything is
@@ -591,18 +617,24 @@ impl Store {
         // The name is recorded first: a secret the record does not know would outlive the plugin. A
         // removal from here on waits for its turn and finds the secret under that name.
         let _turn = secrets_turn();
-        self.change(|s| {
+        let new = self.change(|s| {
             allowed(s, id, Some(Permission::Secrets))?;
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
-            if !record.secrets.iter().any(|k| k == key) {
+            let new = !record.secrets.iter().any(|k| k == key);
+            if new {
                 if record.secrets.len() >= MAX_SECRETS {
                     return Err(format!("no more than {MAX_SECRETS} secrets for a plugin"));
                 }
                 record.secrets.push(key.to_string());
             }
-            Ok(())
+            Ok(new)
         })?;
-        crate::credentials::set(&secret_store(id), key, value)
+        let kept = crate::credentials::set(&secret_store(id), key, value);
+        // The name of one that was not kept takes no place, once nothing is known to be under it.
+        if kept.is_err() && new && crate::credentials::delete(&secret_store(id), key).is_ok() {
+            self.forget_secret(id, key)?;
+        }
+        kept
     }
 
     pub fn secret_remove(&self, id: &str, key: &str) -> Result<(), String> {
@@ -610,6 +642,10 @@ impl Store {
         let _turn = secrets_turn();
         self.allowed(id, Permission::Secrets)?;
         crate::credentials::delete(&secret_store(id), key)?;
+        self.forget_secret(id, key)
+    }
+
+    fn forget_secret(&self, id: &str, key: &str) -> Result<(), String> {
         self.change(|s| {
             if let Some(record) = s.plugins.get_mut(id) {
                 record.secrets.retain(|k| k != key);
@@ -699,7 +735,7 @@ mod tests {
 
     pub(super) fn store(tag: &str) -> (Store, PathBuf) {
         let dir = temp_dir(tag);
-        (Store { root: dir.join("plugins"), data: dir.join("plugin-data") }, dir)
+        (Store { root: dir.join("plugins"), data: dir.join("plugin-data"), drop_partition: |_| Ok(()) }, dir)
     }
 
     fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
@@ -812,8 +848,7 @@ mod tests {
 
     #[test]
     fn what_may_go_is_decided_by_records_and_folders_and_by_neither_when_the_state_is_unreadable() {
-        let root = temp_dir("ids");
-        let store = Store { root: root.join("plugins"), data: root.join("plugin-data") };
+        let (store, root) = store("ids");
         assert!(store.ids().unwrap().is_empty());
         std::fs::create_dir_all(store.root.join("org.example.shelf")).unwrap();
         std::fs::write(store.state_file(), "{ not json").unwrap();
@@ -977,6 +1012,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The files of a folder `id` in the plugins folder, put there by nobody but its owner.
+    fn by_hand(store: &Store, id: &str, script: &str) -> PathBuf {
+        let place = store.root.join(id);
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(place.join("plugin.json"), manifest(id, "[]", false, "[]")).unwrap();
+        std::fs::write(place.join("main.js"), script).unwrap();
+        place
+    }
+
+    #[test]
+    fn a_folder_with_no_record_comes_back_from_a_change_that_failed() {
+        let (store, dir) = store("norecord");
+        let id = "org.example.norecord";
+        let place = by_hand(&store, id, "by hand");
+        let script = || std::fs::read_to_string(place.join("main.js")).unwrap();
+        let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+
+        saves_fail(&store, true);
+        assert!(store.remove(id).is_err());
+        assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
+        assert!(store.install(&file, &hash).is_err());
+        assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
+        saves_fail(&store, false);
+        // Ended in a removal, and in an installation over it.
+        disk::set_aside(&place).unwrap();
+        store.tidy();
+        assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
+        Package::read(&file).unwrap().write_to(&place).unwrap();
+        store.tidy();
+        assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
+
+        store.remove(id).unwrap();
+        assert!(!place.exists() && asides(&store) == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_installation_that_failed_leaves_nothing() {
+        let (store, dir) = store("first");
+        let id = "org.example.first";
+        std::fs::create_dir_all(&store.root).unwrap();
+        let place = store.root.join(id);
+        let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+        saves_fail(&store, true);
+        assert!(store.install(&file, &hash).is_err());
+        assert!(!place.exists() && asides(&store) == 0);
+        saves_fail(&store, false);
+        // Ended before the state was saved.
+        Package::read(&file).unwrap().write_to(&place).unwrap();
+        store.tidy();
+        assert!(store.list().unwrap().is_empty() && !place.exists() && asides(&store) == 0);
+        store.install(&file, &hash).unwrap();
+        assert!(store.list().unwrap()[0].approved && asides(&store) == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_partition_that_could_not_be_deleted_keeps_its_id_from_the_next() {
+        let (mut store, dir) = store("partition");
+        let id = "org.example.partition";
+        let hash = running(&store, &dir, id, false, "[]");
+        let file = dir.join(format!("{id}.fpplugin"));
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("plugin.json"), manifest(id, "[]", false, "[]")).unwrap();
+        std::fs::write(work.join("main.js"), "1").unwrap();
+
+        let drops = store.drop_partition;
+        store.drop_partition = |_| Err("held".into());
+        // One that is here keeps its own.
+        store.install(&file, &hash).unwrap();
+        store.remove(id).unwrap();
+        assert!(store.list().unwrap().is_empty() && store.state().unwrap().leaving.contains_key(id));
+        assert!(store.install(&file, &hash).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        by_hand(&store, id, "1");
+        assert!(store.set_enabled(id, true, &store.list().unwrap()[0].hash).unwrap_err().contains("held"));
+        std::fs::remove_dir_all(store.root.join(id)).unwrap();
+        // Nor where nothing says whose the partition was.
+        std::fs::remove_file(store.state_file()).unwrap();
+        assert!(store.install(&file, &hash).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.list().unwrap().is_empty());
+
+        store.drop_partition = drops;
+        store.install(&file, &hash).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_package_is_not_installed_over_the_record_of_files_that_are_gone() {
         let (store, dir) = store("gone");
@@ -1044,6 +1168,14 @@ mod tests {
         store.secret_remove(id, "token").unwrap();
         assert_eq!(store.secret_get(id, "token").unwrap(), None);
         assert!(store.state().unwrap().plugins[id].secrets.is_empty());
+        // One the system did not take holds no place of the few; one it had keeps its name.
+        for n in 0..MAX_SECRETS {
+            assert!(store.secret_set(id, &format!("k{n}"), crate::credentials::REFUSED).is_err());
+        }
+        assert!(store.state().unwrap().plugins[id].secrets.is_empty());
+        store.secret_set(id, "token", "a").unwrap();
+        assert!(store.secret_set(id, "token", crate::credentials::REFUSED).is_err());
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("a"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1072,6 +1204,14 @@ mod tests {
         store.set_enabled(id, false, "").unwrap();
         assert!(store.source(id).is_err());
         assert!(store.dev_folder(&folder).unwrap().enabled);
+        // Another folder under the same id would find what this one kept.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::copy(folder.join("plugin.json"), other.join("plugin.json")).unwrap();
+        std::fs::write(other.join("main.js"), "3").unwrap();
+        assert!(store.dev_folder(&other).unwrap_err().contains("remove it"));
+        assert_eq!(store.source(id).unwrap().main, "2");
+        assert!(store.dev_folder(&other.join("..").join("work")).is_ok(), "the same folder by another way");
 
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty() && folder.join("main.js").exists() && !store.data.join(id).exists());

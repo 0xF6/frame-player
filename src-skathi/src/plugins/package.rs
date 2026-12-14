@@ -151,11 +151,8 @@ impl Package {
         if meta.is_dir() {
             return Self::read_dir(path, false);
         }
-        if meta.len() > MAX_ARCHIVE {
-            return Err(format!("the package is larger than {} MiB", MAX_ARCHIVE / 1024 / 1024));
-        }
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::read_zip(&bytes)
+        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::read_zip(&read_capped(file, MAX_ARCHIVE, "the package")?)
     }
 
     /// A package from a folder: the installed form, and (`dev`) a plugin being written.
@@ -265,7 +262,7 @@ impl Package {
     }
 
     /// Writes the package as the folder `dir`, replacing what is there. Written beside it first and
-    /// moved into place, the old one set aside whole, never half of either. Which of the two stays
+    /// moved into place, the old one (or the word that there was none) set aside whole, never half of either. Which of the two stays
     /// is the caller's to settle (`Store::settle`), after a failure here too.
     pub fn write_to(&self, dir: &Path) -> Result<(), String> {
         let parent = dir.parent().ok_or("no plugins folder")?;
@@ -278,7 +275,9 @@ impl Package {
             std::fs::create_dir_all(file.parent().unwrap_or(&staging)).map_err(err)?;
             std::fs::write(file, bytes).map_err(err)?;
         }
-        disk::set_aside(dir).map_err(err)?;
+        if disk::set_aside(dir).map_err(err)?.is_none() {
+            disk::nothing_aside(dir).map_err(err)?;
+        }
         disk::rename(&staging, dir).map_err(err)
     }
 }
@@ -364,6 +363,8 @@ pub(crate) mod tests {
         let dir = root.join("org.example.shelf");
         let first = Package::read_zip(&zip_of(&[("plugin.json", MANIFEST.as_bytes()), ("main.js", b"1"), ("locales/en.json", b"{}")])).unwrap();
         first.write_to(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&disk::asides(&root)[0].1).unwrap().count(), 0, "nothing was there before it");
+        disk::sweep(&root);
         assert_eq!(Package::read_dir(&dir, false).unwrap(), first);
         let second = Package::read_zip(&zip_of(&[("plugin.json", MANIFEST.as_bytes()), ("main.js", b"2")])).unwrap();
         second.write_to(&dir).unwrap();
@@ -373,6 +374,20 @@ pub(crate) mod tests {
         assert_eq!(Package::read_dir(&aside[0].1, false).unwrap(), first, "the one before is kept until it is known which stays");
         disk::sweep(&root);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A pipe says nothing of its size before it is read, as a file that grows does not.
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_is_read_no_further_than_it_may_be_long() {
+        let root = temp_dir("grows");
+        let pipe = root.join("a.fpplugin");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let to = pipe.clone();
+        let writer = std::thread::spawn(move || std::fs::write(to, vec![0; MAX_ARCHIVE as usize + 1024 * 1024]));
+        assert!(Package::read(&pipe).unwrap_err().contains("larger than"));
+        assert!(writer.join().unwrap().is_err(), "the rest was not read");
         let _ = std::fs::remove_dir_all(root);
     }
 
