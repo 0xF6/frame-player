@@ -89,6 +89,13 @@ jobs:
           bun run stage
           bun run gates
 
+      - name: The plugin kit's tests
+        run: |
+          set -euo pipefail
+          cd src-skathi/plugin-kit
+          bun install --frozen-lockfile
+          bun run test
+
   services:
     runs-on: ubuntu-latest
     steps:
