@@ -10,6 +10,13 @@ import type { Locales, Level, Permission, PluginCode, PluginInspection, PluginRe
 
 // ---- native:plugins ----
 
+export interface FilmCookies {
+  /** What mpv reads as its `cookies-file`: each cookie with its own host, path and scheme. */
+  file: string;
+  /** Each as `name=value`, for the log to be blanked of. */
+  values: string[];
+}
+
 export interface PluginHost {
   list(): Promise<unknown[]>;
   inspect(path: string): Promise<unknown>;
@@ -24,8 +31,8 @@ export interface PluginHost {
   setLevel(id: string, level: Level): Promise<void>;
   /** The viewer's answer about an optional permission. */
   setPermission(id: string, permission: Permission, on: boolean): Promise<void>;
-  /** The `Cookie` header of the plugin's own jar for an address; null for none. */
-  cookieHeader(id: string, url: string): Promise<string | null>;
+  /** The plugin's own session for a film at `url`, and for `others` it may go on to; null for none. */
+  filmCookies(id: string, url: string, others: string[]): Promise<FilmCookies | null>;
   /** Where its pictures are asked for: the address of one follows, percent-encoded. */
   pictures(id: string): Promise<string>;
   /** mpv's `http-proxy` for one film of its. */

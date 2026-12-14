@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cleanLine, headerList, loadOptions, quoted, readOpen, withCookies } from './film';
+import { addressesOf, cleanLine, headerList, loadOptions, quoted, readOpen } from './film';
 
 const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8420'] };
 const open = (over: Record<string, unknown> = {}) => readOpen({ key: 'k', url: 'https://media.example.com/a.mkv', title: 'A film', ...over }, access, 'Plugin');
@@ -63,26 +63,29 @@ describe('mpv’s options for it', () => {
 
   it('carry every value as a value', () => {
     const title = 'x",script=/tmp/a.lua,%3%abc';
-    const r = open({ title, audio: 2, subtitle: 3 });
-    expect(loadOptions(r, { 'X-Token': 'a,b\\c' }, PROXY)).toBe(
+    const r = open({ title, audio: 2, subtitle: 3, headers: { 'X-Token': 'a,b\\c' } });
+    expect(loadOptions(r, PROXY, null)).toBe(
       `force-media-title=%${title.length}%${title},ytdl=%2%no,${GATED},http-header-fields=%15%X-Token: a\\,b\\c,aid=%1%2,sid=%1%3`,
     );
     expect(quoted('é')).toBe('%2%é');
   });
 
   it('say nothing about a track named by words, nor about where to start', () => {
-    const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), {}, PROXY);
+    const options = loadOptions(open({ startAt: 60, audio: { lang: 'de' } }), PROXY, null);
     expect(options).toBe(`force-media-title=%6%A film,ytdl=%2%no,${GATED}`);
-    expect(loadOptions(open({ subtitle: false }), {}, PROXY)).toContain('sid=%2%no');
+    expect(loadOptions(open({ subtitle: false }), PROXY, null)).toContain('sid=%2%no');
   });
 
-  it('carry the plugin’s cookies, unless it set them itself', () => {
-    expect(withCookies({ A: 'b' }, 'sid=1')).toEqual({ A: 'b', Cookie: 'sid=1' });
-    expect(withCookies({ cookie: 'own' }, 'sid=1')).toEqual({ cookie: 'own' });
-    expect(withCookies({}, '')).toEqual({});
-    expect(withCookies({}, 'a\r\nB: c')).toEqual({});
+  it('carry the cookies as the list the host made of them, apart from the headers', () => {
+    expect(loadOptions(open({ headers: { A: '1', B: '2' } }), PROXY, 'hex://61')).toContain(',cookies=%3%yes,cookies-file=%8%hex://61,http-header-fields=%9%A: 1,B: 2');
     expect(headerList({ A: '1', B: '2' })).toBe('A: 1,B: 2');
   });
+});
+
+it('may be sent on to what the plugin names and was granted, not to the names under a wildcard', () => {
+  expect(addressesOf({ hosts: ['a.example.org:8443', '*.example.net', 'http://localhost:8080'], origins: ['http://192.168.1.20:8420'] })).toEqual([
+    'https://a.example.org:8443/', 'http://localhost:8080/', 'http://192.168.1.20:8420/',
+  ]);
 });
 
 describe('a line of somebody else’s text', () => {

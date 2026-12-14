@@ -1,7 +1,7 @@
 /** Hands the plugin system what it stands on (`seam.ts`). Imported once, by the page. */
 import { createIsolate, pluginLevelSupport } from '$host/isolator';
 import {
-  blankPluginLog, devPluginFolder, grantPluginOrigin, inspectPlugin, installPlugin, listPlugins, pluginCode, pluginCookieHeader, pluginFilmProxy,
+  blankPluginLog, devPluginFolder, grantPluginOrigin, inspectPlugin, installPlugin, listPlugins, pluginCode, pluginFilmCookies, pluginFilmProxy,
   pluginPictures, pluginRefusals, removePlugin,
   revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
 } from '$host/plugins';
@@ -30,7 +30,7 @@ export function connect(): void {
       revokeOrigin: revokePluginOrigin,
       setLevel: setPluginLevel,
       setPermission: setPluginPermission,
-      cookieHeader: pluginCookieHeader,
+      filmCookies: pluginFilmCookies,
       pictures: pluginPictures,
       filmProxy: pluginFilmProxy,
       refusals: pluginRefusals,

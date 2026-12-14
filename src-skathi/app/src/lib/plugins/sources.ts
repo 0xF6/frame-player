@@ -155,6 +155,17 @@ function saveMarks(): void {
   }
 }
 
+/**
+ * The address mpv is given for one opening: the plugin's, with a fragment nobody is sent. An address
+ * alone may stand for two films of a plugin's one after the other, and what is asked of the first as it
+ * closes (its place, its poster) would be filed under the second. Not a count: the marks outlive the page.
+ */
+export function addressOfOpening(address: string): string {
+  const url = new URL(address);
+  url.hash = Math.random().toString(36).slice(2, 12).padEnd(10, '0');
+  return url.href;
+}
+
 export function addPluginSource(source: PluginSource): void {
   sources.delete(source.url);
   sources.set(source.url, source);

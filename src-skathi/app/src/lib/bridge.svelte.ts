@@ -182,10 +182,10 @@ export const playerHooks: PlayerHooks = {
 /// Reactions to mpv property changes that are not the player module's own
 /// business: the seekbar knob, the taskbar, the start screen, the title
 /// slide. Runs after the mirror is updated, so `player.x` is already fresh.
-function onPlayerProperty(name: ObservedName) {
+function onPlayerProperty(name: ObservedName, data: unknown) {
   // A plugin's film: its plugin is told what it does (plugins/playback.svelte.ts). Before the rest,
   // which lets go of the file's position when the file goes.
-  pluginPropertyChanged(name);
+  pluginPropertyChanged(name, data);
   switch (name) {
     case 'pause':
       if (player.paused && USE_STEP_ENGINE && !step.on) schedulePrewarm();

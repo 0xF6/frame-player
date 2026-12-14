@@ -442,14 +442,18 @@ declare module 'native:plugins' {
   /** The addresses the plugin has after one more is granted. */
   export function grantOrigin(id: string, address: string): Promise<string[]>;
   export function revokeOrigin(id: string, origin: string): Promise<string[]>;
-  /** The `Cookie` header of the plugin's session for `url`, or null; rejects for an address it may not reach. */
-  export function cookieHeader(id: string, url: string): Promise<string | null>;
+  /**
+   * The plugin's session for mpv to open `url` with: what it reads as its `cookies-file`, and each cookie as
+   * `name=value`. With the cookies of `others` the plugin may reach. Rejects for a `url` it may not.
+   */
+  export function filmCookies(id: string, url: string, others: string[]): Promise<{ file: string; values: string[] } | null>;
   /** Where the plugin's pictures are asked for (`plugins::gate`): a picture's address follows, percent-encoded. */
   export function pictures(id: string): Promise<string>;
   /** The proxy one film of the plugin's is opened through, for mpv's `http-proxy`. */
   export function filmProxy(id: string): Promise<string>;
-  /** Why pictures and films of the plugin's were refused since the last time this was asked. */
+  /** Blanks `values` and every address since a plugin's film was first opened, in mpv's log. */
   export function blankLog(values: string[], url: string): Promise<void>;
+  /** Why pictures and films of the plugin's were refused since the last time this was asked. */
   export function refusals(id: string): Promise<string[]>;
   /** What this build decodes, by FFmpeg's codec names. */
   export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;

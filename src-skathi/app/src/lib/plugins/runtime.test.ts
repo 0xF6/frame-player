@@ -4,10 +4,21 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+/** The films handed to mpv: their addresses, and those with what makes each opening's its own. */
 const opened: string[] = [];
+const full: string[] = [];
+const latest = () => full.at(-1) as string;
 const blanked: [string[], string][] = [];
 const said: unknown[][] = [];
-vi.mock('$lib/player.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/player.svelte')>()), loadFiles: vi.fn(async (paths: string[]) => void opened.push(...paths)) }));
+vi.mock('$lib/player.svelte', async (orig) => ({
+  ...(await orig<typeof import('$lib/player.svelte')>()),
+  loadFiles: vi.fn(async (paths: string[], claim: { stale: boolean }) => {
+    if (claim.stale) return false;
+    full.push(...paths);
+    opened.push(...paths.map((path) => path.split('#')[0]));
+    return true;
+  }),
+}));
 vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/osd.svelte')>()), showOsd: vi.fn((...args: unknown[]) => void said.push(args)) }));
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
 const raised: { title: string }[] = [];
@@ -16,15 +27,16 @@ vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('
 import { beforeQuit } from '$lib/before-quit';
 import { catalog } from '$lib/catalog.svelte';
 import { ownRecordOf, persistPosition } from '$lib/history.svelte';
-import { player } from '$lib/player.svelte';
+import { opening } from '$lib/open.svelte';
+import { beginOpen, player } from '$lib/player.svelte';
 
 import { FakeIsolator, type FakeIsolate, type FakePlugin } from './fake-isolator';
 import { pluginLog } from './log';
 import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './playback.svelte';
 import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
-import { connectPlugins, type PluginHost, type SurfaceOptions } from './seam';
+import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, unparkPluginSection, unwindPluginSection } from './section.svelte';
-import { openPluginRef, optionsFor, pluginSourceOf } from './sources';
+import { openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import type { Manifest, PluginRecord } from './types';
 
@@ -42,7 +54,7 @@ const record = (over: Partial<PluginRecord> = {}): PluginRecord => ({
 
 let disk: PluginRecord[];
 let next: PluginRecord;
-let cookie: string | null;
+let cookies: FilmCookies | null;
 let isolator: FakeIsolator;
 let views: { options: SurfaceOptions; applied: unknown[]; destroyed: boolean }[];
 const find = (id: string) => disk.find((r) => r.manifest.id === id) as PluginRecord;
@@ -66,7 +78,7 @@ const host: PluginHost = {
   revokeOrigin: async (id, origin) => [...(find(id).origins = find(id).origins.filter((o) => o !== origin))],
   setLevel: async (id, level) => void (find(id).level = level),
   setPermission: async () => {},
-  cookieHeader: async () => cookie,
+  filmCookies: async () => cookies,
   pictures: async (id) => `http://127.0.0.1:9/p/${id}/`,
   filmProxy: async () => 'http://fp:ticket@127.0.0.1:9',
   refusals: async () => [],
@@ -102,9 +114,9 @@ try {
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
-  opened.length = said.length = raised.length = 0;
+  opened.length = full.length = said.length = raised.length = 0;
   views = [];
-  cookie = null;
+  cookies = null;
   isolator = new FakeIsolator(() => guest());
   disk = [record()];
   next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0' }) });
@@ -223,7 +235,7 @@ describe('switching a plugin off', () => {
   it('holds for a film being opened at that moment', async () => {
     openPluginSection(ID, 'home');
     await settle();
-    host.cookieHeader = () => new Promise((resolve) => setTimeout(() => resolve(null), 50));
+    host.filmCookies = () => new Promise((resolve) => setTimeout(() => resolve(null), 50));
     const film = playerOf(now()).open({ key: '1', url: FILM });
     film.catch(() => {});
     await settle();
@@ -231,7 +243,7 @@ describe('switching a plugin off', () => {
     await vi.advanceTimersByTimeAsync(60);
     await expect(film).rejects.toThrow('off');
     expect(opened).toEqual([]);
-    host.cookieHeader = async () => cookie;
+    host.filmCookies = async () => cookies;
   });
 
   it('is undone on the page when the host could not', async () => {
@@ -293,8 +305,8 @@ describe('installing', () => {
     noteGesture(ID);
     await manager.ensure(ID);
     await playerOf(now()).open({ key: '1', url: FILM, title: 'A film' });
-    playing(FILM, 500, 3600);
-    persistPosition(FILM, 500, 3600);
+    playing(latest(), 500, 3600);
+    persistPosition(latest(), 500, 3600);
     expect(ownRecordOf(`plugin://${ID}/_/1`)?.pos).toBe(500);
     await removePlugin(pluginById(ID) as PluginRecord);
     expect(ownRecordOf(`plugin://${ID}/_/1`)).toBeNull();
@@ -352,21 +364,27 @@ describe('what a plugin may call', () => {
     }
     expect(opened).toEqual([]);
     await open({ key: '1', url: FILM, title: 'a,script=/tmp/x.lua', headers: { 'X-A': 'b,log-file=/tmp/y' } });
-    expect(optionsFor(FILM)).toContain('%19%a,script=/tmp/x.lua');
+    expect(optionsFor(latest())).toContain('%19%a,script=/tmp/x.lua');
   });
 
-  it('gives mpv the cookies of its own jar', async () => {
+  it('gives mpv its own session, each cookie held to its host, unless it wrote a Cookie itself', async () => {
     await manager.ensure(ID);
     noteGesture(ID);
-    cookie = 'sid=abc; v=2';
-    await playerOf(now()).open({ key: '1', url: FILM, headers: { 'X-Token': 't' } });
-    expect(optionsFor(FILM)).toContain('X-Token: t,Cookie: sid=abc; v=2');
+    cookies = { file: 'hex://6162', values: ['sid=abc'] };
+    const asked = vi.spyOn(host, 'filmCookies');
+    const { open } = playerOf(now());
+    await open({ key: '1', url: FILM, headers: { 'X-Token': 't' } });
+    expect(asked).toHaveBeenLastCalledWith(ID, FILM, ['https://media.example.org/']);
+    expect(optionsFor(latest())).toContain('cookies=%3%yes,cookies-file=%10%hex://6162,http-header-fields=%10%X-Token: t');
     // mpv writes all of it to its log: blanked there once the film is open, or has failed to.
     blanked.length = 0;
     await vi.advanceTimersByTimeAsync(3000);
     expect(blanked).toHaveLength(1);
     expect(blanked[0][1]).toBe(FILM);
-    expect(blanked[0][0]).toEqual(expect.arrayContaining(['http://fp:ticket@127.0.0.1:9', 'sid=abc', 'sid=abc; v=2']));
+    expect(blanked[0][0]).toEqual(expect.arrayContaining(['http://fp:ticket@127.0.0.1:9', 'sid=abc', 'hex://6162']));
+    await open({ key: '1', url: FILM, headers: { cookie: 'sid=own' } });
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(optionsFor(latest())).not.toContain('cookies');
   });
 
   it('shows a word under its own name, one at a time', async () => {
@@ -459,7 +477,7 @@ describe('a film of a plugin’s', () => {
 
   it('is reported from its start to its end, and what plays after it is not', async () => {
     await start();
-    playing(FILM, 12, 100);
+    playing(latest(), 12, 100);
     player.timePos = 80;
     pluginPropertyChanged('time-pos');
     await settle();
@@ -479,7 +497,7 @@ describe('a film of a plugin’s', () => {
 
   it('keeps its plugin running while it plays', async () => {
     await start();
-    playing(FILM, 12, 10_000);
+    playing(latest(), 12, 10_000);
     await vi.advanceTimersByTimeAsync(20 * 60_000);
     expect(isolator.alive).toHaveLength(1);
   });
@@ -488,14 +506,14 @@ describe('a film of a plugin’s', () => {
     disk = [record({ manifest: manifest({ permissions: [{ name: 'net' }, { name: 'player.open' }] }) })];
     await refreshPlugins();
     await start();
-    playing(FILM, 12, 100);
+    playing(latest(), 12, 100);
     await settle();
     expect(events()).toEqual([]);
   });
 
   it('may be followed by the next within half a minute of its end', async () => {
     await start();
-    playing(FILM, 12, 100);
+    playing(latest(), 12, 100);
     await vi.advanceTimersByTimeAsync(90_000);
     const { open } = playerOf(now());
     await expect(open({ key: '2', url: FILM })).rejects.toThrow('press');
@@ -510,7 +528,7 @@ describe('a film of a plugin’s', () => {
   it('is waited for when the player closes, and not for long', async () => {
     isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? new Promise(() => {}) : undefined) });
     await start();
-    playing(FILM, 12, 100);
+    playing(latest(), 12, 100);
     let quit = false;
     void beforeQuit().then(() => (quit = true));
     await vi.advanceTimersByTimeAsync(1400);
@@ -530,12 +548,12 @@ describe('a film of a plugin’s', () => {
       return p;
     };
     await start();
-    persistPosition(FILM, 500, 3600);
+    persistPosition(latest(), 500, 3600);
     await manager.stopAll();
     forgetGestures();
     await openPluginRef(`plugin://${ID}/s/1`);
     expect(opened).toEqual([FILM, `${FILM}&fresh=1`]);
-    expect(pluginSourceOf(`${FILM}&fresh=1`)?.start).toMatchObject({ pos: 497, resumed: true });
+    expect(pluginSourceOf(latest())?.start).toMatchObject({ pos: 497, resumed: true });
   });
 
   it('opens from its card the film the plugin answers with, and says so when there is none', async () => {
@@ -546,13 +564,73 @@ describe('a film of a plugin’s', () => {
     forgetGestures();
     await openPluginRef(`plugin://${ID}/s/1`);
     expect(opened).toEqual([FILM, `${FILM}&fresh=1`]);
-    expect(pluginSourceOf(`${FILM}&fresh=1`)).toMatchObject({ key: '1', source: 's', title: 'A film' });
+    expect(pluginSourceOf(latest())).toMatchObject({ key: '1', source: 's', title: 'A film' });
     said.length = 0;
     answer = undefined;
     await openPluginRef(`plugin://${ID}/s/1`);
     expect(opened).toHaveLength(2);
     expect(said).toHaveLength(1);
     expect(pluginLog(ID)).toContain('opened nothing');
+  });
+
+  it('gives way to what the viewer opened while its plugin was asked', async () => {
+    let answer: (film: unknown) => void = () => {};
+    isolator.plugin = () => guest({ fpOpen: () => new Promise((resolve) => (answer = resolve)) });
+    const card = openPluginRef(`plugin://${ID}/s/1`);
+    await settle();
+    const mine = beginOpen();
+    opening.busy = true;
+    answer({ url: FILM });
+    await card;
+    expect(opened).toEqual([]);
+    expect(mine.stale).toBe(false);
+    // The busy state is the other open's, and it did not fail.
+    expect(opening.busy).toBe(true);
+    expect(said).toEqual([]);
+    opening.busy = false;
+  });
+
+  it('gives way to what the viewer opened while its own address was made ready', async () => {
+    await manager.ensure(ID);
+    noteGesture(ID);
+    host.filmProxy = () => new Promise((resolve) => setTimeout(() => resolve('http://127.0.0.1:9'), 50));
+    const film = playerOf(now()).open({ key: '1', url: FILM });
+    film.catch(() => {});
+    await settle();
+    beginOpen();
+    await vi.advanceTimersByTimeAsync(60);
+    host.filmProxy = async () => 'http://fp:ticket@127.0.0.1:9';
+    await expect(film).rejects.toThrow('something else');
+    expect(opened).toEqual([]);
+  });
+
+  it('is its own film however many are at one address', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    const first = latest();
+    await start({ key: '2' });
+    expect(refOf(first)).toBe(`plugin://${ID}/s/1`);
+    expect(refOf(latest())).toBe(`plugin://${ID}/s/2`);
+    persistPosition(first, 50, 100);
+    expect(ownRecordOf(`plugin://${ID}/s/1`)?.pos).toBe(50);
+    expect(ownRecordOf(`plugin://${ID}/s/2`)).toBeNull();
+  });
+
+  it('is told of a jump to its beginning, and of no place once mpv has none', async () => {
+    await start();
+    playing(latest(), 80, 100);
+    player.timePos = 0;
+    pluginPropertyChanged('time-pos', 0);
+    await settle();
+    expect(events()).toEqual(['started 80', 'progress 0']);
+    player.timePos = 40;
+    pluginPropertyChanged('time-pos', 40);
+    player.timePos = 0;
+    pluginPropertyChanged('time-pos', null);
+    player.filename = null;
+    pluginPropertyChanged('filename', null);
+    await settle();
+    expect(events().at(-1)).toBe('stopped 40');
   });
 
   it('says which plugin to switch on when its card is pressed and it is off', async () => {

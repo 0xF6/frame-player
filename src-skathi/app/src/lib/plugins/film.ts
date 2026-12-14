@@ -105,10 +105,13 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
   };
 }
 
-/** The plugin's headers with its cookies for that address; a `Cookie` of the plugin's own stands. */
-export function withCookies(headers: Record<string, string>, cookie: string | null | undefined): Record<string, string> {
-  if (!cookie || /[\p{Cc}]|\\$/u.test(cookie) || Object.keys(headers).some((h) => h.toLowerCase() === 'cookie')) return headers;
-  return { ...headers, Cookie: cookie };
+/**
+ * The addresses besides its own that a film may be sent on to: what the plugin declared by name, and
+ * what the viewer granted. The names under a wildcard are not known before they are asked for.
+ */
+export function addressesOf(access: Access): string[] {
+  const declared = access.hosts.filter((host) => !host.includes('*')).map((host) => (host.startsWith('http://') ? host : `https://${host}`));
+  return [...declared, ...access.origins].map((origin) => `${origin}/`);
 }
 
 const utf8 = new TextEncoder();
@@ -144,11 +147,15 @@ const PROTOCOLS = 'http,https,httpproxy,tcp,tls,crypto,data';
  * of other files (`#EXTM3U`, `.cue`, an edit list), each of which would be opened as the viewer's, without
  * any of these options. FFmpeg reads a Matroska file as well as mpv does.
  *
+ * `cookies` is the host's too (`film_cookies`), an address mpv reads its `cookies-file` from: each with
+ * its own host and path, where a `Cookie` among the headers would go along to wherever a redirect leads.
+ * The plugin's own headers do go along, to every address it may reach.
+ *
  * The place to start is not here: the player sets it
  * for every file the same way (`prepareResume`), knob and all. A track asked for by words is found
  * once mpv has read the file (`tracks.svelte.ts`).
  */
-export function loadOptions(request: OpenRequest, headers: Record<string, string>, proxy: string): string {
+export function loadOptions(request: OpenRequest, proxy: string, cookies: string | null): string {
   const options: [string, string][] = [
     ['force-media-title', request.title],
     ['ytdl', 'no'],
@@ -157,7 +164,8 @@ export function loadOptions(request: OpenRequest, headers: Record<string, string
     ['demuxer-lavf-o', `protocol_whitelist=${quoted(PROTOCOLS)}`],
     ['tls-verify', 'yes'],
   ];
-  if (Object.keys(headers).length) options.push(['http-header-fields', headerList(headers)]);
+  if (cookies) options.push(['cookies', 'yes'], ['cookies-file', cookies]);
+  if (Object.keys(request.headers).length) options.push(['http-header-fields', headerList(request.headers)]);
   if (typeof request.audio === 'number') options.push(['aid', String(request.audio)]);
   if (request.subtitle === false) options.push(['sid', 'no']);
   else if (typeof request.subtitle === 'number') options.push(['sid', String(request.subtitle)]);

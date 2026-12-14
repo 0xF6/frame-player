@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::Once;
 use std::time::Duration;
 
+use reqwest::Url;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -69,6 +70,67 @@ fn drop_partition(id: &str) {
 fn sweep_partitions(store: &Store) {
     let (Ok(kept), Ok(found)) = (store.ids(), skathi::isolate_partitions()) else { return };
     found.iter().filter(|id| !kept.contains(*id)).for_each(|id| drop_partition(id));
+}
+
+/// A film's cookies as mpv takes them, and each as `name=value`, for the log to be blanked of.
+#[derive(Serialize, PartialEq, Eq, Debug)]
+struct CookieFile {
+    /// A `cookies.txt` in an address of its own (`hex://`): nothing is written to the disk.
+    file: String,
+    values: Vec<String>,
+}
+
+/// The cookies `jar` has for `addresses`, each held to its own host, path and scheme, so that a
+/// redirect takes only what is its own along.
+///
+/// mpv's libcurl keeps to a line as a browser does. FFmpeg, which fetches where mpv has no libcurl, does
+/// less: it compares the end of the host's name, with its port when the address has one, and passes over
+/// `Secure`. So a line is there once more with the port, and a cookie FFmpeg would take to an address it
+/// is not of is left out. What it still gets wrong: a host's own cookie goes to the names under it too.
+fn cookie_file(addresses: &[Url], jar: impl Fn(&str) -> Vec<skathi::HostCookie>) -> Option<CookieFile> {
+    let word = |text: &str| !text.contains(';') && text.bytes().all(|b| b.is_ascii_graphic());
+    let mut found: Vec<(String, bool, String, skathi::HostCookie)> = Vec::new();
+    for address in addresses {
+        let Some(host) = address.host_str() else { continue };
+        for cookie in jar(address.as_str()) {
+            let below = cookie.domain.is_some();
+            let domain = cookie.domain.as_deref().unwrap_or(host).trim_start_matches('.').to_ascii_lowercase();
+            let path = cookie.path.clone().unwrap_or_else(|| "/".into());
+            // FFmpeg reads these names as a cookie's attributes.
+            let attribute = ["path", "domain", "expires"].iter().any(|a| cookie.name.eq_ignore_ascii_case(a));
+            if cookie.name.is_empty() || attribute || ![&cookie.name, &cookie.value, &path].into_iter().all(|t| word(t)) {
+                continue;
+            }
+            if addresses.iter().any(|to| strays(&domain, cookie.secure, to)) {
+                continue;
+            }
+            let mut domains = vec![domain.trim_matches(['[', ']']).to_string()];
+            domains.extend(address.port().map(|port| format!("{domain}:{port}")));
+            for domain in domains {
+                if !found.iter().any(|(d, _, p, c)| *d == domain && *p == path && c.name == cookie.name) {
+                    found.push((domain, below, path.clone(), cookie.clone()));
+                }
+            }
+        }
+    }
+    // Of two with one name FFmpeg keeps the first here.
+    found.sort_by_key(|(domain, _, path, _)| std::cmp::Reverse((domain.len(), path.len())));
+    let flag = |on: bool| if on { "TRUE" } else { "FALSE" };
+    let lines: String = found
+        .iter()
+        .map(|(domain, below, path, c)| format!("{domain}\t{}\t{path}\t{}\t0\t{}\t{}\n", flag(*below), flag(c.secure), c.name, c.value))
+        .collect();
+    (!lines.is_empty()).then(|| CookieFile {
+        file: format!("hex://{}", lines.bytes().map(|b| format!("{b:02x}")).collect::<String>()),
+        values: found.iter().map(|(.., c)| format!("{}={}", c.name, c.value)).collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
+    })
+}
+
+/// Whether FFmpeg would take a cookie of `domain` to `to` where it has no business: to a name that only
+/// ends in the same letters, or in the clear when it is `Secure`.
+fn strays(domain: &str, secure: bool, to: &Url) -> bool {
+    let Some(before) = to.host_str().and_then(|host| host.strip_suffix(domain)) else { return false };
+    (secure && to.scheme() == "http") || !(before.is_empty() || before.ends_with('.'))
 }
 
 #[derive(Default)]
@@ -155,12 +217,16 @@ impl PluginsModule {
         page_only(&caller)?.revoke_origin(&id, &origin)
     }
 
-    /// The `Cookie` header the plugin's own requests to `url` would carry, for mpv to open a stream
-    /// with; null for none. Only for an address the plugin may reach.
+    /// The plugin's own session for mpv to open `url` with, and to go on with to `others` (redirects,
+    /// segments): `{file, values}`, or null for none. `others` the plugin may not reach are left out.
     #[task]
-    pub fn cookie_header(&self, caller: skathi::Caller, id: String, url: String) -> Result<Option<String>, String> {
-        page_only(&caller)?.may_reach(&id, &url)?;
-        Ok(skathi::isolate_partition(&id)?.cookies.header_for(&url))
+    pub fn film_cookies(&self, caller: skathi::Caller, id: String, url: String, others: Vec<String>) -> Result<Option<Value>, String> {
+        let store = page_only(&caller)?;
+        store.may_reach(&id, &url)?;
+        let others = others.into_iter().filter(|address| store.may_reach(&id, address).is_ok());
+        let addresses: Vec<Url> = std::iter::once(url.clone()).chain(others).filter_map(|a| Url::parse(&a).ok()).collect();
+        let jar = skathi::isolate_partition(&id)?.cookies;
+        Ok(cookie_file(&addresses, |address| jar.get_all(address)).map(value))
     }
 
     /// Where the plugin's pictures are asked for (`plugins::gate`): the picture's address follows,
@@ -269,5 +335,82 @@ mod tests {
         assert_eq!(word::<Level>("process".into()), Ok(Level::Process));
         assert_eq!(word::<Permission>("storage.synced".into()), Ok(Permission::StorageSynced));
         assert!(word::<Level>("realm".into()).is_err());
+    }
+
+    fn cookie(name: &str, value: &str, domain: Option<&str>, path: &str, secure: bool) -> skathi::HostCookie {
+        skathi::HostCookie {
+            url: String::new(),
+            name: name.into(),
+            value: value.into(),
+            domain: domain.map(str::to_string),
+            path: Some(path.into()),
+            secure,
+            http_only: true,
+            same_site: skathi::SameSite::Lax,
+            expires: None,
+        }
+    }
+
+    /// The lines mpv reads, of a jar given as what each address has in it.
+    fn lines(jar: &[(&str, skathi::HostCookie)]) -> Vec<String> {
+        let mut addresses: Vec<Url> = Vec::new();
+        for url in jar.iter().map(|(address, _)| Url::parse(address).unwrap()) {
+            if !addresses.contains(&url) {
+                addresses.push(url);
+            }
+        }
+        let of = |address: &str| jar.iter().filter(|(a, c)| *a == address && !c.name.starts_with('-')).map(|(_, c)| c.clone()).collect();
+        let Some(CookieFile { file, .. }) = cookie_file(&addresses, of) else { return Vec::new() };
+        let hex = file.strip_prefix("hex://").unwrap();
+        let bytes = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        String::from_utf8(bytes).unwrap().lines().map(|l| l.replace('\t', " ")).collect()
+    }
+
+    #[test]
+    fn a_films_cookies_are_each_its_own_hosts() {
+        let film = "https://media.example.org/films/1.mkv";
+        let cdn = "https://cdn.example.net/";
+        assert_eq!(
+            lines(&[
+                (film, cookie("sid", "a1", None, "/", true)),
+                (film, cookie("all", "b", Some("example.org"), "/films", false)),
+                (cdn, cookie("sid", "c", None, "/", false)),
+            ]),
+            [
+                "media.example.org FALSE / TRUE 0 sid a1",
+                "cdn.example.net FALSE / FALSE 0 sid c",
+                "example.org TRUE /films FALSE 0 all b",
+            ],
+        );
+        assert_eq!(cookie_file(&[Url::parse(film).unwrap()], |_| Vec::new()), None);
+    }
+
+    #[test]
+    fn a_films_cookie_is_found_at_a_port() {
+        assert_eq!(
+            lines(&[("http://192.168.1.20:8420/1.mkv", cookie("sid", "a", None, "/", false)), ("http://[fd00::1]:8420/", cookie("sid", "b", None, "/", false))]),
+            [
+                "192.168.1.20:8420 FALSE / FALSE 0 sid a",
+                "[fd00::1]:8420 FALSE / FALSE 0 sid b",
+                "192.168.1.20 FALSE / FALSE 0 sid a",
+                "fd00::1 FALSE / FALSE 0 sid b",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_films_cookie_that_would_stray_is_left_out() {
+        let none = || cookie("-", "", None, "/", false);
+        let sid = |secure| cookie("sid", "a", None, "/", secure);
+        let film = "https://a.example/1.mkv";
+        // A name that ends in the same letters, and the same host in the clear.
+        assert!(lines(&[(film, sid(false)), ("https://b-a.example/", none())]).is_empty());
+        assert!(lines(&[(film, sid(true)), ("http://a.example/", none())]).is_empty());
+        assert_eq!(lines(&[(film, sid(false)), ("http://a.example/", none())]).len(), 1);
+        assert_eq!(lines(&[(film, sid(false)), ("https://sub.a.example/", none())]).len(), 1);
+        // What would end its line, or be read as something else.
+        for (name, value) in [("sid", "a\tb"), ("sid", "a;b"), ("sid", "a\nb"), ("path", "/x"), ("", "a")] {
+            assert!(lines(&[(film, cookie(name, value, None, "/", false))]).is_empty(), "{name}={value:?}");
+        }
     }
 }

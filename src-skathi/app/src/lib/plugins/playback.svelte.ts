@@ -19,16 +19,17 @@ import { ownRecordOf } from '$lib/history.svelte';
 import { locale, t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
 import { showOsd } from '$lib/osd.svelte';
-import { loadFiles, player } from '$lib/player.svelte';
+import type { Attempt } from '$lib/latest';
+import { beginOpen, loadFiles, player } from '$lib/player.svelte';
 
-import { asObject, loadOptions, readOpen, withCookies } from './film';
+import { addressesOf, asObject, loadOptions, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
 import { forgetGestures, manager, mayRun, noteGesture, pluginById, pressedLately, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -100,7 +101,7 @@ const OPENED_MS = 3000;
 
 /** mpv writes to its log every option and every address it opens, this film's token with them. */
 const blankLog = (source: PluginSource): Promise<void> =>
-  Promise.resolve(seam.host?.blankLog(carriedSecrets(), source.url)).catch((e) => console.warn('[plugins] mpv\'s log was not blanked:', e));
+  Promise.resolve(seam.host?.blankLog(carriedSecrets(), source.url.split('#')[0])).catch((e) => console.warn('[plugins] mpv\'s log was not blanked:', e));
 
 /** The film is no longer mpv's: its plugin is told where it was left, and waited for a moment. */
 async function leave(): Promise<void> {
@@ -149,8 +150,8 @@ function sayStarted(): void {
   tell('started');
 }
 
-/** A property of mpv's changed (from the bridge, after the mirrors). */
-export function pluginPropertyChanged(name: string): void {
+/** A property of mpv's changed to `data` (from the bridge, after the mirrors). */
+export function pluginPropertyChanged(name: string, data?: unknown): void {
   if (name === 'filename' && player.filename === null) {
     void leave();
     return;
@@ -165,9 +166,9 @@ export function pluginPropertyChanged(name: string): void {
       if (starting && seen && duration > 0) sayStarted();
       break;
     case 'time-pos': {
+      // mpv has no place between files and while one opens, which the mirror has as 0.
+      if (data === null) break;
       const now = player.timePos;
-      // mpv says 0 between files and while one opens: not a place in the film.
-      if (now <= 0 && position > 0) break;
       const jumped = Math.abs(now - position) > JUMP_S;
       position = now;
       if (starting) {
@@ -202,42 +203,61 @@ const followsItsOwn = (id: string): boolean => {
 
 const allowed = (id: string): boolean => pressedLately(id) || followsItsOwn(id);
 
-/** `player.open` of a plugin's: checked, given its beginning, and handed to the player. */
+/** The films asked for again from their cards, by reference: the plugin may open one itself before it answers. */
+const asked = new Map<string, Attempt>();
+
+/**
+ * `player.open` of a plugin's: checked, given its beginning, and handed to the player. It claims the
+ * player here, or at the press on a card (`asked`), so that what the viewer opens while the plugin and
+ * mpv are waited for is not replaced by it.
+ */
 async function open(plugin: PluginRecord, args: unknown): Promise<{ session: number }> {
   const id = plugin.manifest.id;
   const name = pluginName(plugin, locale());
   const request = readOpen(args, accessOf(plugin), name);
   if (!allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
-  // Its own session with its server, for mpv, which has none. Without one the film may still open.
-  const cookie = await Promise.resolve(seam.host?.cookieHeader(id, request.url)).catch(() => null);
-  // Without it nothing is opened: the film would be fetched from wherever its server says.
-  const proxy = await seam.host?.filmProxy(id);
-  if (!proxy) throw new Error('player.open: this build cannot play it');
-  const now = pluginById(id);
-  // Switched off while the jar was read.
-  if (!now || !mayRun(now) || !may(now, 'player.open')) throw new Error('player.open: the plugin is off');
-  const headers = withCookies(request.headers, cookie);
-  noteCarried([proxy, ...Object.values(headers), ...(cookie ? cookie.split('; ') : [])]);
   const film = { plugin: id, source: request.source, key: request.key };
-  const source: PluginSource = {
-    ...film,
-    group: request.group,
-    url: request.url,
-    title: request.title,
-    session: ++opened,
-    options: loadOptions(request, headers, proxy),
-    start: decideStart(request, ownRecordOf(pluginRef(film)), Date.now()),
-    audio: request.audio,
-    subtitle: request.subtitle,
+  const run = asked.get(pluginRef(film)) ?? beginOpen();
+  const still = () => {
+    if (run.stale) throw new Error('player.open: the viewer opened something else');
   };
-  addPluginSource(source);
-  // A film's end is followed once.
-  endedAt.delete(id);
-  // The section steps aside for the film, and is come back to when the film is left.
-  parkPluginSection();
-  setTimeout(() => void blankLog(source), OPENED_MS);
-  await loadFiles([request.url]);
-  return { session: source.session };
+  try {
+    still();
+    // Its own session with its servers, for mpv, which has none. Without one the film may still open.
+    const own = Object.keys(request.headers).some((h) => h.toLowerCase() === 'cookie');
+    const cookies = own ? null : await Promise.resolve(seam.host?.filmCookies(id, request.url, addressesOf(accessOf(plugin)))).catch(() => null);
+    // Without it nothing is opened: the film would be fetched from wherever its server says.
+    const proxy = await seam.host?.filmProxy(id);
+    if (!proxy) throw new Error('player.open: this build cannot play it');
+    const now = pluginById(id);
+    // Switched off while the jar was read.
+    if (!now || !mayRun(now) || !may(now, 'player.open')) throw new Error('player.open: the plugin is off');
+    still();
+    noteCarried([proxy, ...Object.values(request.headers), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
+    const source: PluginSource = {
+      ...film,
+      group: request.group,
+      url: addressOfOpening(request.url),
+      title: request.title,
+      session: ++opened,
+      options: loadOptions(request, proxy, cookies?.file ?? null),
+      start: decideStart(request, ownRecordOf(pluginRef(film)), Date.now()),
+      audio: request.audio,
+      subtitle: request.subtitle,
+    };
+    addPluginSource(source);
+    // A film's end is followed once.
+    endedAt.delete(id);
+    // The section steps aside for the film, and is come back to when the film is left.
+    parkPluginSection();
+    setTimeout(() => void blankLog(source), OPENED_MS);
+    if (!(await loadFiles([source.url], run))) still();
+    return { session: source.session };
+  } catch (e) {
+    // The busy state is this open's to take down, unless a newer one has it.
+    if (!run.stale) opening.busy = false;
+    throw e;
+  }
 }
 
 /**
@@ -260,11 +280,14 @@ async function openFilm(ref: string): Promise<void> {
     return;
   }
   noteGesture(film.plugin);
+  const run = beginOpen();
+  asked.set(ref, run);
   // Said before it starts: the plugin asks its server before anything reaches mpv.
   opening.busy = true;
   const before = opened;
   try {
     const session = await manager.ensure(film.plugin);
+    if (run.stale) return;
     const own = ownRecordOf(ref);
     // The start of it took its time: the press still counts from where the plugin hears of it.
     noteGesture(film.plugin);
@@ -276,16 +299,18 @@ async function openFilm(ref: string): Promise<void> {
       },
     ]);
     const answer = asObject(answered);
-    if (opened !== before) return;
+    // Opened by the plugin itself, or something else by the viewer.
+    if (opened !== before || run.stale) return;
     if (!answer.url) throw new Error('the plugin opened nothing');
     // The card is of this film, whatever the plugin calls the one it answers with.
     await open(pluginById(film.plugin) ?? plugin, { ...answer, key: film.key, source: film.source });
   } catch (e) {
     logLine(film.plugin, 'error', `its film did not open from a card: ${e instanceof Error ? e.message : String(e)}`);
-    showOsd(t('plugin.card_failed', { name }));
+    if (!run.stale) showOsd(t('plugin.card_failed', { name }));
   } finally {
+    if (asked.get(ref) === run) asked.delete(ref);
     // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.
-    if (opened === before) opening.busy = false;
+    if (opened === before && !run.stale) opening.busy = false;
   }
 }
 
@@ -294,5 +319,6 @@ export function initPluginPlayback(): void {
   setPluginOpener(openFilm);
   // The player is closing: the film's last position reaches its plugin before the window goes.
   onBeforeQuit(leave);
-  setCall('open', open);
+  // The plugin's own arguments end here.
+  setCall('open', (plugin, args) => open(plugin, args));
 }
