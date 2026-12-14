@@ -23,6 +23,12 @@
  * from mpv rather than assumed: adding a clearance to a clearance is what once
  * left a whole scrim's height of empty picture between the text and the bar.
  *
+ * That is the bar at the window's bottom. A floating bar dragged up leaves
+ * picture under it, and a line the viewer put there stays there: the lift keeps
+ * the line off the band the bar covers and no more (bar-clear.ts). Only for a
+ * plain-text track, whose line's place and height are known; for ASS and images
+ * the ceiling stands alone, while the bar is in the window's lower part.
+ *
  * Two things follow from `sub-pos` being the viewer's own setting as well as
  * ours. The base is **re-read from mpv on every apply** rather than remembered
  * across a session: the settings slider writes `sub-pos` directly and live, so
@@ -47,9 +53,12 @@ import { command, getProperty } from '$host/mpv';
 
 import { mpvConfSet } from '$host/mpv';
 
+import { clearOf, parseRoom, sameRule, underRule, type Band, type Rule } from './bar-clear';
+import { serializePlace } from './bar-place';
+import { barPlace } from './bar-place.svelte';
 import { bars } from './bars.svelte';
 import { chrome } from './chrome.svelte';
-import { DEFAULT_SUB_MARGIN_Y, liftCeiling } from './main-line';
+import { DEFAULT_SUB_MARGIN_Y, liftCeiling, mainSides } from './main-line';
 import { player } from './player.svelte';
 
 /// mpv's own default, and the value assumed when it declines to answer.
@@ -87,6 +96,36 @@ function loadEnabled(): boolean {
   }
 }
 
+const DROPPED_KEY = 'frameplayer.subDropped';
+
+/// The two lines, and for each where it was last dropped (`sub-pos`, or the second line's `y`) and the
+/// bar's place it was clear of there.
+export type Line = 'main' | 'second';
+interface Drop {
+  bar: string;
+  pos: number;
+}
+type Dropped = Partial<Record<Line, Drop>>;
+
+function validDrop(value: unknown): value is Drop {
+  const d = value as Partial<Drop> | null;
+  return typeof d === 'object' && d !== null && typeof d.bar === 'string' && typeof d.pos === 'number';
+}
+
+function loadDropped(): Dropped {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(DROPPED_KEY) ?? '{}');
+    if (typeof raw !== 'object' || raw === null) return {};
+    const { main, second } = raw as Record<string, unknown>;
+    return {
+      ...(validDrop(main) ? { main } : {}),
+      ...(validDrop(second) ? { second } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 class SubShift {
   /// The viewer's switch (Settings → Subtitles). Off, the subtitles stay where
   /// `sub-pos` puts them and the bar covers them while it is up — which some
@@ -103,29 +142,58 @@ class SubShift {
   /// the bar at full strength. Coming back up is instant, as the lift is.
   faded = $state(false);
 
+  /// Where the viewer last dropped each line clear of the bar, and where the bar
+  /// stood. For as long as neither is anywhere else the drop is taken at its word: room for one
+  /// line is enough, though a two-line cue may then reach the bar.
+  dropped = $state<Dropped>(loadDropped());
+
+  /// How tall lines of text are, or null until sublines.lua has measured.
+  room = $derived(parseRoom(player.lineRoom));
+
+  /// The band the bar covers, whether or not it is on screen.
+  band = $derived.by((): Band | null =>
+    bars.reach && bars.windowPx ? { top: bars.windowPx - bars.reach, bottom: bars.windowPx - bars.below } : null,
+  );
+
+  /// Where the line was dropped, while the bar stands where it stood then.
+  dropOf(line: Line): number | null {
+    const drop = this.dropped[line];
+    return drop && drop.bar === serializePlace(barPlace.pos) ? drop.pos : null;
+  }
+
   /// While the pointer is over the main line or drags it (MainSubLine.svelte):
-  /// the ceiling in force when it arrived. The pointer raises the bar, the bar
+  /// the rule in force when it arrived. The pointer raises the bar, the bar
   /// would move the line out from under the pointer, and the line would then
   /// flicker between the two places.
-  held = $state<{ ceiling: number | null } | null>(null);
+  held = $state<{ rule: Rule | null } | null>(null);
 
-  /// The lowest the subtitles may sit, as a `sub-pos`, or null when nothing of
-  /// ours is in force and mpv holds the viewer's own value.
-  ceiling = $derived.by((): number | null => {
-    if (this.held) return this.held.ceiling;
+  /// Where the main line may stand, as `sub-pos`, or null when nothing of ours
+  /// is in force and mpv holds the viewer's own value.
+  rule = $derived.by((): Rule | null => {
+    if (this.held) return this.held.rule;
     if (!this.enabled) return null;
-    // `floor`, not `reach`: a floating bar the viewer dragged up off the
-    // bottom covers no subtitle there (bars.svelte.ts).
-    if (!bars.floor || !bars.windowPx) return null;
+    if (!this.band) return null;
     // The bar is faded out and no longer covers anything.
     if (this.faded) return null;
     // A dialog dims the window and owns the screen; the bar behind it is not
     // covering anything the viewer is reading, and standing down here is what
     // keeps the settings slider writing against an unshifted `sub-pos`.
     if (chrome.sheetOpen || chrome.fileDialogOpen) return null;
+    if (this.room?.plain) {
+      const { band, room } = this;
+      const sides = mainSides(bars.windowPx, band, room, room.two, SUB_GAP);
+      const pos = this.dropOf('main');
+      const one = pos === null ? null : mainSides(bars.windowPx, band, room, room.one, SUB_GAP);
+      const lowest = ((1 - room.top) / room.range) * 100;
+      return sides && { lowest, sides, drop: pos !== null && one ? { pos, sides: one } : null };
+    }
+    // A line whose place and height are its own (ASS, an image): over the bar
+    // while the bar is in the window's lower part, and left alone otherwise.
     // The bar's top edge, not its height: a bar that stands off the window's
     // edge covers that much more of the picture (bars.svelte.ts).
-    return liftCeiling(bars.windowPx, bars.floor, this.marginY, SUB_GAP);
+    if (!bars.floor) return null;
+    const above = liftCeiling(bars.windowPx, bars.floor, this.marginY, SUB_GAP);
+    return above === null ? null : { lowest: 100, sides: { above, under: null }, drop: null };
   });
 }
 
@@ -140,26 +208,37 @@ export function setSubLift(on: boolean) {
   }
 }
 
+/// The viewer dropped a line at `pos`, or (null) not where a single line of text
+/// stands clear of the bar.
+export function noteDrop(line: Line, pos: number | null) {
+  const { [line]: _, ...rest } = subShift.dropped;
+  subShift.dropped = pos === null ? rest : { ...rest, [line]: { bar: serializePlace(barPlace.pos), pos } };
+  try {
+    localStorage.setItem(DROPPED_KEY, JSON.stringify(subShift.dropped));
+  } catch {
+    // the drop simply will not be remembered after a restart
+  }
+}
+
 /// The viewer's own `sub-pos` while ours is in force, and null the rest of the
 /// time — which is also the flag for "nothing to restore".
 let base: number | null = null;
-/// The ceiling last handed to `setCeiling`, whether or not its write has landed
+/// The rule last handed to `setRule`, whether or not its write has landed
 /// yet; `undefined` forces the next one through.
-let applied: number | null | undefined = null;
+let applied: Rule | null | undefined = null;
 /// Writes are serialized: restoring the base and reading it back are the same
 /// property, so a restore still in flight would otherwise be read as the base
 /// by the apply that follows it, and the shift would compound.
 let chain: Promise<unknown> = Promise.resolve();
 
-function setCeiling(ceiling: number | null) {
-  if (ceiling === applied) return;
-  if (ceiling !== null && typeof applied === 'number' && Math.abs(ceiling - applied) < MIN_STEP) return;
-  applied = ceiling;
-  chain = chain.then(() => write(ceiling)).catch(() => {});
+function setRule(rule: Rule | null) {
+  if (applied !== undefined && sameRule(rule, applied, MIN_STEP)) return;
+  applied = rule;
+  chain = chain.then(() => write(rule)).catch(() => {});
 }
 
-async function write(ceiling: number | null) {
-  if (ceiling === null) {
+async function write(rule: Rule | null) {
+  if (rule === null) {
     const previous = base;
     base = null;
     if (previous !== null) await command('set', ['sub-pos', String(previous)]);
@@ -169,27 +248,27 @@ async function write(ceiling: number | null) {
     const value = await getProperty('sub-pos', 'double').catch(() => null);
     base = typeof value === 'number' ? value : DEFAULT_SUB_POS;
   }
-  // A line the viewer put higher than the bar reaches stays where it is; one
-  // pushed down past the frame comes up like any other.
-  await command('set', ['sub-pos', String(Math.min(base, ceiling))]);
+  // A line clear of the bar stays where it is; one the bar would cover goes
+  // over it, or under it where that is nearer and has room.
+  await command('set', ['sub-pos', String(underRule(base, rule))]);
 }
 
 /// Hold the subtitles where they are while the pointer is over the main line,
 /// and let the bar have its say again when it leaves.
 export function holdSubtitles(on: boolean) {
   if (on) {
-    subShift.held = { ceiling: subShift.ceiling };
+    subShift.held = { rule: subShift.rule };
     return;
   }
   subShift.held = null;
-  // The ceiling may come back as the same number it was held at, which no
-  // effect would see as a change — but the line may have been dragged under it.
+  // The rule may come back as it was held, which would be no news — but the
+  // line may have been dragged onto the bar.
   applied = undefined;
-  setCeiling(subShift.ceiling);
+  setRule(subShift.rule);
 }
 
 /// The viewer moved the subtitles: `pos` is where they are now, and where they
-/// stay once the bar is gone — the base the ceiling is applied to.
+/// stay once the bar is gone — the base the bar's sides are applied to.
 export function moveSubtitles(pos: number) {
   chain = chain
     .then(async () => {
@@ -201,8 +280,12 @@ export function moveSubtitles(pos: number) {
 
 /// …and, once a drag is over, kept: in mpv.conf, where the settings slider
 /// keeps the same value, so the slider shows it next time and it outlives the
-/// session.
-export function keepSubtitlesPos(pos: number) {
+/// session. `released` is false for a drag the system cancelled, which is nobody's
+/// word that the line belongs there.
+export function keepSubtitlesPos(pos: number, released: boolean) {
+  const { band, room } = subShift;
+  const one = released && band && room?.plain ? mainSides(bars.windowPx, band, room, room.one, SUB_GAP) : null;
+  noteDrop('main', one && clearOf(pos, one) === pos ? pos : null);
   void mpvConfSet({ key: 'sub-pos', value: String(pos) }).catch((e) => {
     console.warn('mpv_conf_set failed:', e);
   });
@@ -227,7 +310,7 @@ function applyEffect() {
   // A block body: an arrow returning a value hands `$effect` something it would
   // treat as a cleanup function.
   $effect(() => {
-    setCeiling(subShift.ceiling);
+    setRule(subShift.rule);
   });
 }
 

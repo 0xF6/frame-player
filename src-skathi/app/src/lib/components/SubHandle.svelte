@@ -25,11 +25,15 @@
     onstart: () => void;
     /// The pointer has moved this far, in CSS pixels, since the press.
     onmove: (dx: number, dy: number) => void;
-    /// The drag is over; `moved` is false for a press that never moved.
-    onend: (moved: boolean) => void;
+    /// The drag is over; `moved` is false for a press that never moved, `released` for a drag the
+    /// system cancelled rather than the viewer let go of.
+    onend: (moved: boolean, released: boolean) => void;
   } = $props();
 
   let drag = $state<{ id: number; x: number; y: number; moved: boolean } | null>(null);
+  /// The pointer left during the drag and did not come back: dropped onto the other line, whose handle lies
+  /// over this one, it is not over this one any more, and no second `pointerleave` will say so.
+  let left = false;
 
   function down(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -45,6 +49,7 @@
       // moves that reach the handle.
     }
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+    left = false;
     onstart();
   }
 
@@ -62,11 +67,11 @@
     if (!drag || e.pointerId !== drag.id) return;
     const moved = drag.moved;
     drag = null;
-    onend(moved);
+    onend(moved, e.type === 'pointerup');
     // Released outside the line: nothing is over it any more.
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    if (!inside) onhover(false);
+    if (!inside || left) onhover(false);
   }
 </script>
 
@@ -77,9 +82,13 @@
   style:top="{box.y0 * 100}%"
   style:width="{(box.x1 - box.x0) * 100}%"
   style:height="{(box.y1 - box.y0) * 100}%"
-  onpointerenter={() => onhover(true)}
+  onpointerenter={() => {
+    left = false;
+    onhover(true);
+  }}
   onpointerleave={() => {
-    if (!drag) onhover(false);
+    if (drag) left = true;
+    else onhover(false);
   }}
   onpointerdown={down}
   onpointermove={move}
