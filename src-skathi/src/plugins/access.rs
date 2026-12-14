@@ -86,11 +86,11 @@ mod tests {
     fn the_patterns_are_the_same_record() {
         let a = Access {
             hosts: vec![parse_host_rule("*.example.com", false).unwrap()],
-            origins: vec!["http://192.168.1.20:8096".into(), "https://home.example.net:443".into(), "http://[fd00::1]:8096".into()],
+            origins: vec!["http://192.168.1.20:8420".into(), "https://home.example.net:443".into(), "http://[fd00::1]:8420".into()],
         };
         assert_eq!(
             a.patterns(),
-            ["https://*.example.com/*", "http://192.168.1.20:8096/*", "https://home.example.net/*", "http://[fd00\\:\\:1]:8096/*"]
+            ["https://*.example.com/*", "http://192.168.1.20:8420/*", "https://home.example.net/*", "http://[fd00\\:\\:1]:8420/*"]
         );
     }
 }

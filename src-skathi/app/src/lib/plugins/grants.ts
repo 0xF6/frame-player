@@ -13,7 +13,7 @@
  * otherwise be a named group that matches anything.
  *
  * A private address is reached only when its pattern names it literally (Skathi's rule): a grant of
- * `http://192.168.1.20:8096` works, a grant of a *name* that a home router resolves to that address
+ * `http://192.168.1.20:8420` works, a grant of a *name* that a home router resolves to that address
  * does not, whatever the pattern says. `requestOrigin` tells the viewer so.
  *
  * Pure.

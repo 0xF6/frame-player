@@ -394,7 +394,7 @@ describe('what a plugin may call', () => {
 });
 
 describe('an address the viewer gives', () => {
-  const HOME = 'http://192.168.1.20:8096';
+  const HOME = 'http://192.168.1.20:8420';
 
   it('is asked about, and is the next isolate’s: told which one, its page drawn again', async () => {
     openPluginSection(ID, 'home');
@@ -420,7 +420,7 @@ describe('an address the viewer gives', () => {
     const { requestOrigin } = playerOf(now());
     expect(await requestOrigin(HOME)).toBe(false);
     noteGesture(ID);
-    for (const name of ['http://media-box:8096', 'http://media.local', 'http://media.lan', 'http://nas.home.arpa']) {
+    for (const name of ['http://media-box:8420', 'http://media.local', 'http://media.lan', 'http://nas.home.arpa']) {
       await expect(requestOrigin(name)).rejects.toThrow('digits');
     }
     await expect(requestOrigin('ftp://media.example.org')).rejects.toThrow();

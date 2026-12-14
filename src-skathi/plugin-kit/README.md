@@ -57,7 +57,7 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
 - **The network.** `fetch` reaches the manifest's `hosts` and the addresses the viewer allowed (`requestOrigin`, with
   `"userHosts": true`), redirects included. A plugin that may reach nothing has no `fetch` at all: look at `app.origins` before
   you call a server of the viewer's, they can take the address back in the settings. A server at home is reached by its
-  digits (`http://192.168.1.20:8096`); a *name* that leads to a private address does not resolve.
+  digits (`http://192.168.1.20:8420`); a *name* that leads to a private address does not resolve.
 - **Every answer is read or let go of**: `await answer.body?.cancel()` when its status was enough. The ones left unread are
   kept and count against the plugin's memory.
 - **Pictures** are fetched by the player, from the same addresses, with the cookies of the plugin's own `fetch` and with no

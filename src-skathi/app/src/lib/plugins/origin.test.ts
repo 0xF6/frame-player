@@ -7,8 +7,8 @@ import { mayReach, originOf, reach, type Access } from './origin';
 describe('an address in the spelling a grant is kept in', () => {
   it('is scheme, host and port, the port always written', () => {
     expect(originOf('HTTPS://Media.Example.com/')).toBe('https://media.example.com:443');
-    expect(originOf(' http://192.168.1.20:8096/web/index.html ')).toBe('http://192.168.1.20:8096');
-    expect(originOf('http://[fd00::1]:8096')).toBe('http://[fd00::1]:8096');
+    expect(originOf(' http://192.168.1.20:8420/web/index.html ')).toBe('http://192.168.1.20:8420');
+    expect(originOf('http://[fd00::1]:8420')).toBe('http://[fd00::1]:8420');
   });
 
   it('is nothing for what a grant cannot be', () => {

@@ -10,7 +10,7 @@ const info = (over: Partial<HostInfo> = {}): HostInfo => ({
   permissions: [{ name: 'net', reason: 'why.net', optional: false, granted: true }, { name: 'secrets', optional: true, granted: false }],
   sections: [{ id: 'home', title: 'Films', search: true }], settings: true, glyph: 'M0 0h4',
   labels: { ru: { name: 'Полка', description: null, sections: { home: 'Фильмы' }, reasons: { 'why.net': 'Списки фильмов' } } },
-  hash: 'h', enabled: true, approved: true, origins: ['http://192.168.1.20:8096'], level: 'vm', source: { kind: 'file', name: 'shelf.fpplugin' }, error: null, ...over,
+  hash: 'h', enabled: true, approved: true, origins: ['http://192.168.1.20:8420'], level: 'vm', source: { kind: 'file', name: 'shelf.fpplugin' }, error: null, ...over,
 });
 
 it('reads the host’s record as the page’s, its words and what the viewer withholds with it', () => {

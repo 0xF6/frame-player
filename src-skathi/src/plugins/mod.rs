@@ -764,7 +764,7 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         store.store_set(id, true, "a", "2".into()).unwrap();
         store.set_level(id, Level::Process).unwrap();
-        assert_eq!(store.grant_origin(id, "http://192.168.1.20:8096/web/").unwrap(), ["http://192.168.1.20:8096"]);
+        assert_eq!(store.grant_origin(id, "http://192.168.1.20:8420/web/").unwrap(), ["http://192.168.1.20:8420"]);
 
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, r#"["api.example.com","*.example.net"]"#, true, ALL), "2");
         let seen = store.inspect(&v2).unwrap();
@@ -773,7 +773,7 @@ mod tests {
         let info = store.install(&v2, &seen.plugin.hash).unwrap();
         assert!(info.enabled && info.approved);
         assert_eq!(info.level, Level::Process);
-        assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8096/*"]);
+        assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8420/*"]);
         assert_eq!(store.store_get(id, false, "a").unwrap().as_deref(), Some("1"));
         assert_eq!(store.store_all(id, true).unwrap()["a"], "2");
         assert_eq!(store.source(id).unwrap().main, "2");
@@ -785,21 +785,21 @@ mod tests {
         let (store, dir) = store("grant");
         let closed = "org.example.closed";
         running(&store, &dir, closed, false, ALL);
-        assert!(store.grant_origin(closed, "http://192.168.1.20:8096").unwrap_err().contains("did not ask"));
+        assert!(store.grant_origin(closed, "http://192.168.1.20:8420").unwrap_err().contains("did not ask"));
         let open = "org.example.open";
         let hash = running(&store, &dir, open, true, ALL);
         store.set_enabled(open, false, "").unwrap();
-        assert!(store.grant_origin(open, "http://192.168.1.20:8096").is_err(), "off");
+        assert!(store.grant_origin(open, "http://192.168.1.20:8420").is_err(), "off");
         store.set_enabled(open, true, &hash).unwrap();
         assert!(store.grant_origin(open, "ftp://192.168.1.20").is_err());
         for n in 0..MAX_ORIGINS {
-            store.grant_origin(open, &format!("http://192.168.1.{n}:8096")).unwrap();
+            store.grant_origin(open, &format!("http://192.168.1.{n}:8420")).unwrap();
         }
-        assert_eq!(store.grant_origin(open, "http://192.168.1.0:8096").unwrap().len(), MAX_ORIGINS, "granted twice is granted once");
-        assert!(store.grant_origin(open, "http://192.168.1.99:8096").is_err());
-        assert!(store.may_reach(open, "http://192.168.1.0:8096/stream").is_ok());
-        assert_eq!(store.revoke_origin(open, "http://192.168.1.0:8096").unwrap().len(), MAX_ORIGINS - 1);
-        assert!(store.may_reach(open, "http://192.168.1.0:8096/stream").is_err());
+        assert_eq!(store.grant_origin(open, "http://192.168.1.0:8420").unwrap().len(), MAX_ORIGINS, "granted twice is granted once");
+        assert!(store.grant_origin(open, "http://192.168.1.99:8420").is_err());
+        assert!(store.may_reach(open, "http://192.168.1.0:8420/stream").is_ok());
+        assert_eq!(store.revoke_origin(open, "http://192.168.1.0:8420").unwrap().len(), MAX_ORIGINS - 1);
+        assert!(store.may_reach(open, "http://192.168.1.0:8420/stream").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

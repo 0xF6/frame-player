@@ -10,7 +10,7 @@
 # Then one case a line: the answer (`declared`, `granted`, `refused`) and the address.
 
 hosts api.example.com *.cdn.example.com media.example.org:8443
-origins http://192.168.1.20:8096 https://home.example.net:443 http://[fd00::1]:8096
+origins http://192.168.1.20:8420 https://home.example.net:443 http://[fd00::1]:8420
 
 declared https://api.example.com/v1/items?x=1
 declared https://API.Example.com/
@@ -19,11 +19,11 @@ declared https://img.cdn.example.com/a.jpg
 declared https://a.b.cdn.example.com/a.jpg
 declared https://media.example.org:8443/stream
 
-granted http://192.168.1.20:8096/Items
-granted http://192.168.1.20:8096
-granted https://home.example.net/Videos/1/stream.mkv?static=true
+granted http://192.168.1.20:8420/shelf
+granted http://192.168.1.20:8420
+granted https://home.example.net/films/1/stream.mkv?static=true
 granted https://HOME.example.net:443/
-granted http://[fd00::1]:8096/System/Info/Public
+granted http://[fd00::1]:8420/System/Info/Public
 
 # The author's hosts are HTTPS and their own port only.
 refused http://api.example.com/
@@ -37,16 +37,16 @@ refused https://example.com/
 refused https://api.example.com.evil.test/
 refused https://xapi.example.com/
 # A grant is one scheme, one host, one port.
-refused https://192.168.1.20:8096/Items
-refused http://192.168.1.20:8097/Items
-refused http://192.168.1.20/Items
-refused http://192.168.1.21:8096/Items
+refused https://192.168.1.20:8420/shelf
+refused http://192.168.1.20:8421/shelf
+refused http://192.168.1.20/shelf
+refused http://192.168.1.21:8420/shelf
 refused http://home.example.net/
 refused https://home.example.net:8443/
-refused http://[fd00::2]:8096/
+refused http://[fd00::2]:8420/
 # No user in an address, and no other scheme.
 refused https://user:pw@api.example.com/
-refused http://user@192.168.1.20:8096/
+refused http://user@192.168.1.20:8420/
 refused ftp://api.example.com/
 refused file:///etc/hosts
 refused blob:https://api.example.com/1

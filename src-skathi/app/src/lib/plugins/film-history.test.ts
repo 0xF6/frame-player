@@ -43,7 +43,7 @@ import { addPluginSource, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef
 
 const purged = purgeLinkPosters as unknown as ReturnType<typeof vi.fn>;
 
-const URL_OF_FILM = 'http://192.168.1.20:8096/Videos/item-1/stream.mkv?static=true&api_key=s3cret';
+const URL_OF_FILM = 'http://192.168.1.20:8420/films/item-1/stream.mkv?static=true&token=s3cret';
 const REF = 'plugin://org.example.shelf/home/item-1';
 
 const film = (over: Partial<PluginSource> = {}): PluginSource => ({
@@ -95,7 +95,7 @@ describe('a plugin film’s reference', () => {
     expect(refOf(URL_OF_FILM)).toBe(REF);
     expect(sourceId(URL_OF_FILM)).toBe(REF);
     expect(sourceId(REF)).toBe(REF);
-    expect(refOf('http://192.168.1.20:8096/Videos/other/stream.mkv')).toBeNull();
+    expect(refOf('http://192.168.1.20:8420/films/other/stream.mkv')).toBeNull();
   });
 });
 
@@ -106,7 +106,7 @@ describe('what is kept of a plugin’s film', () => {
     expect(Object.keys(positions)).toEqual([REF]);
     expect(positions[REF]).toMatchObject({ pos: 600, dur: 6000, title: 'A film', src: REF });
     expect(JSON.parse(localStorage.getItem('frameplayer.seen') ?? '{}')[REF]).toMatchObject({ src: REF, title: 'A film', done: false });
-    for (const leak of ['192.168.1.20', '8096', 's3cret', 'api_key', 'stream.mkv']) expect(stored(), leak).not.toContain(leak);
+    for (const leak of ['192.168.1.20', '8420', 's3cret', 'token', 'stream.mkv']) expect(stored(), leak).not.toContain(leak);
 
     await loadRecent();
     expect(history.recent.map((r) => [r.id, r.path, r.title, r.pos])).toEqual([[REF, REF, 'A film', 600]]);
@@ -198,8 +198,8 @@ describe('what is kept of a plugin’s film', () => {
   });
 
   it('has its tracks remembered for itself and for its group, of that source alone', () => {
-    const next = film({ key: 'item-2', url: 'http://192.168.1.20:8096/2.mkv', group: 'season-1' });
-    const elsewhere = film({ key: 'item-2', source: 'away', url: 'http://192.168.1.21:8096/2.mkv', group: 'season-1' });
+    const next = film({ key: 'item-2', url: 'http://192.168.1.20:8420/2.mkv', group: 'season-1' });
+    const elsewhere = film({ key: 'item-2', source: 'away', url: 'http://192.168.1.21:8420/2.mkv', group: 'season-1' });
     addPluginSource(film({ group: 'season-1' }));
     addPluginSource(next);
     addPluginSource(elsewhere);

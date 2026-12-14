@@ -206,7 +206,7 @@ mod tests {
     fn a_package_that_stops_asking_for_the_viewers_addresses_loses_them() {
         let mut state = State::default();
         state.approve(&manifest(true), "a");
-        state.plugins.get_mut("org.example.shelf").unwrap().origins.push("http://192.168.1.20:8096".into());
+        state.plugins.get_mut("org.example.shelf").unwrap().origins.push("http://192.168.1.20:8420".into());
         state.approve(&manifest(true), "b");
         assert_eq!(state.plugins["org.example.shelf"].origins.len(), 1);
         state.approve(&manifest(false), "c");
@@ -239,8 +239,8 @@ mod tests {
     #[test]
     fn an_origin_has_one_spelling() {
         assert_eq!(normal_origin("HTTPS://Media.Example.com/").unwrap(), "https://media.example.com:443");
-        assert_eq!(normal_origin(" http://192.168.1.20:8096/web/index.html ").unwrap(), "http://192.168.1.20:8096");
-        assert_eq!(normal_origin("http://[fd00::1]:8096").unwrap(), "http://[fd00::1]:8096");
+        assert_eq!(normal_origin(" http://192.168.1.20:8420/web/index.html ").unwrap(), "http://192.168.1.20:8420");
+        assert_eq!(normal_origin("http://[fd00::1]:8420").unwrap(), "http://[fd00::1]:8420");
         for bad in ["media.example.com", "ftp://example.com", "https://user:pw@example.com", "https://", "file:///etc/passwd", ""] {
             assert!(normal_origin(bad).is_err(), "{bad}");
         }

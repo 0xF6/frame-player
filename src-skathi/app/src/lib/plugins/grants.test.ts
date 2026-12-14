@@ -60,7 +60,7 @@ describe('the options an isolate is created with', () => {
     const of = grantsOf(
       record(
         { hosts: ['api.example.org', '*.example.net', 'media.example.org:8443'], userHosts: true, permissions: perms('net') },
-        { origins: ['http://192.168.1.20:8096', 'https://home.example.com:443', 'http://[fd00::abcd]:8096'] },
+        { origins: ['http://192.168.1.20:8420', 'https://home.example.com:443', 'http://[fd00::abcd]:8420'] },
       ),
     );
     expect(of.net).toEqual({
@@ -68,9 +68,9 @@ describe('the options an isolate is created with', () => {
         'https://api.example.org/*',
         'https://*.example.net/*',
         'https://media.example.org:8443/*',
-        'http://192.168.1.20:8096/*',
+        'http://192.168.1.20:8420/*',
         'https://home.example.com/*',
-        'http://[fd00\\:\\:abcd]:8096/*',
+        'http://[fd00\\:\\:abcd]:8420/*',
       ],
       cookies: 'own',
       cache: true,
@@ -84,7 +84,7 @@ describe('the options an isolate is created with', () => {
   });
 
   it('do not keep addresses granted to a version that could ask for them', () => {
-    const r = record({ permissions: perms('net') }, { origins: ['http://192.168.1.20:8096'] });
+    const r = record({ permissions: perms('net') }, { origins: ['http://192.168.1.20:8420'] });
     expect(grantsOf(r).net).toBeUndefined();
     expect(accessOf(r).origins).toEqual([]);
   });
@@ -110,14 +110,14 @@ describe('a host of a manifest', () => {
     '*', '*.*', '*.org', '*.*.org', 'a.*.org', '*example.org', 'api.example.org/*', 'api.example.org/', 'https://api.example.org', 'http://api.example.org',
     'api.example.org:*', 'api.example.org:', 'api.example.org:0', 'api.example.org:08443', 'api.example.org:99999', ':sub.example.org', '(.*).example.org', '{a.}?example.org', 'a+.example.org',
     'a\\.example.org', 'user@api.example.org', 'api.example.org?x', 'api.example.org#x', 'API.example.org', 'пример.example.org', ' api.example.org', 'api.example.org\n', 'api..example.org',
-    '.example.org', 'api.example.org.', '-a.example.org', 'a-.example.org', 'a_b.example.org', '192.168.1.20', '192.168.1.20:8096', '1.1.1.1', '0x7f.1', '2130706433', '[::1]', '::1', 'localhost', 'a.localhost', 'localhost:8080',
+    '.example.org', 'api.example.org.', '-a.example.org', 'a-.example.org', 'a_b.example.org', '192.168.1.20', '192.168.1.20:8420', '1.1.1.1', '0x7f.1', '2130706433', '[::1]', '::1', 'localhost', 'a.localhost', 'localhost:8080',
     'nas.local', 'metadata.internal', 'router.home.arpa', 'example', '', 'a'.repeat(64) + '.example.org', `${'a.'.repeat(130)}org`,
   ])('is not %j', (bad) => {
     expect(() => readHost(bad)).toThrow(ManifestError);
   });
 
   it('may be this machine over http for a plugin run from its author’s folder, and for no other', () => {
-    for (const own of ['http://localhost:47812', 'http://127.0.0.1:8096', 'localhost:8443', 'nas', 'api.example.org']) expect(readHost(own, true)).toBe(own);
+    for (const own of ['http://localhost:47812', 'http://127.0.0.1:8420', 'localhost:8443', 'nas', 'api.example.org']) expect(readHost(own, true)).toBe(own);
     expect(readHost('http://localhost:80', true)).toBe('http://localhost');
     for (const bad of ['http://*:80', 'http://localhost/*', 'http://localhost:0', 'http://u@localhost', 'https://localhost', '*', '(.*)', 'http://[::1]:80']) expect(() => readHost(bad, true), bad).toThrow(ManifestError);
     const hosts = { hosts: ['http://localhost:47812'], permissions: perms('net') };
@@ -136,12 +136,12 @@ describe('a host of a manifest', () => {
 describe('a granted address as a pattern', () => {
   it('is the one scheme, host and port, with nothing in it a pattern reads as more', () => {
     expect(originPattern('http://192.168.1.20:80')).toBe('http://192.168.1.20/*');
-    expect(originPattern('http://nas:8096')).toBe('http://nas:8096/*');
-    expect(originPattern('http://[::1]:8096')).toBe('http://[\\:\\:1]:8096/*');
+    expect(originPattern('http://nas:8420')).toBe('http://nas:8420/*');
+    expect(originPattern('http://[::1]:8420')).toBe('http://[\\:\\:1]:8420/*');
   });
 
   it('is nothing for what is not in a grant’s own spelling', () => {
-    for (const bad of ['http://192.168.1.20:8096/', 'http://192.168.1.20', 'http://*:8096', 'http://*.example.org:80', 'https://a.example.org:443/*', 'ftp://a:21', 'http://u@a:80', 'http://(.*):80', 'http://{a}:80', '*://a:80', '']) {
+    for (const bad of ['http://192.168.1.20:8420/', 'http://192.168.1.20', 'http://*:8420', 'http://*.example.org:80', 'https://a.example.org:443/*', 'ftp://a:21', 'http://u@a:80', 'http://(.*):80', 'http://{a}:80', '*://a:80', '']) {
       expect(originPattern(bad), bad).toBeNull();
     }
   });

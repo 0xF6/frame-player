@@ -338,7 +338,7 @@ mod tests {
     fn a_host_is_a_public_name() {
         assert_eq!(parse_host_rule("API.Example.com", false).unwrap(), HostRule { scheme: "https", name: "api.example.com".into(), wildcard: false, port: 443 });
         assert_eq!(parse_host_rule("*.example.org:8443", false).unwrap(), HostRule { scheme: "https", name: "example.org".into(), wildcard: true, port: 8443 });
-        for host in ["localhost", "nas", "192.168.1.10", "10.0.0.1:8096", "[::1]", "nas.local", "router.lan", "*", "*.com", "a..b.com", "-a.com", "example.com:0", "example.com:99999", "https://example.com", "example.com/path"] {
+        for host in ["localhost", "nas", "192.168.1.10", "10.0.0.1:8420", "[::1]", "nas.local", "router.lan", "*", "*.com", "a..b.com", "-a.com", "example.com:0", "example.com:99999", "https://example.com", "example.com/path"] {
             assert!(parse_host_rule(host, false).is_err(), "{host}");
         }
     }
@@ -387,7 +387,7 @@ mod tests {
         ] {
             assert_eq!(parse_host_rule(entry, false).unwrap().pattern(), want);
         }
-        assert_eq!(pattern("http", "[fd00::1]", 8096), "http://[fd00\\:\\:1]:8096/*");
+        assert_eq!(pattern("http", "[fd00::1]", 8420), "http://[fd00\\:\\:1]:8420/*");
     }
 
     #[test]

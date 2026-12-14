@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { cleanLine, headerList, loadOptions, quoted, readOpen, withCookies } from './film';
 
-const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8096'] };
+const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8420'] };
 const open = (over: Record<string, unknown> = {}) => readOpen({ key: 'k', url: 'https://media.example.com/a.mkv', title: 'A film', ...over }, access, 'Plugin');
 
 describe('a film a plugin opens', () => {
