@@ -119,7 +119,8 @@ function reference() {
     'when it reaches the player some other way. A prop marked * has to be there.',
     '',
     `One surface holds up to ${LIMITS.nodes.toLocaleString('en')} tags and texts, ${LIMITS.depth} deep, and one text up to ${LIMITS.stringUnits.toLocaleString('en')} characters.`,
-    'Over that the player stops drawing the surface and says so.',
+    'Over that the player stops drawing the surface and says so. A list in a prop may be as long as one text, written as',
+    'JSON; a longer one is left out, and the plugin’s log says so.',
     '',
   ];
   for (const [name, tag] of Object.entries(SCHEMA)) {

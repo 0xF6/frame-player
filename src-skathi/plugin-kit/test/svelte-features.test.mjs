@@ -165,6 +165,23 @@ test('an error in a handler, plain or async, is told and leaves the surface as i
   assert.match(s.text, /"here"/);
 });
 
+test('a log takes anything, and never stops what it is called from', async () => {
+  const { s, plugin } = await drawn(`<script>import { log } from '@frameplayer/plugin'; let n = $state(0); const ring = {}; ring.ring = ring;</script>
+    <fp-button onpress={() => { log.info('a', 1n, ring, undefined, { b: 1 }, Object.create(null, { toJSON: { value: () => { throw 1; } } })); log.info('c', 1n, ring, undefined, { b: 1 }); n++; }}>{n}</fp-button>`);
+  press(s, '"0"');
+  assert.match(s.text, /"1"/);
+  assert.deepEqual(plugin.log, ['info: c 1 [object Object] undefined {"b":1}']);
+});
+
+test('choices too long for the stream are left out whole, and the log says so', async () => {
+  const { s, plugin } = await drawn(`<script>let each = $state(200); const choices = $derived(Array.from({ length: 100 }, (_, i) => ({ value: String(i).padStart(each, 'v'), label: 'l'.repeat(each) })));</script>
+    <fp-select label="x" value="" {choices} /><fp-button onpress={() => (each = 100)}>go</fp-button>`);
+  assert.deepEqual(s.find('fp-select').props.choices, []);
+  assert.match(plugin.log.join(), /error: `choices` of <fp-select> is left out: \d+ characters as JSON, and the player takes 32768/);
+  press(s, 'go');
+  assert.equal(s.find('fp-select').props.choices.length, 100);
+});
+
 test('a branch taken out and put back is new nodes, and nothing of the old is left', async () => {
   const { s } = await drawn(`<script>let on = $state(true);</script>
     {#if on}<fp-stack><fp-input label="x" /><fp-text>a</fp-text></fp-stack>{/if}<fp-button onpress={() => (on = !on)}>go</fp-button>`);

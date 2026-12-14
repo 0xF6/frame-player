@@ -69,9 +69,20 @@ export const log = {
   error: (...parts) => write('error', parts),
 };
 
-function write(level, parts) {
-  const text = parts.map((p) => (typeof p === 'string' ? p : p instanceof Error ? (p.stack ?? String(p)) : JSON.stringify(p))).join(' ');
+function words(part) {
+  if (typeof part === 'string') return part;
+  if (part instanceof Error) return part.stack ?? String(part);
   try {
+    return JSON.stringify(part) ?? String(part);
+  } catch {
+    // A list in itself, a BigInt.
+    return String(part);
+  }
+}
+
+function write(level, parts) {
+  try {
+    const text = parts.map(words).join(' ');
     void Promise.resolve(host.player.log?.(level, text)).catch(() => {});
   } catch {
     // A log that cannot be written is not the plugin's trouble.

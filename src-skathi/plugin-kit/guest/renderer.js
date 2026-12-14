@@ -7,6 +7,7 @@
 // it is taken out, and the same node put back gets another. So the page never holds a node nothing shows.
 import { createRenderer } from 'svelte/renderer';
 import { follow } from './follow.svelte.js';
+import { log } from './index.js';
 import { NAME_UNITS, OP, ROOT_ID, STRING_UNITS, TEXT_TAGS, VALUE, WIRE_MAGIC, WIRE_VERSION, NAMES } from '../generated/wire.js';
 
 /** A batch is closed at this many words (1 MiB of the 2 MiB the page takes) and the rest follows in the next. */
@@ -214,6 +215,11 @@ function writeProp(surface, node, name, value) {
     w.string(value);
   } else {
     value.stop = follow(value.list, (json) => {
+      // Cut, it would not be JSON any more.
+      if (json.length > STRING_UNITS) {
+        log.error(`\`${name}\` of <${node.value}> is left out: ${json.length} characters as JSON, and the player takes ${STRING_UNITS}`);
+        json = '[]';
+      }
       if (json === value.json && value.wid === node.wid) return;
       value.json = json;
       value.wid = node.wid;

@@ -49,6 +49,9 @@ src/sections/<id>.svelte   one for each section, when there is no plugin.ts
 `hosts` are public names, `*.` before one for what is under it; a name under `.example`, `.local` and the like is
 refused, as `http://` is outside `fp-plugin dev`. The manifest above and this component are built by `test/guide.test.mjs`.
 
+A film played this way stands in the viewer's history, and is played again from there only by `open` of `src/plugin.ts`
+(below): `examples/public-archive` has the two side by side.
+
 Every tag, prop and event: [REFERENCE.md](REFERENCE.md). Everything `@frameplayer/plugin` gives, with what it
 promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugins.
 
@@ -124,7 +127,9 @@ Two things differ from a page:
 
 - **A field's text belongs to the player.** The viewer's typing is never held up by the plugin. `oninput` comes
   with the newest text, so a slow handler misses the steps between, never the end. Setting `value` to something
-  else (clearing it, changing its case) works.
+  else (clearing it, changing its case) works. Do it in the handler itself. After an `await` the viewer may have typed on,
+  and the player cannot tell a late answer from a new one: keep `e.value` at once, and set the answer only when the
+  text is still the one you asked about.
 - **An error outside a `<svelte:boundary>` while drawing ends that page**, and the player offers to start it again. An
   error in a handler is written to the log and changes nothing.
 
