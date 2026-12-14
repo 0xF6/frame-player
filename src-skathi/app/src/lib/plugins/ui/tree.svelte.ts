@@ -170,6 +170,7 @@ export class UiTree implements WireSink {
   readonly root = new UiNode(ROOT_ID, null, undefined, true);
   readonly dropped: Dropped = new Map();
   readonly #nodes = new Map<number, UiNode>([[ROOT_ID, this.root]]);
+  readonly #owners = new Set<OwnedValue>();
   #lastId = ROOT_ID;
   #dirty: UiNode[] = [];
   readonly #allowedImage: (url: string) => boolean;
@@ -259,6 +260,7 @@ export class UiTree implements WireSink {
     node.depth = parent.depth + 1;
     this.#lastId = id;
     this.#nodes.set(id, node);
+    if (node.owned) this.#owners.add(node.owned);
     this.#link(node, parent, before);
     return node;
   }
@@ -320,6 +322,7 @@ export class UiTree implements WireSink {
     node.live = false;
     node.parent = null;
     this.#nodes.delete(node.id);
+    if (node.owned) this.#owners.delete(node.owned);
     for (let n = node.first; n; n = n.next) this.#free(n);
   }
 
@@ -334,6 +337,11 @@ export class UiTree implements WireSink {
 
   seen(id: number, revision: number): void {
     this.#get(id).owned?.saw(revision);
+  }
+
+  /** Sends every change of the viewer's that waits for the plugin. */
+  flushOwned(): void {
+    for (const owned of this.#owners) owned.flush();
   }
 
   /** The batch is whole: the components hear of it. */

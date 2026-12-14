@@ -1,0 +1,141 @@
+<script lang="ts">
+  /// `fp-grid` and `fp-list`: every card has its place by arithmetic (`cards.ts`), and only those in view
+  /// are in the page, with the one that has the keyboard wherever it is.
+  import { tick } from 'svelte';
+  import { fadeTo } from '$lib/loop';
+  import Card from './Card.svelte';
+  import { asShape, gridCells, gridStep, inView, lengthOf, listCells } from './cards';
+  import type { TagProps } from './schema';
+  import { scrollerOf, watchView } from './scroller';
+  import type { Surface } from './surface.svelte';
+  import type { UiNode } from './tree.svelte';
+
+  let { node, surface }: { node: UiNode; surface: Surface } = $props();
+
+  const p = $derived(node.props as TagProps<'fp-grid'>);
+  const row = $derived(node.tag === 'fp-list');
+  const cards = $derived(node.kids);
+
+  let el = $state<HTMLElement | undefined>();
+  let seen = $state.raw({ width: 0, from: 0, to: 0 });
+  /// The card the Tab key comes to, and the one with the keyboard now.
+  let current = $state.raw<UiNode | null>(null);
+  let held = $state(false);
+
+  const cells = $derived(row ? listCells(seen.width, asShape(p.shape, 'wide')) : gridCells(seen.width, asShape(p.shape, 'poster')));
+  /// Placeholders: to the end of the last line and one line more, or two lines where there is nothing yet.
+  const ghosts = $derived(p.busy ? (cells.columns - (cards.length % cells.columns)) % cells.columns + cells.columns * (cards.length ? 1 : 2) : 0);
+  const range = $derived(inView(cells.stepY, cells.height, cells.columns, seen.width ? cards.length + ghosts : 0, seen, 2));
+  const at = $derived(current?.live ? cards.indexOf(current) : -1);
+  const entry = $derived(at >= 0 ? at : Math.min(range[0], Math.max(0, cards.length - 1)));
+
+  const shown = $derived.by(() => {
+    const list: { card: UiNode; i: number }[] = [];
+    if (held && at >= 0 && at < range[0]) list.push({ card: cards[at], i: at });
+    for (let i = range[0]; i < Math.min(range[1], cards.length); i++) list.push({ card: cards[i], i });
+    if (held && at >= range[1]) list.push({ card: cards[at], i: at });
+    return list;
+  });
+  const shownGhosts = $derived.by(() => {
+    const list: number[] = [];
+    for (let i = Math.max(range[0], cards.length); i < range[1]; i++) list.push(i);
+    return list;
+  });
+
+  $effect(() => {
+    if (el) return watchView(el, (next) => (seen = next));
+  });
+
+  /// Told once for each length: what was asked for changes it, or nothing more is there.
+  let told = -1;
+  $effect(() => {
+    if (cards.length === 0 || p.busy || range[1] < cards.length - cells.columns || told === cards.length) return;
+    told = cards.length;
+    surface.fire(node, 'end');
+  });
+
+  async function onkeydown(e: KeyboardEvent) {
+    const from = (e.target as HTMLElement).closest<HTMLElement>('[data-at]');
+    if (!from || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !/^(Arrow|Home$|End$)/.test(e.key)) return;
+    if (cells.columns === 1 && /^Arrow(Left|Right)$/.test(e.key)) return;
+    // The arrows are the player's seek and volume: among cards they are the cards'.
+    e.preventDefault();
+    e.stopPropagation();
+    const to = gridStep(e.key, Number(from.dataset.at), cards.length, cells.columns);
+    if (to === null) return;
+    current = cards[to];
+    held = true;
+    await tick();
+    el?.querySelector<HTMLElement>(`[data-at="${to}"]`)?.focus({ preventScroll: true });
+    reveal(to);
+  }
+
+  /// Skathi moves the focus and leaves what scrolls where it was.
+  function reveal(i: number) {
+    const box = el && scrollerOf(el);
+    if (!el || !box) return;
+    const top = el.getBoundingClientRect().top + Math.floor(i / cells.columns) * cells.stepY;
+    const view = box.getBoundingClientRect();
+    if (top < view.top + 8) box.scrollTop += top - view.top - 8;
+    else if (top + cells.height > view.bottom - 8) box.scrollTop += top + cells.height - view.bottom + 8;
+  }
+
+  function onfocusin(e: FocusEvent) {
+    const i = Number((e.target as HTMLElement).closest<HTMLElement>('[data-at]')?.dataset.at ?? NaN);
+    if (!(i >= 0)) return;
+    current = cards[i] ?? null;
+    held = true;
+  }
+
+  function onfocusout(e: FocusEvent) {
+    if (!el?.contains(e.relatedTarget as Node | null)) held = false;
+  }
+</script>
+
+<!-- The list is what the keyboard walks; the div itself takes nothing. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="cells"
+  bind:this={el}
+  role="list"
+  aria-label={p.label}
+  aria-busy={p.busy}
+  style="height: {lengthOf(cells, cards.length + ghosts)}px"
+  {onkeydown}
+  {onfocusin}
+  {onfocusout}
+>
+  {#each shown as { card, i } (card.id)}
+    <Card
+      node={card}
+      {surface}
+      {cells}
+      {row}
+      index={i}
+      tab={i === entry}
+      x={(i % cells.columns) * cells.stepX}
+      y={Math.floor(i / cells.columns) * cells.stepY}
+    />
+  {/each}
+  {#each shownGhosts as i (i)}
+    <span
+      class="ghost"
+      aria-hidden="true"
+      style="left: {(i % cells.columns) * cells.stepX + (row ? 8 : 0)}px; top: {Math.floor(i / cells.columns) * cells.stepY + (row ? 8 : 0)}px; width: {cells.picture.width}px; height: {cells.picture.height}px"
+      {@attach fadeTo(0.45, 700, true)}
+    ></span>
+  {/each}
+</div>
+
+<style>
+  .cells {
+    position: relative;
+    width: 100%;
+  }
+
+  .ghost {
+    position: absolute;
+    border-radius: var(--r1);
+    background: rgba(255, 255, 255, 0.07);
+  }
+</style>

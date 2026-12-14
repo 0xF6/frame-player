@@ -208,6 +208,7 @@ export async function build(dir, { dev = false, minify = false } = {}) {
       legalComments: 'none',
       charset: 'utf8',
       minify,
+      metafile: true,
       sourcemap: 'external',
       sourcesContent: true,
       logLevel: 'silent',
@@ -222,6 +223,11 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   const map = result.outputFiles.find((f) => f.path.endsWith('main.js.map'));
   if (script.contents.length > MAX_SCRIPT) throw new BuildError([`main.js is ${(script.contents.length / 1048576).toFixed(1)} MiB; the player takes 4`]);
 
+  // esbuild names each file over its code, by its way from the plugin's folder: a package would tell where
+  // on its author's disk the kit lies, and be other bytes from another folder. The lines stay, for the map.
+  const inputs = new Set(Object.keys(result.metafile.inputs));
+  const code = script.text.replace(/^\/\/ (.*)$/gm, (whole, name) => (inputs.has(name) ? '//' : whole));
+
   const used = new Set(seen.sources.flatMap((s) => [...textKeys(s)]));
   for (const key of used) {
     if (Object.keys(locales).length && !Object.hasOwn(locales.en ?? {}, key)) throw new BuildError([`t('${key}') is in the code and not in locales/en.json`]);
@@ -229,7 +235,7 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   for (const [name, call] of [['storage', /\bstorage\s*\.\s*(get|set|remove|all)\b/], ['secrets', /\bsecrets\s*\.\s*(get|set|remove)\b/], ['player.open', /\bplayer\s*\.\s*open\b/], ['toast', /\btoast\s*\(/], ['net', /\bfetch\s*\(/]]) {
     if (seen.sources.some((s) => call.test(s)) && !manifest.permissions.some((p) => p.name === name)) warnings.push(`the code seems to use "${name}", which plugin.json does not ask for`);
   }
-  const files = { 'plugin.json': Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), 'main.js': Buffer.from(script.contents) };
+  const files = { 'plugin.json': Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), 'main.js': Buffer.from(code) };
   for (const [lang, texts] of Object.entries(locales)) files[`locales/${lang}.json`] = Buffer.from(`${JSON.stringify(texts, null, 2)}\n`);
   return { manifest, files, map: Buffer.from(map.contents), warnings };
 }

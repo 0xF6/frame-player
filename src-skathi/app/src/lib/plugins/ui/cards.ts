@@ -1,0 +1,89 @@
+/**
+ * Where cards stand, as arithmetic: how many go across, how large they are, and which of them are in view.
+ * Nothing is measured but the width of the place and how far it is scrolled, so a list of ten thousand
+ * draws the few dozen that are seen, and the length of the page is right from the first frame.
+ *
+ * Pure. Sizes are CSS pixels and whole: a card's width goes to its caption as a number (KNOWN-ISSUES 60).
+ */
+import { SHAPES } from './schema';
+
+export type Shape = (typeof SHAPES)[number];
+
+/// Between cards across, as on the home screen; and down, a caption between two rows of pictures.
+export const GAP = 16;
+export const ROW_GAP = 18;
+/// Under a picture: 6 of air, the title's line, the second line.
+export const CAPTION = 6 + 20 + 17;
+
+const RATIO: Record<Shape, number> = { poster: 2 / 3, wide: 16 / 9, square: 1 };
+/// What a card would be given all the room.
+const IN_GRID: Record<Shape, number> = { poster: 150, wide: 228, square: 150 };
+const IN_SHELF: Record<Shape, number> = { poster: 132, wide: 228, square: 140 };
+
+export const asShape = (raw: unknown, otherwise: Shape): Shape => (SHAPES.includes(raw as Shape) ? (raw as Shape) : otherwise);
+
+export interface Cells {
+  columns: number;
+  /// A card, and its picture.
+  width: number;
+  height: number;
+  picture: { width: number; height: number };
+  /// From one card to the next.
+  stepX: number;
+  stepY: number;
+}
+
+function card(width: number, shape: Shape): Pick<Cells, 'width' | 'height' | 'picture'> {
+  const picture = { width, height: Math.round(width / RATIO[shape]) };
+  return { width, height: picture.height + CAPTION, picture };
+}
+
+/** Cards in as many columns as fit, two at the least, filling the width. */
+export function gridCells(room: number, shape: Shape): Cells {
+  const columns = Math.max(2, Math.floor((room + GAP) / (IN_GRID[shape] + GAP)));
+  const one = card(Math.max(40, Math.floor((room - GAP * (columns - 1)) / columns)), shape);
+  return { columns, ...one, stepX: one.width + GAP, stepY: one.height + ROW_GAP };
+}
+
+export function shelfCells(shape: Shape): Cells {
+  const one = card(IN_SHELF[shape], shape);
+  return { columns: 1, ...one, stepX: one.width + GAP, stepY: one.height };
+}
+
+/** A row: the picture 72 high at its left, 8 around it. */
+export function listCells(room: number, shape: Shape): Cells {
+  const picture = { width: Math.round(72 * RATIO[shape]), height: 72 };
+  return { columns: 1, width: Math.max(0, Math.floor(room)), height: 88, picture, stepX: room, stepY: 92 };
+}
+
+/** The length of `count` cards down. */
+export function lengthOf(cells: Cells, count: number): number {
+  const rows = Math.ceil(count / cells.columns);
+  return rows ? (rows - 1) * cells.stepY + cells.height : 0;
+}
+
+/**
+ * Which cards to draw: `[from, to)`. `seen` is the stretch in view, counted from the first card's edge, and
+ * may lie before or after the cards altogether. `over`: lines drawn ahead on each side.
+ */
+export function inView(step: number, size: number, perLine: number, count: number, seen: { from: number; to: number }, over: number): [number, number] {
+  if (count <= 0 || seen.to <= seen.from) return [0, 0];
+  const lines = Math.ceil(count / perLine);
+  const first = Math.max(0, Math.floor((seen.from - size) / step) + 1 - over);
+  const last = Math.min(lines - 1, Math.ceil(seen.to / step) - 1 + over);
+  if (last < first) return [0, 0];
+  return [first * perLine, Math.min(count, (last + 1) * perLine)];
+}
+
+/** Which card an arrow key leads to in a grid, or `null`: the key is not one of these, or there is nothing that way. */
+export function gridStep(key: string, at: number, count: number, columns: number): number | null {
+  let to: number;
+  if (key === 'Home') to = 0;
+  else if (key === 'End') to = count - 1;
+  else if (key === 'ArrowLeft' && columns > 1) to = at - 1;
+  else if (key === 'ArrowRight' && columns > 1) to = at + 1;
+  else if (key === 'ArrowUp') to = at - columns;
+  else if (key === 'ArrowDown') to = at + columns < count ? at + columns : Math.floor(at / columns) < Math.floor((count - 1) / columns) ? count - 1 : at;
+  else return null;
+  return to >= 0 && to < count && to !== at ? to : null;
+}
