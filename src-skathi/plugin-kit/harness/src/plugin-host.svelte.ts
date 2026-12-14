@@ -1,0 +1,159 @@
+import { isolator, IsolateLevel, type Isolate } from 'skathi:isolator';
+import { mountSurface, type MountedSurface } from '$lib/plugins/ui/mount';
+
+interface Manifest {
+  id: string;
+  name: string;
+  hosts?: string[];
+  permissions: { name: string }[];
+}
+
+type Target = { kind: string; id?: string; route?: string; query?: string };
+
+const LEVELS = { vm: IsolateLevel.Moderate, process: IsolateLevel.Max };
+const patterns = (host: string) => `${host.startsWith('http') ? '' : 'https://'}${host}/*`;
+
+class Harness {
+  /** What the plugin asked of the player. */
+  said = $state<string[]>([]);
+  title = $state('');
+  /** Of the isolate, in order: what arrived and when, for the measurements. */
+  batches: { at: number; bytes: number; ms: number }[] = [];
+  errors: { message: string; stack: string; fatal: boolean }[] = [];
+  exits: unknown[] = [];
+  posted: { at: number; e: string }[] = [];
+  store: Record<string, string> = {};
+  kept: Record<string, string> = {};
+  granted: string[] = [];
+  target: HTMLElement | null = null;
+
+  #isolate: Isolate | null = null;
+  #plugin: any = null;
+  #surfaces = new Map<number, MountedSurface>();
+  #last = 0;
+  #start: { from: string; level: keyof typeof LEVELS; target: Target; locale: string } | null = null;
+
+  /** Takes a built plugin from `from`, starts it and draws `target`. */
+  async run(from: string, level: keyof typeof LEVELS, target: Target, locale = 'en') {
+    await this.stop();
+    this.#start = { from, level, target, locale };
+    const times: Record<string, number> = {};
+    let at = performance.now();
+    const lap = (name: string) => {
+      times[name] = Math.round((performance.now() - at) * 10) / 10;
+      at = performance.now();
+    };
+    const manifest = (await (await fetch(`${from}/plugin.json`)).json()) as Manifest;
+    // The player's native module is not in this host: its stand-in is a namespace of the page's.
+    const source = (await (await fetch(`${from}/main.js`)).text()).replaceAll('"native:pluginapi"', '"host:native"');
+    const texts = async (lang: string) => (await fetch(`${from}/locales/${lang}.json`)).json().catch(() => ({}));
+    const strings = Object.assign({}, await texts('en'), await texts(locale)) as Record<string, string>;
+    lap('fetched');
+    const hosts = [...(manifest.hosts ?? []), ...this.granted];
+    const isolate = await isolator.create({
+      level: LEVELS[level],
+      name: manifest.id,
+      // No `partition`, so that the jar is in memory: a lasting cookie is sealed with the system's keychain, which
+      // asks whoever sits here about a program that is built anew each time.
+      ...(hosts.length ? { net: { fetch: hosts.map(patterns), cookies: 'own' as const } } : {}),
+      limits: { memory: (level === 'vm' ? 64 : 192) * 1024 * 1024, taskTime: 2000 },
+      expose: { player: this.#player(), native: this.#native() },
+    });
+    this.#isolate = isolate;
+    isolate.onmessage = (event: MessageEvent) => this.#hear(event.data);
+    void isolate.exited.then((exit: unknown) => this.exits.push(exit));
+    lap('created');
+    await isolate.define('plugin', source);
+    this.#plugin = await isolate.import('plugin');
+    lap('imported');
+    await this.#plugin.call('fpStart', { locale, strings, appVersion: '2.0.0', api: 1, synced: false, capabilities: manifest.permissions.map((p) => p.name) });
+    lap('started');
+    await this.mount(target);
+    lap('mounted');
+    return times;
+  }
+
+  #player() {
+    const say = (text: string) => void (this.said = [...this.said.slice(-20), text]);
+    return {
+      open: (film: { key: string; url: string }) => say(`open ${JSON.stringify(film)}`),
+      toast: (text: string) => say(`toast ${text}`),
+      catalogOpen: (query: unknown) => say(`catalog ${JSON.stringify(query)}`),
+      log: (level: string, text: string) => say(`${level}: ${text}`),
+      // The viewer says yes. A right is fixed when an isolate is made, so there is a new one.
+      requestOrigin: (url: string) => {
+        if (this.granted.includes(url)) return true;
+        this.granted = [...this.granted, url];
+        const again = this.#start!;
+        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale), 0);
+        return new Promise<boolean>(() => {});
+      },
+    };
+  }
+
+  #native() {
+    return {
+      storeAll: () => ({ ...this.store }),
+      storeSet: (_: boolean, key: string, value: string) => void (this.store[key] = value),
+      storeRemove: (_: boolean, key: string) => void delete this.store[key],
+      secretGet: (key: string) => this.kept[key] ?? null,
+      secretSet: (key: string, value: string) => void (this.kept[key] = value),
+      secretRemove: (key: string) => void delete this.kept[key],
+    };
+  }
+
+  #hear(message: any) {
+    if (message.t === 'ops') {
+      const at = performance.now();
+      this.#surfaces.get(message.s)?.apply(message.b);
+      this.batches.push({ at, bytes: message.b?.byteLength ?? -1, ms: performance.now() - at });
+    } else if (message.t === 'title') this.title = message.title;
+    else if (message.t === 'error') this.errors.push(message);
+  }
+
+  async mount(target: Target, into = this.target!) {
+    const id = ++this.#last;
+    this.#surfaces.set(
+      id,
+      mountSurface(into, id, {
+        plugin: { id: 'harness', name: 'Harness' },
+        post: (event) => {
+          this.posted.push({ at: performance.now(), e: event.e });
+          this.#isolate?.postMessage(event);
+        },
+        allowedImage: (url) => /^https?:\/\/localhost[:/]/.test(url),
+        onstop: (fault, detail) => this.errors.push({ message: `${fault}: ${detail}`, stack: '', fatal: true }),
+      }),
+    );
+    await this.#plugin.call('fpMount', id, target);
+    return id;
+  }
+
+  async unmount(id = this.#last) {
+    this.#surfaces.get(id)?.destroy();
+    this.#surfaces.delete(id);
+    await this.#plugin?.call('fpUnmount', id);
+  }
+
+  raw(buffer: ArrayBuffer, id = this.#last) {
+    this.#surfaces.get(id)?.apply(buffer);
+  }
+
+  async memory() {
+    return this.#isolate?.memory();
+  }
+
+  dropped(id = this.#last) {
+    return [...(this.#surfaces.get(id)?.dropped ?? [])];
+  }
+
+  async stop() {
+    for (const surface of this.#surfaces.values()) surface.destroy();
+    this.#surfaces.clear();
+    const isolate = this.#isolate;
+    this.#isolate = null;
+    await isolate?.terminate();
+  }
+}
+
+export const harness = new Harness();

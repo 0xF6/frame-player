@@ -19,6 +19,14 @@ export const app = {
   get version() {
     return world.appVersion;
   },
+  /** The addresses the viewer has let the plugin reach. */
+  get origins() {
+    return world.origins;
+  },
+  /** The one they have just allowed, when that is why the plugin started. */
+  get granted() {
+    return world.granted;
+  },
 };
 
 function granted(name, permission) {
@@ -45,7 +53,11 @@ export function toast(text) {
   return (async () => granted('toast', 'toast')(String(text)))();
 }
 
-/** Asks the viewer to let the plugin connect to an address they gave. The plugin starts again once they agree. */
+/**
+ * Asks the viewer to let the plugin connect to an address they gave. `true` when it already may, `false` when
+ * they refuse. When they agree the plugin starts again with the new right and this never answers: keep what
+ * must last before you ask, and read `app.granted` in the new start.
+ */
 export async function requestOrigin(url) {
   return granted('requestOrigin', 'net')(String(url));
 }

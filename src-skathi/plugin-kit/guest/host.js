@@ -104,8 +104,13 @@ export function attach(plugin) {
       return plugin.open(request);
     },
 
-    fpPlayback(event) {
-      settled(plugin.playback?.(event));
+    /** Settles when the plugin is done with it: the player waits a moment for the last one before it quits. */
+    async fpPlayback(event) {
+      try {
+        await plugin.playback?.(event);
+      } catch (error) {
+        report(error);
+      }
     },
 
     fpLocale(locale, strings) {

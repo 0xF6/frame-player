@@ -27,19 +27,21 @@
 
   const ghosts = $derived(p.busy ? (cards.length ? 2 : Math.ceil(view / cells.stepX)) : 0);
   const length = $derived(railLength(cards.length + ghosts, cells.width, GAP, { left: 0, right: 0 }));
-  const range = $derived(inView(cells.stepX, cells.width, 1, cards.length + ghosts, { from: x, to: x + view }, 2));
+  const span = $derived(inView(cells.stepX, cells.width, 1, cards.length + ghosts, { from: x, to: x + view }, 2));
+  const from = $derived(span[0]);
+  const to = $derived(span[1]);
   const at = $derived(held?.live ? cards.indexOf(held) : -1);
   const shown = $derived.by(() => {
     const list: { card: UiNode; i: number }[] = [];
-    if (at >= 0 && at < range[0]) list.push({ card: cards[at], i: at });
-    for (let i = range[0]; i < Math.min(range[1], cards.length); i++) list.push({ card: cards[i], i });
-    if (at >= range[1]) list.push({ card: cards[at], i: at });
+    if (at >= 0 && at < from) list.push({ card: cards[at], i: at });
+    for (let i = from; i < Math.min(to, cards.length); i++) list.push({ card: cards[i], i });
+    if (at >= to) list.push({ card: cards[at], i: at });
     return list;
   });
 
   let told = -1;
   $effect(() => {
-    if (cards.length === 0 || p.busy || range[1] < cards.length - 2 || told === cards.length) return;
+    if (cards.length === 0 || p.busy || to < cards.length - 2 || told === cards.length) return;
     told = cards.length;
     surface.fire(node, 'end');
   });
@@ -64,8 +66,8 @@
         {#each shown as { card, i } (card.id)}
           <Card node={card} {surface} {cells} index={i} x={i * cells.stepX} y={0} />
         {/each}
-        {#each { length: Math.max(0, range[1] - Math.max(range[0], cards.length)) } as _, g (g)}
-          {@const i = Math.max(range[0], cards.length) + g}
+        {#each { length: Math.max(0, to - Math.max(from, cards.length)) } as _, g (g)}
+          {@const i = Math.max(from, cards.length) + g}
           <span
             class="shelf-ghost"
             aria-hidden="true"

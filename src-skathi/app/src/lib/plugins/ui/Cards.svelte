@@ -25,20 +25,23 @@
   const cells = $derived(row ? listCells(seen.width, asShape(p.shape, 'wide')) : gridCells(seen.width, asShape(p.shape, 'poster')));
   /// Placeholders: to the end of the last line and one line more, or two lines where there is nothing yet.
   const ghosts = $derived(p.busy ? (cells.columns - (cards.length % cells.columns)) % cells.columns + cells.columns * (cards.length ? 1 : 2) : 0);
-  const range = $derived(inView(cells.stepY, cells.height, cells.columns, seen.width ? cards.length + ghosts : 0, seen, 2));
+  /// Two numbers and not the pair: a scroll that leaves the same cards in view goes no further than here.
+  const span = $derived(inView(cells.stepY, cells.height, cells.columns, seen.width ? cards.length + ghosts : 0, seen, 2));
+  const from = $derived(span[0]);
+  const to = $derived(span[1]);
   const at = $derived(current?.live ? cards.indexOf(current) : -1);
-  const entry = $derived(at >= 0 ? at : Math.min(range[0], Math.max(0, cards.length - 1)));
+  const entry = $derived(at >= 0 ? at : Math.min(from, Math.max(0, cards.length - 1)));
 
   const shown = $derived.by(() => {
     const list: { card: UiNode; i: number }[] = [];
-    if (held && at >= 0 && at < range[0]) list.push({ card: cards[at], i: at });
-    for (let i = range[0]; i < Math.min(range[1], cards.length); i++) list.push({ card: cards[i], i });
-    if (held && at >= range[1]) list.push({ card: cards[at], i: at });
+    if (held && at >= 0 && at < from) list.push({ card: cards[at], i: at });
+    for (let i = from; i < Math.min(to, cards.length); i++) list.push({ card: cards[i], i });
+    if (held && at >= to) list.push({ card: cards[at], i: at });
     return list;
   });
   const shownGhosts = $derived.by(() => {
     const list: number[] = [];
-    for (let i = Math.max(range[0], cards.length); i < range[1]; i++) list.push(i);
+    for (let i = Math.max(from, cards.length); i < to; i++) list.push(i);
     return list;
   });
 
@@ -49,7 +52,7 @@
   /// Told once for each length: what was asked for changes it, or nothing more is there.
   let told = -1;
   $effect(() => {
-    if (cards.length === 0 || p.busy || range[1] < cards.length - cells.columns || told === cards.length) return;
+    if (cards.length === 0 || p.busy || to < cards.length - cells.columns || told === cards.length) return;
     told = cards.length;
     surface.fire(node, 'end');
   });

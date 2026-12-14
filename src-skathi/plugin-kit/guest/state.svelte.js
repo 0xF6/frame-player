@@ -8,6 +8,10 @@ export const world = $state({
   synced: false,
   /** @type {readonly string[]} */
   capabilities: [],
+  /** @type {readonly string[]} */
+  origins: [],
+  /** @type {string | undefined} */
+  granted: undefined,
 });
 
 /** The words of a key in the viewer's language, `{name}` filled in from `params`. A key with no words is itself. */

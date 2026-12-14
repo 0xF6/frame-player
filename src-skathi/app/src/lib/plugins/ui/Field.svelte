@@ -34,7 +34,7 @@
     // Only from nobody, or from this plugin: an answer that comes late must not take the keyboard from
     // a field the viewer has gone on to.
     const now = document.activeElement;
-    if (p.autofocus && (!now || now === document.body || surface.host?.contains(now))) el?.focus({ preventScroll: true });
+    if (p.autofocus && (!now || now === document.body || now === document.documentElement || surface.host?.contains(now))) el?.focus({ preventScroll: true });
   });
 
   function settle() {
@@ -79,9 +79,13 @@
 
 <style>
   .pfield {
-    flex: 1 1 200px;
-    width: 100%;
+    flex: none;
     min-width: 0;
+  }
+
+  /* Beside others it grows; in a column the same basis would be its height. */
+  :global(.prow) > .pfield {
+    flex: 1 1 200px;
   }
 
   .pfield-label {

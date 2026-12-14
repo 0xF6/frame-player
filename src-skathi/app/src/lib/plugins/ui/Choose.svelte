@@ -41,6 +41,11 @@
     first?.scrollIntoView({ block: 'nearest' });
   }
 
+  /// The keyboard or a press went elsewhere.
+  function onfocusout(e: FocusEvent) {
+    if (open && !el?.contains(e.relatedTarget as Node | null)) open = false;
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (e.key === 'Escape' && open) {
@@ -80,10 +85,12 @@
 
 <!-- The arrows go from choice to choice; the box itself takes nothing. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="choose" class:choose-tabs={tabs} {onkeydown} bind:this={el}>
+<div class="choose" class:choose-tabs={tabs} {onkeydown} {onfocusout} bind:this={el}>
   {#if p.label && !p.hidelabel && !tabs}<div class="choose-label">{p.label}</div>{/if}
   {#if row}
-    <div class="segmented choose-row" role={tabs ? 'tablist' : 'radiogroup'} aria-label={p.label}>{@render options()}</div>
+    <div class="choose-line">
+      <div class="segmented choose-row" role={tabs ? 'tablist' : 'radiogroup'} aria-label={p.label}>{@render options()}</div>
+    </div>
   {:else}
     <button class="choose-open" bind:this={opener} aria-expanded={open} aria-label={[p.label, chosen?.label].filter(Boolean).join(': ')} disabled={p.disabled} onclick={unfold}>
       <span class="choose-now">{chosen?.label ?? ''}</span>
@@ -97,12 +104,19 @@
 
 <style>
   .choose {
-    flex: 1 1 200px;
+    position: relative;
+    flex: none;
     min-width: 0;
   }
 
-  .choose.choose-tabs {
-    flex: none;
+  /* Beside others it grows; in a column the same basis would be its height. */
+  :global(.prow) > .choose:not(.choose-tabs) {
+    flex: 1 1 200px;
+  }
+
+  /* As wide as its choices, where the column around it stretches what is in it. */
+  .choose-line {
+    display: flex;
   }
 
   .choose-label {
@@ -113,8 +127,7 @@
   }
 
   .choose-row {
-    width: fit-content;
-    max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -166,9 +179,18 @@
     transform: rotate(-90deg);
   }
 
+  /* Over what stands under it, so that nothing moves when it opens. */
   .choose-list {
+    position: absolute;
+    z-index: 5;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
     max-height: 248px;
-    margin-top: 6px;
     overflow-y: auto;
+    border: 1px solid var(--plate-line);
+    background: var(--plate);
+    backdrop-filter: var(--plate-blur);
+    box-shadow: var(--shade);
   }
 </style>

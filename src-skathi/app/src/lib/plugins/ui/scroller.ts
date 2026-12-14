@@ -1,4 +1,5 @@
 /** What of an element is in view, followed as the box around it scrolls. */
+import { deferWhileResizing, forgetDeferred } from '$lib/chrome.svelte';
 import { observedSize } from '$lib/dom';
 
 /** The box that scrolls an element up and down, or the document's. */
@@ -21,32 +22,47 @@ export interface Seen {
 export function watchView(el: HTMLElement, set: (seen: Seen) => void): () => void {
   const box = scrollerOf(el);
   let last: Seen = { width: -1, from: 0, to: 0 };
+  let top = 0;
   const measure = () => {
+    top = box.scrollTop;
     const mine = el.getBoundingClientRect();
     const view = box.getBoundingClientRect();
-    const next = { width: mine.width, from: view.top - mine.top, to: view.bottom - mine.top };
-    if (next.width === last.width && next.from === last.from && next.to === last.to) return;
-    last = next;
-    set(next);
+    put({ width: mine.width, from: view.top - mine.top, to: view.bottom - mine.top });
   };
-  let width = el.offsetWidth;
+  const put = (next: Seen) => {
+    if (next.width === last.width && next.from === last.from && next.to === last.to) return;
+    set((last = next));
+  };
+  // A scroll moves the view over the element and nothing else: no box is read for it.
+  const scrolled = () => {
+    const by = box.scrollTop - top;
+    top += by;
+    put({ width: last.width, from: last.from + by, to: last.to + by });
+  };
+  // The observer's own sizes while the window is resized by hand: a box read from its callback lays the page
+  // out once more. What stands above may have changed its height as well, which is measured at the release.
   const observer = new ResizeObserver((entries) => {
-    // Its own height follows from what is set here; its width, the box's size and what stands over it do not.
-    const own = entries.find((e) => e.target === el);
-    const other = entries.some((e) => e.target !== el);
-    const w = own ? observedSize(own).width : width;
-    if (!other && w === width) return;
-    width = w;
-    measure();
+    const next = { ...last };
+    let more = false;
+    for (const e of entries) {
+      const size = observedSize(e);
+      if (e.target === el) next.width = size.width;
+      else if (e.target === box) next.to = next.from + size.height;
+      else more = true;
+    }
+    if (next.to !== last.to) more = true;
+    put(next);
+    if (more && !deferWhileResizing(measure)) measure();
   });
   observer.observe(el);
   observer.observe(box);
   const root = el.closest('.plugin-ui');
   if (root && root !== box) observer.observe(root);
-  box.addEventListener('scroll', measure, { passive: true });
+  box.addEventListener('scroll', scrolled, { passive: true });
   measure();
   return () => {
     observer.disconnect();
-    box.removeEventListener('scroll', measure);
+    forgetDeferred(measure);
+    box.removeEventListener('scroll', scrolled);
   };
 }

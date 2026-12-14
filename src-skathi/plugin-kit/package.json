@@ -5,14 +5,31 @@
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
-  "engines": { "node": ">=22" },
-  "bin": { "fp-plugin": "bin/fp-plugin.mjs" },
-  "exports": {
-    ".": { "types": "./types/index.d.ts", "default": "./guest/index.js" },
-    "./schema": "./generated/schema.js",
-    "./package.json": "./package.json"
+  "engines": {
+    "node": ">=22"
   },
-  "files": ["bin", "generated", "guest", "lib", "types", "README.md", "REFERENCE.md"],
+  "bin": {
+    "fp-plugin": "bin/fp-plugin.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./guest/index.js"
+    },
+    "./schema": "./generated/schema.js",
+    "./package.json": "./package.json",
+    "./tsconfig.plugin.json": "./tsconfig.plugin.json"
+  },
+  "files": [
+    "bin",
+    "generated",
+    "guest",
+    "lib",
+    "types",
+    "tsconfig.plugin.json",
+    "README.md",
+    "REFERENCE.md"
+  ],
   "scripts": {
     "generate": "node scripts/generate.mjs",
     "test": "node scripts/generate.mjs --check && node --test test/*.test.mjs"

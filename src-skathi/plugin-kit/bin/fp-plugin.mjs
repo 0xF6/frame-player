@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { build, BuildError, pack, writeBuild } from '../lib/build.mjs';
+import { trace } from '../lib/trace.mjs';
 
 const USAGE = `fp-plugin <command> [folder]
 
   build      builds the plugin into <folder>/dist/plugin, which the player can be pointed at
   dev        the same, and again at every change; hosts like localhost are allowed
   validate   says what is wrong and writes nothing
+  trace      reads an error from the player's log on its input and says it in your own files
   pack       builds <id>-<version>.fpplugin, the file a viewer installs
 
   --out <path>   where to write instead: a folder, or for pack the folder the file goes to
@@ -21,7 +23,7 @@ const { values, positionals } = parseArgs({
   options: { out: { type: 'string' }, minify: { type: 'boolean' }, dev: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
 });
 const [command, folder = '.'] = positionals;
-if (values.help || !['build', 'dev', 'validate', 'pack'].includes(command)) {
+if (values.help || !['build', 'dev', 'validate', 'pack', 'trace'].includes(command)) {
   console.error(USAGE);
   process.exit(values.help ? 0 : 2);
 }
@@ -49,7 +51,11 @@ async function intoFolder(dev) {
 }
 
 try {
-  if (command === 'validate') {
+  if (command === 'trace') {
+    const map = join(values.out ? resolve(values.out) : join(dir, 'dist', 'plugin'), 'main.js.map');
+    if (!existsSync(map)) throw new BuildError([`there is no ${here(map)}: build the plugin first, from the sources the error came from`]);
+    process.stdout.write(trace(readFileSync(0, 'utf8'), readFileSync(map, 'utf8')));
+  } else if (command === 'validate') {
     const built = await once(values.dev);
     console.log(`${built.manifest.id} ${built.manifest.version} is in order`);
   } else if (command === 'build') {
