@@ -345,8 +345,12 @@ export function loadDevPlugin(path: string): Promise<void> {
   return guarded(async () => {
     clearedOfRemoved();
     const record = readRecord(await settled(seam.host?.devFolder(path)));
-    await stopPlugin(record.manifest.id);
+    const id = record.manifest.id;
+    const held = manager.held(id);
+    await stopPlugin(id);
     put(record);
+    // Loaded over itself while its page is open: the page is the new code's, not a picture of the old.
+    if (held && mayRun(record)) void resume(id);
   });
 }
 

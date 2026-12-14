@@ -40,6 +40,9 @@ const HEAD_TIME: Duration = Duration::from_secs(10);
 const DIAL_TIME: Duration = Duration::from_secs(10);
 /// One address of several: a dead one leaves time for the next.
 const ONE_ADDRESS: Duration = Duration::from_secs(4);
+/// How long an address is alone before the next is tried beside it. Windows takes two seconds to say that
+/// nothing listens on a port, and a name often has an IPv6 address first where its server has none.
+const NEXT_ADDRESS: Duration = Duration::from_millis(250);
 const MAX_HOPS: usize = 8;
 
 const MAX_PICTURE: usize = 8 * 1024 * 1024;
@@ -102,6 +105,29 @@ async fn resolve(name: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     Ok(good)
 }
 
+/// The first of `addresses` to answer. The others are let go of.
+async fn first_of(addresses: Vec<SocketAddr>) -> Option<TcpStream> {
+    let mut tries = tokio::task::JoinSet::new();
+    let answered = |done| match done {
+        Some(Ok(Ok(Ok(stream)))) => Some(stream),
+        _ => None,
+    };
+    let mut found = None;
+    for address in addresses {
+        tries.spawn(tokio::time::timeout(ONE_ADDRESS, TcpStream::connect(address)));
+        found = tokio::time::timeout(NEXT_ADDRESS, tries.join_next()).await.ok().and_then(answered);
+        if found.is_some() {
+            break;
+        }
+    }
+    while found.is_none() && !tries.is_empty() {
+        found = answered(tries.join_next().await);
+    }
+    let stream: TcpStream = found?;
+    let _ = stream.set_nodelay(true);
+    Some(stream)
+}
+
 /// A connection to the server of `url`, which the plugin may reach.
 async fn dial(access: &Access, url: &Url) -> Result<TcpStream, String> {
     access.check(url)?;
@@ -113,13 +139,7 @@ async fn dial(access: &Access, url: &Url) -> Result<TcpStream, String> {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
             Err(_) => resolve(host, port).await?,
         };
-        for address in addresses {
-            if let Ok(Ok(stream)) = tokio::time::timeout(ONE_ADDRESS, TcpStream::connect(address)).await {
-                let _ = stream.set_nodelay(true);
-                return Ok(stream);
-            }
-        }
-        Err(format!("{} does not answer", url.host_str().unwrap_or_default()))
+        first_of(addresses).await.ok_or_else(|| format!("{} does not answer", url.host_str().unwrap_or_default()))
     };
     tokio::time::timeout(DIAL_TIME, reach).await.map_err(|_| format!("{} does not answer", url.host_str().unwrap_or_default()))?
 }
@@ -671,6 +691,21 @@ mod tests {
         }
         assert_eq!(dialable("shelf.example", [at("2606:2800:220:1::1")]).len(), 1);
         assert_eq!(dialable("localhost", [at("127.0.0.1"), at("192.168.1.1"), at("93.184.216.34")]), [at("127.0.0.1")]);
+    }
+
+    #[tokio::test]
+    async fn an_address_nobody_listens_on_does_not_hold_up_the_next() {
+        let here = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = here.local_addr().unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let nobody = free.local_addr().unwrap();
+        drop(free);
+        let started = Instant::now();
+        let stream = first_of(vec![nobody, at]).await.unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), at);
+        // Windows alone takes two seconds over the first.
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(first_of(vec![nobody]).await.is_none());
     }
 
     #[tokio::test]

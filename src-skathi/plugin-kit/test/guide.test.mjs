@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import { build } from '../lib/build.mjs';
 import { folder } from './run.mjs';
 
-const guide = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+// A checkout on Windows has CRLF.
+const guide = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const block = (language) => guide.split(`\`\`\`${language}\n`)[1].split('```')[0];
 
 test('the plugin of the guide builds as it is printed', async () => {

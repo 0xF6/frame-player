@@ -42,7 +42,7 @@ import { beginOpen, player } from '$lib/player.svelte';
 import { FakeIsolator, type FakeIsolate, type FakePlugin } from './fake-isolator';
 import { pluginLog } from './log';
 import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './playback.svelte';
-import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
+import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, loadDevPlugin, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
 import { openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
@@ -375,6 +375,21 @@ describe('installing', () => {
     expect(set).toHaveBeenCalledTimes(1);
     expect(pluginById(ID)).toMatchObject({ on: true, hash: 'h2' });
     set.mockRestore();
+  });
+
+  it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
+    disk = [record({ dev: true })];
+    await refreshPlugins();
+    openPluginSection(ID, 'home');
+    await settle();
+    const old = now();
+    next = { ...next, dev: true, on: true, approved: true };
+    disk = [next];
+    await loadDevPlugin('/work/shelf');
+    await settle();
+    expect(old.dead).toBe(true);
+    expect(isolator.alive).toHaveLength(1);
+    expect(now().calls.some(([n]) => n === 'fpMount')).toBe(true);
   });
 
   it('lists a package it cannot read as one that cannot run', async () => {
