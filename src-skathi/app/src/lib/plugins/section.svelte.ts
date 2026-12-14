@@ -192,7 +192,7 @@ export function initPluginSection(): void {
     // A release chosen there plays over the start screen: the section does not stand over it. A
     // section left while the title was looked up is not answered with a catalog.
     const from = pluginSection.open;
-    void openNamedTitle(named, { played: closePluginSection, still: () => onScreen(id) && pluginSection.open === from });
+    void openNamedTitle(named, { played: () => void (pluginSection.open === from && closePluginSection()), still: () => onScreen(id) && pluginSection.open === from });
     return true;
   });
 

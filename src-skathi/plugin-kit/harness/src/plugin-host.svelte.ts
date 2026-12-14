@@ -1,5 +1,5 @@
 import { isolator, IsolateLevel, type Isolate } from 'skathi:isolator';
-import { mayReach } from '$lib/plugins/origin';
+import { mayReach, originOf } from '$lib/plugins/origin';
 import { mountSurface, type MountedSurface } from '$lib/plugins/ui/mount';
 
 interface Manifest {
@@ -86,10 +86,13 @@ class Harness {
       log: (level: string, text: string) => say(`${level}: ${text}`),
       // The viewer says yes. A right is fixed when an isolate is made, so there is a new one.
       requestOrigin: (url: string) => {
-        if (this.granted.includes(url)) return true;
-        this.granted = [...this.granted, url];
+        // As the player keeps it, with its port: what is compared with it is written so.
+        const origin = originOf(url);
+        if (!origin) throw new Error(`not an address: ${url}`);
+        if (this.granted.includes(origin)) return true;
+        this.granted = [...this.granted, origin];
         const again = this.#start!;
-        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale, url), 0);
+        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale, origin), 0);
         return new Promise<boolean>(() => {});
       },
     };

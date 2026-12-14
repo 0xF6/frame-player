@@ -27,8 +27,10 @@ const commands: string[] = [];
 vi.mock('$host/mpv', async (orig) => ({ ...(await orig<typeof import('$host/mpv')>()), command: vi.fn(async (name: string) => void commands.push(name)) }));
 const raised: { title: string }[] = [];
 let still = () => true;
-vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean }) => {
+let chosen = () => {};
+vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/catalog.svelte')>()), openNamedTitle: vi.fn(async (named: { title: string }, arrival: { still: () => boolean; played: () => void }) => {
     raised.push(named);
+    chosen = arrival.played;
     still = arrival.still;
   }) }));
 
@@ -42,10 +44,10 @@ import { beginOpen, player } from '$lib/player.svelte';
 import { FakeIsolator, type FakeIsolate, type FakePlugin } from './fake-isolator';
 import { pluginLog } from './log';
 import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './playback.svelte';
-import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
+import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, loadDevPlugin, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
-import { openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
+import { noteGone, openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import type { Manifest, PluginRecord } from './types';
 
@@ -377,6 +379,21 @@ describe('installing', () => {
     set.mockRestore();
   });
 
+  it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
+    disk = [record({ dev: true })];
+    await refreshPlugins();
+    openPluginSection(ID, 'home');
+    await settle();
+    const old = now();
+    next = { ...next, dev: true, on: true, approved: true };
+    disk = [next];
+    await loadDevPlugin('/work/shelf');
+    await settle();
+    expect(old.dead).toBe(true);
+    expect(isolator.alive).toHaveLength(1);
+    expect(now().calls.some(([n]) => n === 'fpMount')).toBe(true);
+  });
+
   it('lists a package it cannot read as one that cannot run', async () => {
     disk = [record({ manifest: { ...manifest(), hosts: ['*'] } })];
     await refreshPlugins();
@@ -685,6 +702,25 @@ describe('an address the viewer gives', () => {
     list.mockRestore();
   });
 
+  it('taken back is not brought back by a list read while its isolate is waited for', async () => {
+    disk = [record({ origins: [HOME] })];
+    await refreshPlugins();
+    const stop = manager.stop.bind(manager);
+    let gone: () => void = () => {};
+    const slow = vi.spyOn(manager, 'stop').mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => (gone = resolve));
+      return stop(...args);
+    });
+    const work = revokePluginOrigin(pluginById(ID) as PluginRecord, HOME);
+    const during = refreshPlugins();
+    await settle();
+    expect(pluginById(ID)?.origins).toEqual([]);
+    gone();
+    slow.mockRestore();
+    await Promise.all([work, during]);
+    expect(pluginById(ID)?.origins).toEqual([]);
+  });
+
   it('is gone from the plugin the moment it is taken back', async () => {
     disk = [record({ origins: [HOME] })];
     await refreshPlugins();
@@ -814,6 +850,28 @@ describe('a film of a plugin’s', () => {
     await playerOf(first).open({ key: '2', url: FILM });
   });
 
+  it('that ends while another plugin’s is on its way is not followed over it', async () => {
+    const OTHER = 'org.example.other';
+    disk.push(record({ manifest: manifest({ id: OTHER }) }));
+    await refreshPlugins();
+    await start();
+    const first = now();
+    playing(latest(), 12, 100);
+    await manager.ensure(OTHER);
+    await vi.advanceTimersByTimeAsync(10);
+    noteGesture(OTHER);
+    const proxy = host.filmProxy;
+    host.filmProxy = () => new Promise((resolve) => setTimeout(() => resolve('http://127.0.0.1:9'), 50));
+    const second = playerOf(isolator.alive[1]).open({ key: 'b', url: FILM });
+    player.eofReached = true;
+    pluginPropertyChanged('eof-reached');
+    player.eofReached = false;
+    await expect(playerOf(first).open({ key: '2', url: FILM })).rejects.toThrow('press');
+    await vi.advanceTimersByTimeAsync(50);
+    host.filmProxy = proxy;
+    await second;
+  });
+
   it('left a moment before the player closes is still waited for', async () => {
     let saved: () => void = () => {};
     isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? new Promise<void>((resolve) => (saved = resolve)) : undefined) });
@@ -843,6 +901,47 @@ describe('a film of a plugin’s', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(quit).toBe(true);
     expect(events().at(-1)).toBe('stopped 12');
+  });
+
+  it('is waited for no longer by a plugin that is starting again', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    isolator.plugin = () => guest({ fpStart: () => new Promise(() => {}) as never });
+    void manager.restart(ID).catch(() => {});
+    await vi.advanceTimersByTimeAsync(100);
+    let quit = false;
+    void beforeQuit().then(() => (quit = true));
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(quit).toBe(true);
+  });
+
+  it('is not told to another plugin under the id of the removed one', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    await settle();
+    noteGone(ID);
+    await setPluginEnabled(pluginById(ID) as PluginRecord, false);
+    await setPluginEnabled(pluginById(ID) as PluginRecord, true);
+    await manager.ensure(ID);
+    player.timePos = 50;
+    pluginPropertyChanged('time-pos');
+    await settle();
+    expect(callsOf(now(), 'fpPlayback')).toEqual([]);
+  });
+
+  it('does not come late over something else that is still opening, for a press or after an end', async () => {
+    await manager.ensure(ID);
+    noteGesture(ID);
+    beginOpen();
+    await expect(playerOf(now()).open({ key: '1', url: FILM })).rejects.toThrow('press');
+    await start();
+    playing(latest(), 12, 100);
+    forgetGestures();
+    player.eofReached = true;
+    pluginPropertyChanged('eof-reached');
+    player.eofReached = false;
+    beginOpen();
+    await expect(playerOf(now()).open({ key: '2', url: FILM })).rejects.toThrow('press');
   });
 
   it('is asked for again from its card, with the place the player has', async () => {
@@ -963,6 +1062,9 @@ it('opens the player’s catalog from its page alone, and hears nothing of what 
   closePluginSection();
   openPluginSection(ID, 'home');
   expect(still()).toBe(false);
+  // Nor does what is chosen there close this one.
+  chosen();
+  expect(pluginSection.open).not.toBeNull();
 });
 
 
