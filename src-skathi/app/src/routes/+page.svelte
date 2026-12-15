@@ -123,6 +123,7 @@
   import { initCastFollow } from '$lib/bridge.svelte';
   import { connect as connectPlugins } from '$lib/plugins/connect';
   import { initPluginPlayback } from '$lib/plugins/playback.svelte';
+  import { linkInstall, takePluginFile, takePluginLink } from '$lib/plugins/link-install.svelte';
   import { initPlugins } from '$lib/plugins/runtime.svelte';
   import { initPluginSection } from '$lib/plugins/section.svelte';
   import { initPluginSurfaces } from '$lib/plugins/surfaces.svelte';
@@ -309,6 +310,16 @@
     if (!magnet) return;
     invite.magnet = '';
     void offerLink(magnet);
+  });
+
+  // A plugin link (`frameplayer2://plugin/install?…`) only puts a question; nothing is downloaded
+  // before the viewer's press (plugins/link-install.svelte.ts).
+  $effect(() => {
+    if (invite.plugin) takePluginLink();
+  });
+  // A `.fpplugin` from the system: the consent sheet "Choose a file…" shows.
+  $effect(() => {
+    if (linkInstall.file) takePluginFile();
   });
 
   // The seekbar and the taskbar follow the TV while casting — see bridge.svelte.ts.

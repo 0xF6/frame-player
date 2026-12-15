@@ -15,10 +15,12 @@
   import { locale, t } from '$lib/i18n.svelte';
   import { consentChange, consentLines, offline, sameFile } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
+  import { hostOf } from '$lib/plugins/link-install.svelte';
   import { pluginName } from '$lib/plugins/words';
 
   interface Props {
-    ask: PluginAsk;
+    /// A link's own two questions are `PluginLinkDialog`'s.
+    ask: Exclude<PluginAsk, { kind: 'link' | 'notice' }>;
     onAnswer: (yes: boolean) => void;
   }
 
@@ -40,6 +42,9 @@
     : was ? t('plugin.ask_update_title', { name })
     : t('plugin.ask_install_title', { name }),
   );
+  /// Where a downloaded package came from. "From the catalog" is the host's word that these files are in
+  /// the signed index (`plugins/fetch.rs`), never the link's.
+  const downloaded = $derived(ask.kind === 'install' ? (ask.downloaded ?? null) : null);
   const yes = $derived(
     t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
   );
@@ -58,6 +63,14 @@
       {#if manifest.author}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
       <span data-selectable>{manifest.id}</span>
     </div>
+    {#if downloaded}
+      {#if downloaded.catalog}
+        <div class="note ok ask-from"><Glyph name="check" />{t('plugin.from_catalog', { app: APP_NAME })}</div>
+      {:else}
+        <div class="note wait ask-from"><Glyph name="warn" /><span>{t('plugin.from_link', { host: hostOf(downloaded.url) })}</span></div>
+      {/if}
+      <div class="ask-url" data-selectable>{downloaded.url}</div>
+    {/if}
     <div class="ask-body">{t('plugin.ask_code', { app: APP_NAME })}</div>
     {#if moved}<div class="note wait"><Glyph name="warn" />{t('plugin.ask_moved', { from: moved })}</div>{/if}
     {#if change}
@@ -128,6 +141,17 @@
     background: var(--card);
     color: var(--fg);
     font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .ask-from {
+    margin-bottom: 4px;
+  }
+
+  .ask-url {
+    margin-bottom: 12px;
+    color: var(--fg3);
+    font-size: 11.5px;
     overflow-wrap: anywhere;
   }
 

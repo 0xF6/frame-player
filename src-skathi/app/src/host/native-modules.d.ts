@@ -393,6 +393,21 @@ declare module 'native:plugins' {
     /** By the key a permission's `reason` names. */
     reasons: Record<string, string>;
   }
+  /** Where a plugin was installed from (`plugins::state::Source`). */
+  type Source =
+    | { kind: 'file'; name: string }
+    | { kind: 'dev'; path: string }
+    | { kind: 'link'; url: string }
+    | { kind: 'catalog'; url: string };
+  /** A package downloaded for a plugin link and looked at, not installed (`plugins::fetch::Fetched`). */
+  interface Fetched {
+    ticket: string;
+    plugin: Info;
+    installed: Info | null;
+    /** Its files are the ones the signed catalog index names for its id. */
+    catalog: boolean;
+    url: string;
+  }
   /** A plugin: its manifest and the viewer's decisions (`plugins::Info`). */
   interface Info {
     id: string;
@@ -418,7 +433,7 @@ declare module 'native:plugins' {
     origins: string[];
     level: Level;
     /** Where it was installed from; null for a folder put there by hand and for a package not installed. */
-    source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
+    source: Source | null;
     /** What its isolate's `fetch` is granted, as URLPatterns: the hosts and the origins. */
     fetch: string[];
     /** Why the folder is not a plugin that can run. */
@@ -429,6 +444,14 @@ declare module 'native:plugins' {
   export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
   /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. */
   export function install(path: string, hash: string): Promise<Info>;
+  /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). */
+  export function fetchLink(url: string, hash: string): Promise<Fetched>;
+  /** The same for an entry of the signed catalog index. */
+  export function fetchCatalog(id: string): Promise<Fetched>;
+  /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. */
+  export function installFetched(ticket: string, hash: string): Promise<Info>;
+  /** The viewer said no: the download is deleted. */
+  export function forgetFetched(ticket: string): Promise<void>;
   /** Runs a plugin from its author's folder, switched on (developer mode). */
   export function devFolder(path: string): Promise<Info>;
   /** Switches a plugin on, approving the files `hash` names, or off. */

@@ -1,0 +1,74 @@
+<script lang="ts">
+  /// The questions of a plugin link (`plugins/link-install.svelte.ts`): "A link asks to install a
+  /// plugin", put before anything is downloaded, and what became of it when it did not end in the
+  /// consent sheet.
+  ///
+  /// **Neither answer is the default button**, as in `PluginAskDialog`: a page can fire the link without a
+  /// click, and a keystroke meant for something else must not be the yes.
+  import Dialog from '$lib/components/Dialog.svelte';
+  import Glyph from '$lib/components/start/Glyph.svelte';
+  import { APP_NAME } from '$lib/app-name';
+  import { t } from '$lib/i18n.svelte';
+  import { hostOf } from '$lib/plugins/link-install.svelte';
+  import type { PluginAsk } from '$lib/plugins/runtime.svelte';
+
+  interface Props {
+    ask: Extract<PluginAsk, { kind: 'link' | 'notice' }>;
+    onAnswer: (yes: boolean) => void;
+  }
+
+  let { ask, onAnswer }: Props = $props();
+
+  const link = $derived(ask.kind === 'link' ? ask.link : null);
+</script>
+
+{#if link}
+  <Dialog title={t('plugin.link_title')} variant="link" onclose={() => onAnswer(false)}>
+    {#if link.kind === 'catalog'}
+      <div class="ask-body">{t('plugin.link_catalog', { id: link.id, app: APP_NAME })}</div>
+    {:else}
+      <div class="ask-body">{t('plugin.link_url', { host: hostOf(link.url) })}</div>
+      <div class="ask-address" data-selectable>{link.url}</div>
+      <div class="note wait"><Glyph name="warn" />{t('plugin.link_unreviewed', { app: APP_NAME })}</div>
+    {/if}
+    <div class="ask-body ask-last">{t('plugin.link_nothing_yet')}</div>
+    {#snippet footer()}
+      <button class="btn-fill" onclick={() => onAnswer(false)}>{t('plugin.cancel')}</button>
+      <span class="dlg-space"></span>
+      <button class="btn-outline" onclick={() => onAnswer(true)}>{t('plugin.link_look')}</button>
+    {/snippet}
+  </Dialog>
+{:else if ask.kind === 'notice'}
+  <Dialog title={t('plugin.link_failed_title')} variant="link" onclose={() => onAnswer(false)}>
+    <div class="ask-body ask-last" data-selectable>{ask.message}</div>
+    {#snippet footer()}
+      <span class="dlg-space"></span>
+      <button class="btn-outline" onclick={() => onAnswer(false)}>{t('plugin.close')}</button>
+    {/snippet}
+  </Dialog>
+{/if}
+
+<style>
+  .ask-body {
+    margin-bottom: 12px;
+    color: var(--fg2);
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+
+  .ask-body.ask-last {
+    margin-bottom: 0;
+    color: var(--fg3);
+    font-size: 12.5px;
+  }
+
+  .ask-address {
+    margin-bottom: 12px;
+    padding: 9px 12px;
+    border-radius: var(--r1);
+    background: var(--card);
+    color: var(--fg);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+  }
+</style>

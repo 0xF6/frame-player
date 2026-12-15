@@ -1,0 +1,108 @@
+/**
+ * A plugin offered by a link (`frameplayer2://plugin/install?…`, read by `pluginLinkFrom`): two
+ * questions, and nothing fetched before the first is answered.
+ *
+ * 1. **The link only raises a question** — "A link asks to install a plugin from <host>" — with no
+ *    default button. A web page can fire the scheme without a click once the browser was told to allow
+ *    it always, so the link itself downloads nothing and reaches no server.
+ * 2. After "Look at it" the host downloads the package (HTTPS, public addresses only, at most 16 MiB)
+ *    and refuses it unless its files are the ones the link's hash, or the signed catalog index, names
+ *    (`plugins/fetch.rs`). Then the consent sheet a file gets, with where it came from: "From the Frame
+ *    Player catalog" only when the host found these very files in the signed index.
+ *
+ * A `.fpplugin` from the system (`setAsidePackages`) skips the first question: opening a file is the
+ * viewer's own act. Its sheet is the one Settings shows for "Choose a file…".
+ *
+ * Installed switched off, by the hash the viewer was shown. Refused: a link while a question is up, one
+ * soon after a no and more than a few a minute (`LinkLimit`); in a window that runs no plugins; and by the
+ * host, an older version than the one installed and a plugin in developer mode.
+ */
+import { openSettingsAt } from '$lib/overlays.svelte';
+import { invite, type PluginLink } from '$lib/sync/link.svelte';
+
+import { LinkLimit } from './link-limit';
+import { askAboutLink, installFromLink, installPlugin, plugins, refreshPlugins, tellAboutLink, type Installed } from './runtime.svelte';
+
+class LinkInstall {
+  /// While a link's package is being downloaded: the host it comes from ('' for the catalog). The
+  /// page shows it until the sheet is up.
+  fetching = $state<string | null>(null);
+  /// A `.fpplugin` the system handed the player (a double-click, Open With, a drop), waiting for the
+  /// page: at a cold start it arrives before plugins are read.
+  file = $state<string | null>(null);
+}
+
+export const linkInstall = new LinkInstall();
+
+const limit = new LinkLimit();
+
+/** The host of an address, for the question; the address itself is shown beside it. */
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** Puts a link's questions, or drops the link (see the top of this file). */
+export async function offerPluginLink(link: PluginLink): Promise<void> {
+  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null) return;
+  if (!limit.take()) return;
+  let declined = true;
+  try {
+    if (!(await askAboutLink(link))) return;
+    if (!plugins.loaded) await refreshPlugins();
+    linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
+    const ended = await installFromLink(link);
+    linkInstall.fetching = null;
+    if (ended === 'failed') {
+      declined = false;
+      if (plugins.error) await tellAboutLink(plugins.error);
+      return;
+    }
+    declined = ended === 'declined';
+    afterwards(ended);
+  } finally {
+    linkInstall.fetching = null;
+    limit.done(declined);
+  }
+}
+
+/** The page's standing effect: a link that arrived is taken and offered once. */
+export function takePluginLink(): void {
+  const link = invite.plugin;
+  if (!link) return;
+  invite.plugin = null;
+  void offerPluginLink(link);
+}
+
+/** Installed switched off: the list is where it is switched on. */
+function afterwards(ended: Installed): void {
+  if (ended === 'installed') openSettingsAt('plugins');
+}
+
+/** Whether a path is a plugin package rather than something to play. */
+export const isPluginPackage = (path: string): boolean => /\.fpplugin$/i.test(path);
+
+/**
+ * Files from the system, the packages taken aside: the last of them waits for its sheet, and what is
+ * left is for the player to open.
+ */
+export function setAsidePackages(paths: readonly string[]): string[] {
+  const package_ = paths.findLast(isPluginPackage);
+  if (package_) linkInstall.file = package_;
+  return paths.filter((path) => !isPluginPackage(path));
+}
+
+/** The page's standing effect: a package from the system gets the sheet, once. */
+export function takePluginFile(): void {
+  const path = linkInstall.file;
+  if (!path) return;
+  linkInstall.file = null;
+  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null) return;
+  void installPlugin(path).then(async (ended) => {
+    if (ended === 'failed' && plugins.error) await tellAboutLink(plugins.error);
+    afterwards(ended);
+  });
+}

@@ -32,7 +32,7 @@ export interface HostInfo {
   approved: boolean;
   origins: string[];
   level: 'vm' | 'process';
-  source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
+  source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | { kind: 'link' | 'catalog'; url: string } | null;
   error: string | null;
 }
 
@@ -49,6 +49,10 @@ function localesOf(labels: Record<string, HostLabels>): Locales {
   }
   return out;
 }
+
+/** What "Installed from" says: a file's name, a developer's folder, the address a link or the catalog downloaded it from. */
+const fromOf = (source: NonNullable<HostInfo['source']>): string =>
+  source.kind === 'file' ? source.name : source.kind === 'dev' ? source.path : source.url;
 
 export function recordOf(info: HostInfo): PluginRecord {
   // Nothing is said to be granted for files nobody approved yet: the consent sheet asks about those.
@@ -76,7 +80,7 @@ export function recordOf(info: HostInfo): PluginRecord {
     origins: info.origins,
     ...(refused.length ? { refused } : {}),
     ...(info.error ? { problem: info.error } : {}),
-    ...(info.source ? { from: info.source.kind === 'file' ? info.source.name : info.source.path } : {}),
+    ...(info.source ? { from: fromOf(info.source) } : {}),
     ...(info.source?.kind === 'dev' ? { dev: true } : {}),
   };
 }

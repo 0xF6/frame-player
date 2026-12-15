@@ -22,7 +22,8 @@ vi.mock('$lib/player.svelte', async (orig) => ({
 vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/osd.svelte')>()), showOsd: vi.fn((...args: unknown[]) => void said.push(args)) }));
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
 // It imports a component of Skathi's, which Node does not have.
-vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null }));
+vi.mock('$lib/overlays.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/overlays.svelte')>()), openSettingsAt: vi.fn() }));
+vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null, playerMinimized: () => false, restorePlayer: () => {} }));
 const commands: string[] = [];
 vi.mock('$host/mpv', async (orig) => ({ ...(await orig<typeof import('$host/mpv')>()), command: vi.fn(async (name: string) => void commands.push(name)) }));
 const raised: { title: string }[] = [];
@@ -49,6 +50,7 @@ import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions 
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
 import { noteGone, openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
+import { linkInstall, offerPluginLink } from './link-install.svelte';
 import type { Manifest, PluginRecord } from './types';
 
 const ID = 'org.example.shelf';
@@ -98,7 +100,12 @@ const host: PluginHost = {
   refusals: async () => [],
   blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
+  fetchLink: async (url) => ({ ticket: 't-link', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
+  fetchCatalog: async () => ({ ticket: 't-catalog', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: 'https://plugins.example.com/shelf-2.0.0.fpplugin' }),
+  installFetched: (_, hash) => host.install('', hash),
+  forgetFetched: async (ticket) => void forgotten.push(ticket),
 };
+const forgotten: string[] = [];
 
 /** `work` while this function of the host's fails. */
 async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin', work: () => Promise<void>): Promise<void> {
@@ -415,6 +422,79 @@ describe('installing', () => {
     expect(ownRecordOf(`plugin://${ID}/_/1`)).toBeNull();
     expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i) as string)).join()).not.toContain('org.example.shelf');
     expect(plugins.list).toHaveLength(0);
+  });
+});
+
+describe('a plugin link', () => {
+  const hash = `sha256:${'ab'.repeat(32)}`;
+  const url = 'https://plugins.example.com/releases/shelf-2.0.0.fpplugin';
+  // The limit's clock goes on from one test to the next: each starts minutes after the last.
+  let clock = Date.UTC(2026, 0, 1);
+  beforeEach(() => {
+    forgotten.length = 0;
+    vi.setSystemTime((clock += 10 * 60_000));
+  });
+
+  it('only asks, and fetches nothing, until the viewer says yes', async () => {
+    const fetch = vi.spyOn(host, 'fetchLink');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    expect(plugins.ask).toEqual({ kind: 'link', link: { kind: 'url', url, hash } });
+    expect(fetch).not.toHaveBeenCalled();
+    answerPluginAsk(true);
+    await settle();
+    expect(fetch).toHaveBeenCalledWith(url, hash);
+    // The sheet a file gets, saying where it came from: a link, not the catalog.
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: false, url } });
+    expect(linkInstall.fetching).toBe('plugins.example.com');
+    answerPluginAsk(true);
+    await work;
+    expect(pluginById(ID)).toMatchObject({ hash: 'h2' });
+    expect(linkInstall.fetching).toBeNull();
+    fetch.mockRestore();
+  });
+
+  it('is the catalog’s only by the host’s word, and a no lets the download go', async () => {
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog', id: ID } });
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true } });
+    answerPluginAsk(false);
+    await work;
+    expect(forgotten).toEqual(['t-catalog']);
+    expect(pluginById(ID)?.hash).toBe('h1');
+  });
+
+  it('drops a second link while the first is asked, and is quiet for a while after a no', async () => {
+    const first = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    await offerPluginLink({ kind: 'url', url, hash });
+    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog' } });
+    answerPluginAsk(false);
+    await first;
+    await offerPluginLink({ kind: 'url', url, hash });
+    expect(plugins.ask).toBeNull();
+    vi.advanceTimersByTime(10_000);
+    const later = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    expect(plugins.ask?.kind).toBe('link');
+    answerPluginAsk(false);
+    await later;
+  });
+
+  it('says why when the host refused the download', async () => {
+    const fetch = vi.spyOn(host, 'fetchLink').mockRejectedValueOnce(new Error('the file is not the one the link promised: its hash is another'));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask).toEqual({ kind: 'notice', message: 'the file is not the one the link promised: its hash is another' });
+    answerPluginAsk(false);
+    await work;
+    expect(pluginById(ID)?.hash).toBe('h1');
+    fetch.mockRestore();
   });
 });
 

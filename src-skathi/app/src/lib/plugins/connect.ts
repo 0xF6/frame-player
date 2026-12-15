@@ -1,14 +1,27 @@
 /** Hands the plugin system what it stands on (`seam.ts`). Imported once, by the page. */
 import { createIsolate, pluginLevelSupport } from '$host/isolator';
 import {
-  blankPluginLog, devPluginFolder, grantPluginOrigin, inspectPlugin, installPlugin, listPlugins, pluginCode, pluginFilmCookies, pluginFilmProxy,
-  pluginPictures, pluginRefusals, removePlugin,
-  revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
+  blankPluginLog, devPluginFolder, fetchCatalogPlugin, fetchPluginLink, forgetFetchedPlugin, grantPluginOrigin, inspectPlugin, installFetchedPlugin,
+  installPlugin, listPlugins, pluginCode, pluginFilmCookies, pluginFilmProxy, pluginPictures, pluginRefusals, removePlugin,
+  revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission, type PluginFetched,
 } from '$host/plugins';
 
 import { codeOf, recordOf } from './host-shape';
-import { connectPlugins } from './seam';
+import { connectPlugins, type FetchedPackage } from './seam';
 import { mountSurface } from './ui/mount';
+
+/** A download as the page's inspection: the same shape `inspect` gives for a file, "from" its address. */
+function fetchedOf(fetched: PluginFetched): FetchedPackage {
+  const { plugin, installed } = fetched;
+  if (plugin.error) throw plugin.error;
+  const { manifest, locales, hash } = recordOf(plugin);
+  return {
+    ticket: fetched.ticket,
+    inspection: { manifest, locales, hash, from: fetched.url, installed: installed && recordOf(installed) },
+    catalog: fetched.catalog === true,
+    url: fetched.url,
+  };
+}
 
 export function connect(): void {
   const runs = pluginLevelSupport('vm').available || pluginLevelSupport('process').available;
@@ -36,6 +49,10 @@ export function connect(): void {
       refusals: pluginRefusals,
       blankLog: blankPluginLog,
       devFolder: async (path) => recordOf(await devPluginFolder(path)),
+      fetchLink: async (url, hash) => fetchedOf(await fetchPluginLink(url, hash)),
+      fetchCatalog: async (id) => fetchedOf(await fetchCatalogPlugin(id)),
+      installFetched: async (ticket, hash) => recordOf(await installFetchedPlugin(ticket, hash)),
+      forgetFetched: forgetFetchedPlugin,
     },
     isolator: runs ? { create: createIsolate, supports: pluginLevelSupport } : null,
     mountSurface,

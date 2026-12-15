@@ -43,6 +43,22 @@ export interface PluginHost {
   blankLog(values: string[], url: string): Promise<void>;
   /** Installs a folder in place, for whoever is writing the plugin in it. */
   devFolder(path: string): Promise<unknown>;
+  /** A link's package, downloaded after the viewer's press and checked against its hash. */
+  fetchLink(url: string, hash: string): Promise<FetchedPackage>;
+  /** An entry of the signed catalog index, downloaded and checked against the index. */
+  fetchCatalog(id: string): Promise<FetchedPackage>;
+  installFetched(ticket: string, hash: string): Promise<unknown>;
+  forgetFetched(ticket: string): Promise<void>;
+}
+
+/** A package downloaded for a link, looked at and not installed. */
+export interface FetchedPackage {
+  ticket: string;
+  /** What `inspect` answers for a file. */
+  inspection: unknown;
+  /** Its files are the ones the signed catalog index names for its id: the host's word, never the link's. */
+  catalog: boolean;
+  url: string;
 }
 
 // ---- skathi:isolator ----
