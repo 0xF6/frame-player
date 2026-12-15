@@ -383,6 +383,38 @@ fn a_seek_away_from_the_end_is_not_the_end() {
     assert_eq!((state, time), ("paused", 50.0));
 }
 
+/// An open waiting for its turn behind a replace when the viewer disconnects: it opens nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_waiting_behind_a_replace_is_ended_by_a_disconnect() {
+    let dir = scratch("airplay-queued-open");
+    let (old, new) = (dir.join("old.mp4"), dir.join("new.mp4"));
+    blob(&old, 100);
+    blob(&new, 100);
+    let cast = CastService::with_cache(dir.join("cache"));
+    let fake = Arc::new(Fake::default());
+    let mut airplay = AirPlay::new(fake.clone());
+    airplay.swap_pause = Duration::from_millis(400);
+    let airplay = Arc::new(airplay);
+    airplay.open(&cast, old.to_string_lossy().into_owned(), 0.0, false, None).await.unwrap();
+    let replacing = {
+        let (airplay, cast, path) = (airplay.clone(), cast.clone(), old.to_string_lossy().into_owned());
+        tokio::spawn(async move { airplay.replace(&cast, path, 10.0, false, true).await })
+    };
+    crate::cast::tests::wait_for("the item away", 5, || fake.calls.lock().unwrap().iter().any(|c| c == "item away")).await;
+    let opening = {
+        let (airplay, cast, path) = (airplay.clone(), cast.clone(), new.to_string_lossy().into_owned());
+        tokio::spawn(async move { airplay.open(&cast, path, 0.0, false, None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    airplay.disconnect(&cast);
+    assert_eq!(opening.await.unwrap().unwrap_err(), "not connected");
+    let _ = replacing.await;
+    assert!(!fake.calls().iter().any(|c| c.starts_with("open new.mp4")));
+    assert_eq!(airplay.status(&cast).state, "idle");
+    assert!(crate::cast::served_url_for_tests(&cast).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A second open whose file is gone ends the session it replaced: nothing of it stays live.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_open_that_fails_leaves_no_session() {

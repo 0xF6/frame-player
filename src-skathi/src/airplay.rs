@@ -300,8 +300,13 @@ impl<B: Backend> AirPlay<B> {
     }
 
     pub async fn open(&self, cast: &Arc<CastService>, path: String, position: f64, hidden: bool, anchor: Option<Anchor>) -> Result<(), String> {
-        let _turn = self.turn.lock().await;
+        // The disconnects counted from when the open was asked for, not from when its turn came: a
+        // disconnect while it waited behind a replace is one it must not outlive.
         let ends = self.ends.load(std::sync::atomic::Ordering::SeqCst);
+        let _turn = self.turn.lock().await;
+        if self.ends.load(std::sync::atomic::Ordering::SeqCst) != ends {
+            return Err("not connected".into());
+        }
         // One session: whatever an earlier one left goes before this one's file is registered.
         let was_live = self.shared(|s| s.live);
         if was_live {
