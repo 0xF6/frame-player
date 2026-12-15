@@ -1075,9 +1075,12 @@ async fn a_picture_cast_cannot_decode_is_converted_while_it_plays() {
     // Past the film's end there is nothing to wait for.
     let past = fetch("GET", &format!("{root}seg00008.ts"), None, &[]).await;
     assert_eq!(past.status, 503);
+    // A reading, not a pace: a loaded or slow machine may convert slower than real time. The runs
+    // report it every half second and at their end, so on a slow machine the run that made the
+    // segment behind may not have said it yet: it is waited for, not assumed.
+    wait_for("a speed reading", 10, || convert::status(&service).speed != 0.0).await;
     let st = convert::status(&service);
     assert_eq!(st.info.as_ref().map(|i| i.encoder), Some(encoder));
-    // A reading, not a pace: a loaded or slow machine may convert slower than real time.
     assert!(st.speed.is_finite() && st.speed > 0.0, "{}", st.speed);
 
     // The end of the session ends the encoder and takes its files.

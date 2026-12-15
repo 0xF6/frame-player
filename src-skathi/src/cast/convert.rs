@@ -936,8 +936,13 @@ impl Conversion {
                     break;
                 }
                 if let Some(v) = line.strip_prefix("speed=") {
+                    // Only once this run has put something out (`out_time_us` comes first in each
+                    // block): before that ffmpeg reports `0x` (nothing over the time so far), which is
+                    // not a pace, and would replace the last run's real one with a zero.
                     if let Ok(speed) = v.trim().trim_end_matches('x').parse::<f64>() {
-                        run.speed = speed;
+                        if run.encoded {
+                            run.speed = speed;
+                        }
                     }
                 } else if let Some(v) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
                     // `out_time_ms` is microseconds too (a known quirk).
