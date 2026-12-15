@@ -1560,11 +1560,15 @@ viewer by itself here:
   runtime, which the player does not ship. So the scope is Blu-ray (HDMV) and `.iso` images of it; DVD menus stay
   out unless the licence decision of the sets changes (docs/rules/build-and-release.md). Each set adds libbluray
   to its build (neither has it today) and to `licenses/v2.json`.
+- **A Blu-ray has menus only in menu mode.** mpv gives a `bd://` disc navigation only when playback started in its
+  menu (`disc-menu=yes`, or a `bd://menu` path); a plain `bd://` plays the longest title and `discnav` does nothing.
+  So a disc or an image is opened in menu mode, and everything below depends on it.
 - **The page is on top of the picture.** mpv's mouse bindings for a menu never see a click: the page has to send
-  `discnav mouse_move x y` / `discnav mouse x y` itself, in the picture's own coordinates (the same mapping the
-  picture's crop and pan use), and the arrows, Enter and Escape as `discnav up|down|left|right|select|menu` while
-  `disc-menu-active` is true, ahead of the hotkey table. The control bar has to say that a menu is up and give a way
-  back to it (the title menu, the popup menu).
+  `discnav mouse-move x y` and `discnav mouse-click x y` itself, `x` and `y` normalised to 0..1 over the source
+  picture (top left 0,0; the same mapping the picture's crop and pan use), and the arrows, Enter and Escape (and
+  Backspace) as `discnav up|down|left|right|select|prev` while `disc-menu-active` is true, ahead of the hotkey table:
+  mpv's own `{discnav}` section, which binds the same, is never reached. The control bar has to say that a menu is up
+  and give a way back to it (`discnav menu`, the root menu; `discnav popup`, the Blu-ray popup menu).
 - **Opening one.** `.iso` in the open dialogs, the file types, drag and drop and the start screen's history; a
   folder holding `BDMV/` opened as a disc. The seekbar and chapters of a disc title, and what the preview core
   (V2-12) does with a disc, are to be checked.

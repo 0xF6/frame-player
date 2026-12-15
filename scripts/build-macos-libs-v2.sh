@@ -160,6 +160,11 @@ meson_common=(
 # fetch NAME URL SHA256 — downloads once, refuses a file that does not match.
 fetch() {
   local name="$1" url="$2" sum="$3" f="$dl/$1"
+  # A file kept from a run with another pin (the archive names carry no version) is
+  # downloaded again; only a fresh download that does not match stops the build.
+  if [ -f "$f" ] && [ "$(shasum -a 256 "$f" | cut -c1-64)" != "$sum" ]; then
+    rm -f "$f"
+  fi
   if [ ! -f "$f" ]; then
     curl -fsSL --retry 3 -o "$f.part" "$url"
     mv "$f.part" "$f"
