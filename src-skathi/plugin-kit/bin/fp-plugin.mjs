@@ -69,7 +69,8 @@ try {
     const out = values.out ? resolve(values.out) : join(dir, 'dist');
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, name), bytes);
-    console.log(`${here(join(out, name))}  ${size(bytes.length)}\nsha256 of its files, as the player shows it: ${hash}`);
+    // `sha256:<hex>`: the form a catalog entry and an install link carry (README, "Publishing").
+    console.log(`${here(join(out, name))}  ${size(bytes.length)}\nthe hash of its files, as the player checks it: sha256:${hash}`);
   } else {
     const out = outFolder();
     let timer;
