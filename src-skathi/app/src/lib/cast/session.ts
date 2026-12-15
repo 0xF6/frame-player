@@ -43,7 +43,7 @@ import { isPrivatePath } from '../history.svelte';
 import { t } from '../i18n.svelte';
 import { showOsd } from '../osd.svelte';
 import { displayName } from '../format';
-import { isNetworkSource, player } from '../player.svelte';
+import { isNetworkSource, player, soundOnly } from '../player.svelte';
 import { suspendThumbs } from '../thumbs.svelte';
 import { IS_MAC } from '../platform';
 import { neighbour, playEntry, playlist, type PlaylistEntry } from '../playlist.svelte';
@@ -54,7 +54,17 @@ import { cannotOpenText, convertAudioIndex, convertFailureText, convertTarget } 
 import { allowConversion, conversionAllowed, convertSignature, type ConvertScope, type ConvertSignature } from './convert-memory';
 import { airplayVerdict, castVerdict, conversionLimit, resolveCastSource } from './ladder';
 import { castMode } from './prefs';
-import { dlnaSubtitle, hlsVariant, prepareForCast, prepareHls, selectedAudioParams } from './prepare';
+import {
+  copyIsPrivate,
+  dlnaSubtitle,
+  dropPrepared,
+  hlsVariant,
+  prepareForCast,
+  prepareHls,
+  prepareSound,
+  recordPrepared,
+  selectedAudioParams,
+} from './prepare';
 import { noteConversion, noteMime, noteRefusal, noteSession } from './record';
 import { AIRPLAY_DEVICE, cast, session, type Anchor, type CastStatusMsg, type TvDevice, type Transport } from './state.svelte';
 
@@ -108,6 +118,9 @@ export async function castCurrentFile(
   if (!keep && !opts.forceTransport) fellBack = false;
   if (device.airplay) return castOverAirPlay(null, keep);
   const mine = beginAttempt();
+  // The file this start is for, as the player names it: a verdict read again later plans this one,
+  // not one opened meanwhile.
+  const opened = player.filePath;
   // An end still under way would let go of this start's connection and clear what it sets.
   await endSettled();
   if (!live(mine)) return false;
@@ -165,8 +178,10 @@ export async function castCurrentFile(
     return castOverDlna(device, src, keep, mine, title);
   }
 
-  const verdict = await castVerdict(src);
-  if (!live(mine)) return false;
+  const verdict = await castVerdict(src, opened);
+  // Another file opened while the verdict waited for this one's tracks: nothing is connected yet,
+  // so the start simply stops — its verdict could be of the other file's codecs.
+  if (!live(mine) || player.filePath !== opened) return false;
   if (verdict.kind === 'refuse') {
     if (verdict.convert) {
       // Following the queue inside a conversion the viewer already accepted: the next episode is
@@ -239,24 +254,36 @@ export async function castCurrentFile(
   session.sessionHls = mode === 'hls' ? await hlsVariant() : null;
   if (!live(mine)) return false;
   let castPath = src;
-  if (session.sessionHls || verdict.kind === 'prepare') {
+  // A sound file's plan is read again for the track that goes now: the viewer may have picked
+  // another while the connection was being made, and the copy has to be of the track it describes.
+  const plan = soundOnly(player) ? await castVerdict(src, opened) : verdict;
+  if (!live(mine)) return false;
+  const sound = plan.kind === 'prepare' ? plan.sound : undefined;
+  // The mode the copy is made in, not one a newer load may install while it is made.
+  const progressive = !session.sessionHls;
+  if (session.sessionHls || plan.kind === 'prepare') {
     cast.state = 'preparing';
     try {
-      const { audioIndex, channels } = await selectedAudioParams();
-      castPath = session.sessionHls
-        ? await prepareHls(src, verdict.transcodeAudio, audioIndex, channels, session.sessionHls === 'fmp4')
-        : await prepareForCast(src, verdict.transcodeAudio, audioIndex, channels);
+      // A sound copy is of the track its plan was made for, with nothing awaited in between.
+      if (sound && !session.sessionHls) castPath = await prepareSound(src, sound, plan.kind === 'prepare' ? (plan.track ?? null) : null);
+      else {
+        const { audioIndex, channels } = await selectedAudioParams();
+        castPath = session.sessionHls
+          ? await prepareHls(src, verdict.transcodeAudio, audioIndex, channels, session.sessionHls === 'fmp4')
+          : await prepareForCast(src, verdict.transcodeAudio, audioIndex, channels);
+      }
     } catch (e) {
       console.warn('cast prepare failed:', e);
       // Canceled by an endCast from elsewhere — that path already spoke.
       if (live(mine)) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
       return false;
     }
-    if (!live(mine)) return false;
-    if (!session.sessionHls) {
-      session.preparedPath = castPath;
-      session.preparedHidden = hidden;
+    if (!live(mine)) {
+      // Made for a load that is gone: nothing else will forget a private copy.
+      if (progressive && castPath !== src) dropPrepared(castPath, hidden);
+      return false;
     }
+    if (progressive) recordPrepared(castPath, hidden);
   }
 
   // The remote takes over: local playback stands down but keeps the file, so
@@ -273,7 +300,7 @@ export async function castCurrentFile(
       path: castPath,
       position: player.timePos,
       title: hidden ? null : title,
-      hidden,
+      hidden: copyIsPrivate(castPath, hidden),
       hls: session.sessionHls,
     });
   } catch (e) {
@@ -584,8 +611,9 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
     showOsd(t('cast.local_only'));
     return false;
   }
-  const verdict = await airplayVerdict(src);
-  if (!live(mine)) return false;
+  const verdict = await airplayVerdict(src, path);
+  // Another file opened while the verdict waited for this one's tracks: the start stops there.
+  if (!live(mine) || player.filePath !== path) return false;
   if (verdict.kind === 'refuse') {
     showOsd(verdict.reason);
     return false;
@@ -617,8 +645,10 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
   session.airplayKind = pictureKind(player.videoW, player.videoH, player.sourceTransfer);
   // HLS where it buys tracks or subtitles and the receiver is not known to
   // refuse this kind of picture; the copy otherwise (see airplay-choice.ts).
-  const worth = hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
-  const hls = wantsHls(airplayMode(), worth, airplayRefusals(), session.airplayReceiver, session.airplayKind);
+  // A sound file goes as its own copy or as it is: a rendition is cut against a picture.
+  const worth = !soundOnly(player) && hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
+  // Not even when the viewer asked for tracks: the rendition maps a picture a sound file does not have.
+  const hls = !soundOnly(player) && wantsHls(airplayMode(), worth, airplayRefusals(), session.airplayReceiver, session.airplayKind);
   // Going to the copy because this receiver refused this kind before is the
   // same loss as the fallback, and is said the same way.
   cast.notice = !hls && worth && airplayMode() === 'auto' ? t('cast.airplay_original_note') : null;
@@ -631,24 +661,24 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
       if (cast.active && live(mine)) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
       return false;
     }
-    if (!cast.active || !live(mine)) return false;
-    if (!hls) {
-      session.preparedPath = castPath;
-      session.preparedHidden = hidden;
+    if (!cast.active || !live(mine)) {
+      if (!hls && castPath !== src) dropPrepared(castPath, hidden);
+      return false;
     }
+    if (!hls) recordPrepared(castPath, hidden);
     if (!keep) cast.state = 'connecting';
   }
 
   try {
     if (keep) {
-      await airplayReplace({ path: castPath, position: player.timePos, hidden });
+      await airplayReplace({ path: castPath, position: player.timePos, hidden: copyIsPrivate(castPath, hidden) });
       if (!live(mine)) return false;
       session.loadStartedAt = Date.now();
     } else {
       // Up until the television takes over — replaced by "playing on" from
       // the poll, or by whatever ends the session.
       showOsd(t('cast.airplay_pick'), { sticky: true });
-      await airplayOpen({ path: castPath, position: player.timePos, hidden, anchor });
+      await airplayOpen({ path: castPath, position: player.timePos, hidden: copyIsPrivate(castPath, hidden), anchor });
     }
     if (!live(mine)) return false;
     if (session.airplayHls) await airplaySelect(airplaySelection());

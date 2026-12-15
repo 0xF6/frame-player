@@ -4,7 +4,7 @@
  * plays. The pure decisions behind it are in airplay-choice.ts.
  */
 
-import { airplayHlsPrepare, airplayReplace, airplaySelect, castForgetPrepared, castPrepareTracks } from '$host/cast';
+import { airplayHlsPrepare, airplayReplace, airplaySelect, castPrepareTracks } from '$host/cast';
 import { getProperty } from '$host/mpv';
 
 import {
@@ -18,11 +18,12 @@ import {
 import { isPrivatePath } from '../history.svelte';
 import { t } from '../i18n.svelte';
 import { showOsd } from '../osd.svelte';
-import { player, type Track } from '../player.svelte';
+import { player, soundOnly, type Track } from '../player.svelte';
 import { endCast } from './handback';
 import { airplayVerdict } from './ladder';
 import { castCacheCapGb } from './prefs';
-import { withPrepareProgress } from './prepare';
+import { copyIsPrivate, dropPrepared, holdLoading, inLoadOrder, prepareSound, recordPrepared, withPrepareProgress } from './prepare';
+import { soundCopy, soundEncode } from './sound';
 import { cast, session } from './state.svelte';
 
 /**
@@ -60,6 +61,18 @@ export function airplayAudioSource(track: Track, audioTracks: Track[]): TrackSou
  */
 export async function prepareAirPlayCopy(src: string, track?: Track): Promise<string> {
   const audio = track ?? player.audioTracks.find((tr) => tr.selected) ?? player.audioTracks[0];
+  // A sound file: its track alone, in a container AVFoundation opens (`sound.ts`), never the film's
+  // copy, which needs a picture to carry.
+  // A list still left from the previous file names none of this one's tracks: nothing is taken from
+  // it, and the file's own first stream is re-encoded.
+  if (soundOnly(player)) {
+    const sound = track ?? (player.tracksOf === player.filePath ? audio : undefined);
+    if (sound) return prepareSound(src, soundCopy(sound.codec ?? '', 'airplay', sound.sampleRate ?? 0), sound);
+    // With no track, the decoder's codec may be of a track other than the first: a guess that only
+    // chooses lossless or not for a re-encode, never a copy (`soundEncode`).
+    const guess = (await getProperty('audio-codec-name', 'string').catch(() => null)) ?? '';
+    return prepareSound(src, soundEncode(guess, 'airplay'), null);
+  }
   const source = audio ? airplayAudioSource(audio, player.audioTracks) : null;
   const video = (await getProperty('video-format', 'string').catch(() => null)) ?? '';
   const args = {
@@ -165,21 +178,47 @@ export async function airplayFallback(known: boolean): Promise<void> {
   cast.airplayTracks = false;
   cast.notice = t('cast.airplay_original_note');
   showOsd(t('cast.airplay_hls_fallback'), { sticky: true });
+  // The session this fallback belongs to: a queue move made while it worked owns the route and its
+  // record, and this one's result — or its failure — is let go rather than put over them.
+  const mine = session.attempt;
+  // The fallback replaces what the receiver plays, as a track switch does, and takes its place in
+  // their order: a switch picked while the copy is made goes over it, never under it.
+  const turn = ++session.switchSeq;
   try {
     const verdict = await airplayVerdict(src);
     const hidden = isPrivatePath(src);
     const path = verdict.kind === 'prepare' || airplayNeedsCopy() ? await prepareAirPlayCopy(src) : src;
-    if (!cast.active) return;
-    await airplayReplace({ path, position: cast.time, hidden, fresh: true });
-    if (path !== src) {
-      session.preparedPath = path;
-      session.preparedHidden = hidden;
+    if (!cast.active || session.attempt !== mine || session.switchSeq !== turn) {
+      if (path !== src) dropPrepared(path, hidden);
+      return;
     }
+    const release = path !== src ? holdLoading(path) : () => {};
+    let loaded: boolean;
+    try {
+      loaded = await inLoadOrder(async () => {
+        if (!cast.active || session.attempt !== mine || session.switchSeq !== turn) return false;
+        await airplayReplace({ path, position: cast.time, hidden: copyIsPrivate(path, hidden), fresh: true });
+        return true;
+      });
+    } catch (e) {
+      release();
+      // Refused or cut off: the copy is nobody's yet, so it is let go here or it outlives the session.
+      if (path !== src && path !== session.preparedPath) dropPrepared(path, hidden);
+      throw e;
+    }
+    release();
+    // Overtaken while it waited for its turn, or replaced since by another session: its record stays.
+    if (!loaded || session.attempt !== mine || session.switchLoaded > turn) {
+      if (path !== src) dropPrepared(path, hidden);
+      return;
+    }
+    session.switchLoaded = turn;
+    if (path !== src) recordPrepared(path, hidden);
     session.loadStartedAt = Date.now();
     showOsd(t('cast.airplay_hls_fallback'));
   } catch (e) {
     console.warn('airplay fallback failed:', e);
-    if (cast.active) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: true });
+    if (cast.active && session.attempt === mine) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: true });
   }
 }
 
@@ -213,15 +252,37 @@ export async function airplaySwitch(over: { audio?: Track; sub?: Track | null })
       showOsd(t('cast.airplay_no_subs'));
       return;
     }
+    // The session this switch belongs to: one that ended or was replaced (the queue moved on, a new
+    // start) while the copy was made gets nothing of it, and a private copy is let go.
+    const mine = session.attempt;
+    const turn = ++session.switchSeq;
+    const overtaken = () => !cast.active || session.attempt !== mine || session.switchSeq !== turn;
     const prepared = await prepareAirPlayCopy(src, over.audio);
-    if (!cast.active) return;
-    await airplayReplace({ path: prepared, position: cast.time, hidden });
-    const previous = session.preparedPath;
-    session.preparedPath = prepared;
-    session.preparedHidden = hidden;
-    if (hidden && previous && previous !== prepared) {
-      void castForgetPrepared({ path: previous }).catch(() => {});
+    if (overtaken()) {
+      dropPrepared(prepared, hidden);
+      return;
     }
+    const release = holdLoading(prepared);
+    let loaded: boolean;
+    try {
+      loaded = await inLoadOrder(async () => {
+        if (overtaken()) return false;
+        await airplayReplace({ path: prepared, position: cast.time, hidden: copyIsPrivate(prepared, hidden) });
+        return true;
+      });
+    } catch (e) {
+      release();
+      if (prepared !== session.preparedPath) dropPrepared(prepared, hidden);
+      throw e;
+    }
+    release();
+    // A newer switch still preparing does not count: until it replaces this, this copy is served.
+    if (!loaded || !cast.active || session.attempt !== mine || session.switchLoaded > turn) {
+      dropPrepared(prepared, hidden);
+      return;
+    }
+    session.switchLoaded = turn;
+    recordPrepared(prepared, hidden);
     showOsd(label);
   } catch (e) {
     console.warn('airplay track switch failed:', e);

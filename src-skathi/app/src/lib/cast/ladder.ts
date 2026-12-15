@@ -10,11 +10,12 @@ import { getProperty } from '$host/mpv';
 import { AIRPLAY_AUDIO_COPY, airplayMode, hlsWorthIt, tracksPlan } from '../airplay-choice';
 import { hasPrivateInside } from '../history.svelte';
 import { t } from '../i18n.svelte';
-import { isNetworkSource, player } from '../player.svelte';
+import { isNetworkSource, player, soundOnly } from '../player.svelte';
 import { IS_MAC } from '../platform';
 import { parseTorrentUrl } from '../source';
 import { codecName, pictureLimit, type PictureLimit } from './conversion';
 import { extensionOf } from './devices';
+import { soundCopy, soundEncode, soundPlan, type SoundReceiver } from './sound';
 import { cast, type CastVerdict } from './state.svelte';
 
 /// Containers the receiver takes as-is over HTTP.
@@ -40,10 +41,12 @@ export const CAST_AUDIO_COPY = ['aac', 'mp3', 'opus', 'vorbis', 'flac', 'ac3', '
  * (it is playing this same content); the container comes from the resolved
  * source path.
  */
-export async function castVerdict(src: string): Promise<CastVerdict> {
+export async function castVerdict(src: string, opened: string | null = player.filePath): Promise<CastVerdict> {
+  const file = await tracksArrived(opened);
   const ext = src.split('.').pop()?.toLowerCase() ?? '';
-  const video = (await getProperty('video-format', 'string').catch(() => null)) ?? '';
   const audio = (await getProperty('audio-codec-name', 'string').catch(() => null)) ?? '';
+  if (soundOnly(player)) return soundVerdict(audio, ext, 'cast', file);
+  const video = (await getProperty('video-format', 'string').catch(() => null)) ?? '';
   if (video && !CAST_VIDEO.includes(video)) {
     // The one refusal the conversion rung answers: the picture is re-encoded on this machine
     // while it plays — when it is a picture the rung takes (up to 1080p, SDR, 8-bit).
@@ -59,6 +62,55 @@ export async function castVerdict(src: string): Promise<CastVerdict> {
     return { kind: 'prepare', transcodeAudio: !audioCopy };
   }
   return { kind: 'refuse', reason: t('cast.err_format', { what: ext || '?' }) };
+}
+
+/// A file just opened is named before its tracks arrive (`soundOnly` accepts it by its name): the
+/// verdict waits for them, a short while, so it is not planned without knowing which track plays
+/// — a sound file sent as it is plays its first track, whichever mpv picked. A list that does not
+/// come in time leaves the verdict to what it can do without one (the file's first track,
+/// re-encoded where it is lossless). The wait is for the file open when it began: another opened
+/// meanwhile ends it, and nothing of that one's — its tracks or its decoder — plans this one. A
+/// caller whose work began earlier names the file it began for (`opened`: the player's, never the
+/// resolved source, which for a torrent is a path on disk).
+async function tracksArrived(file: string | null): Promise<string | null> {
+  for (let waited = 0; soundOnly(player) && player.filePath === file && player.tracksOf !== file && waited < 2000; waited += 50) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return file;
+}
+
+/**
+ * A sound file — no picture, or only a cover, which mpv lists as a video track and the film's
+ * ladder would refuse as a codec (`soundOnly`). It is never refused: what the receiver does not play
+ * as it is, it gets copied or re-encoded (`sound.ts`). The codec is the selected track's — the one
+ * the plan is carried with — else the decoder's when the track list has not said.
+ */
+function soundVerdict(decoder: string, ext: string, receiver: SoundReceiver, file: string | null): CastVerdict {
+  // The track list may still be the previous file's (`soundOnly` accepts a new one by its name
+  // before its tracks arrive), or another file may have opened while the verdict waited: then
+  // nothing is read from either, the rate is unknown, and a lossless track is re-encoded under the
+  // rate filter rather than sent at a rate nobody checked.
+  const same = player.filePath === file;
+  const ours = same && player.tracksOf === file;
+  if (!same) decoder = '';
+  const selected = ours ? player.audioTracks.find((tr) => tr.selected) : undefined;
+  const codec = selected?.codec || decoder;
+  // A receiver given the file plays its first track: any other is cut out of it, and an external one
+  // is taken from its own file (`prepareSound`).
+  const first = ours ? player.audioTracks.find((tr) => !tr.external) : undefined;
+  const another = !!selected && (selected.external || selected.id !== first?.id);
+  const rate = selected?.sampleRate ?? 0;
+  // With no list, what the decoder says is of the track mpv picked, which need not be the first —
+  // the one a copy or the receiver would take. So nothing is sent or copied on its word: the first
+  // stream is re-encoded under the rate filter (`soundEncode`), the guess only choosing lossless.
+  const sound = !ours
+    ? soundEncode(decoder, receiver)
+    : another
+      ? soundCopy(codec, receiver, rate)
+      : soundPlan(codec, ext, receiver, rate);
+  return sound
+    ? { kind: 'prepare', transcodeAudio: sound.codec !== 'copy', sound, track: selected ?? null }
+    : { kind: 'direct', transcodeAudio: false };
 }
 
 /// Whether the open picture is one the conversion rung takes, from what mpv says of it.
@@ -86,10 +138,12 @@ const AIRPLAY_DIRECT = ['mp4', 'm4v', 'mov'];
  * against a black screen with no error if the tag was `hev1`. AV1 passes as an
  * attempt; it plays only where the receiver's hardware has it.
  */
-export async function airplayVerdict(src: string): Promise<CastVerdict> {
+export async function airplayVerdict(src: string, opened: string | null = player.filePath): Promise<CastVerdict> {
+  const file = await tracksArrived(opened);
   const ext = extensionOf(src);
-  const video = (await getProperty('video-format', 'string').catch(() => null)) ?? '';
   const audio = (await getProperty('audio-codec-name', 'string').catch(() => null)) ?? '';
+  if (soundOnly(player)) return soundVerdict(audio, ext, 'airplay', file);
+  const video = (await getProperty('video-format', 'string').catch(() => null)) ?? '';
   if (video && !AIRPLAY_VIDEO.includes(video)) {
     return { kind: 'refuse', reason: t('cast.err_format', { what: video }) };
   }
@@ -114,7 +168,7 @@ export function airplaySummary(): string[] {
   if (verdict.kind === 'refuse') return [t('cast.sum_refuse')];
   // Tracks and subtitles mean an HLS rendition is cut first — seconds, but a
   // preparation all the same.
-  const tracks = hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
+  const tracks = !soundOnly(player) && hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
   if (airplayMode() !== 'original' && tracks) return [t('cast.sum_prepare'), t('cast.airplay_sum_tracks')];
   return verdict.kind === 'prepare' ? [t('cast.sum_prepare')] : [t('cast.sum_direct')];
 }

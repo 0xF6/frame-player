@@ -239,6 +239,187 @@ pub(super) fn tracks_key(
     format!("t{:015x}", h.finish() >> 4)
 }
 
+/// A sound file's copy: no picture to carry, so neither the MP4 with a video stream the prepare
+/// rung makes nor its E-AC-3, which is a television's sound and not a speaker's. The page decides
+/// the shape (`lib/cast/sound.ts`): the container the receiver plays (`ext`) and what goes in it —
+/// the track copied, or re-encoded to AAC, FLAC or ALAC (`codec`). What this ffmpeg cannot write
+/// is brought down to what it can (`resolve_sound`) before the shape names a file.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct SoundOut {
+    pub ext: String,
+    pub codec: String,
+    /// The track's channels: more than two get a larger AAC bitrate.
+    #[serde(default)]
+    pub channels: i64,
+}
+
+/// The rates a re-encoded sound may keep: its own when it is one of them, else the nearest — 96 kHz
+/// for anything above, the most a Cast receiver takes in FLAC. A filter rather than a rate read
+/// from the player, so the copy never depends on a reading that can fail or be of another track.
+const SOUND_RATES: &str = "aformat=sample_rates=8000|11025|12000|16000|22050|24000|32000|44100|48000|88200|96000";
+
+/// A sound copy's key: the source's, the track, the shape, and the bitrate tier the channels pick
+/// — everything the output depends on. Its own prefix, so no key of the picture's rung can be one.
+pub(super) fn sound_key(path: &std::path::Path, meta: &std::fs::Metadata, audio_index: i64, sound: &SoundOut) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "sound-v2".hash(&mut h);
+    prepare_key(path, meta, audio_index, false).hash(&mut h);
+    sound.ext.hash(&mut h);
+    sound.codec.hash(&mut h);
+    (sound.channels > 2).hash(&mut h);
+    format!("s{:015x}", h.finish() >> 4)
+}
+
+/// What this ffmpeg can write, of what a sound copy may ask for. Version 2's Windows build carries a
+/// trimmed list of encoders and muxers (`build-windows-libs.ps1`), the macOS one all of them.
+#[derive(Clone, Debug, Default)]
+pub struct SoundCaps {
+    pub encoders: Vec<String>,
+    pub muxers: Vec<String>,
+}
+
+impl SoundCaps {
+    fn encodes(&self, name: &str) -> bool {
+        self.encoders.iter().any(|e| e == name)
+    }
+    fn muxes(&self, name: &str) -> bool {
+        self.muxers.iter().any(|m| m == name)
+    }
+}
+
+/// The names in ffmpeg's `-encoders` / `-muxers` listing: the second word of each line under the
+/// `--` rule (a muxer line may name several, comma-separated).
+pub(super) fn listed_names(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("--"))
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .flat_map(|n| n.split(','))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Asked of the ffmpeg CLI once per run.
+pub(super) fn sound_caps(ffmpeg: &std::path::Path) -> SoundCaps {
+    static CAPS: std::sync::OnceLock<SoundCaps> = std::sync::OnceLock::new();
+    CAPS.get_or_init(|| {
+        let list = |what: &str| {
+            ffmpeg_command(ffmpeg)
+                .args(["-hide_banner", what])
+                .output()
+                .map(|o| listed_names(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default()
+        };
+        SoundCaps { encoders: list("-encoders"), muxers: list("-muxers") }
+    })
+    .clone()
+}
+
+/// The shape this ffmpeg can write: the one asked for, else AAC or a copy in an MP4 (`.m4a`), which
+/// every build writes and every receiver plays. A FLAC track copies into an MP4 losslessly; an MP3
+/// does not — the MP4 muxer refuses MP3 below 16 kHz, and the rate is not known here — so it becomes
+/// AAC with a copy into Ogg or WAV and a re-encode to FLAC or ALAC.
+pub(super) fn resolve_sound(sound: SoundOut, caps: &SoundCaps) -> SoundOut {
+    let muxer = match sound.ext.as_str() {
+        "m4a" => "mp4",
+        other => other,
+    };
+    let writable = caps.muxes(muxer) && (sound.codec == "copy" || caps.encodes(&sound.codec));
+    if writable {
+        return sound;
+    }
+    let m4a = |codec: &str| SoundOut { ext: "m4a".into(), codec: codec.into(), channels: sound.channels };
+    if sound.codec == "copy" && sound.ext == "flac" && caps.muxes("mp4") {
+        return m4a("copy");
+    }
+    m4a("aac")
+}
+
+/// The codec and container arguments of a sound copy, or why the shape is not one this rung makes.
+/// Pure, so the pairs are pinned by a test: AAC and ALAC go in an MP4 (`.m4a`), FLAC in its own
+/// container, and a copy in whichever of the five the page named.
+pub(super) fn sound_args(sound: &SoundOut) -> Result<Vec<String>, String> {
+    let format = match sound.ext.as_str() {
+        "m4a" => "mp4",
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "ogg" => "ogg",
+        "wav" => "wav",
+        other => return Err(format!("no sound copy in .{other}")),
+    };
+    let mut a: Vec<String> = Vec::new();
+    match (sound.codec.as_str(), sound.ext.as_str()) {
+        ("copy", _) => a.extend(["-c:a".into(), "copy".into()]),
+        ("aac", "m4a") => {
+            // 256k is transparent for stereo; more channels get more.
+            let rate = if sound.channels > 2 { "448k" } else { "256k" };
+            a.extend(["-c:a".into(), "aac".into(), "-b:a".into(), rate.into()]);
+        }
+        ("alac", "m4a") => a.extend(["-c:a".into(), "alac".into()]),
+        // FLAC above 24 bits is not one every decoder takes; ffmpeg's encoder stops at 24 unless
+        // told otherwise, which is what is wanted here.
+        ("flac", "flac") => a.extend(["-c:a".into(), "flac".into()]),
+        (codec, ext) => return Err(format!("no {codec} sound copy in .{ext}")),
+    }
+    if sound.codec != "copy" {
+        a.extend(["-af".into(), SOUND_RATES.into()]);
+    }
+    if format == "mp4" {
+        a.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    a.extend(["-f".into(), format.into()]);
+    Ok(a)
+}
+
+/// The sound copy: the chosen audio track and nothing else — no cover art (a picture stream the
+/// receiver would have to skip), no subtitles.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_sound_prepare(
+    service: &Arc<CastService>,
+    ffmpeg: &std::path::Path,
+    src: &std::path::Path,
+    tmp: &std::path::Path,
+    out: &std::path::Path,
+    audio_index: i64,
+    sound: &SoundOut,
+    duration: f64,
+    cap_bytes: u64,
+) -> Result<(), String> {
+    let args = sound_args(sound)?;
+    let mut cmd = ffmpeg_command(ffmpeg);
+    cmd.arg("-y")
+        .args(["-hide_banner", "-loglevel", "error", "-nostats"])
+        .args(["-progress", "pipe:1"])
+        .arg("-i")
+        .arg(src)
+        .args(["-map", &format!("0:a:{}", audio_index.max(0))])
+        .args(["-vn", "-sn", "-dn"])
+        .args(&args)
+        .arg(tmp);
+    finish_prepare(service, cmd, tmp, out, duration, cap_bytes)
+}
+
+/// Run a prepare's ffmpeg and put its file in place: the partial file goes on failure, the cache
+/// is pruned around the new one on success.
+fn finish_prepare(
+    service: &Arc<CastService>,
+    cmd: std::process::Command,
+    tmp: &std::path::Path,
+    out: &std::path::Path,
+    duration: f64,
+    cap_bytes: u64,
+) -> Result<(), String> {
+    if let Err(e) = run_ffmpeg_job(service, cmd, duration) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(e);
+    }
+    std::fs::rename(tmp, out).map_err(|e| format!("{e}"))?;
+    prune_cast_cache(out.parent().unwrap_or(std::path::Path::new(".")), out, cap_bytes);
+    Ok(())
+}
+
 /// Pure, so the argument list is pinned by a test: inputs deduplicated in
 /// order of first use, one `-map` per track, per-stream codecs, and metadata
 /// written only where the stream itself has none to carry (an external file).
@@ -368,18 +549,7 @@ pub(super) fn run_prepare(
         cmd.args(["-c:a", "copy"]);
     }
     cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(tmp);
-
-    if let Err(e) = run_ffmpeg_job(service, cmd, duration) {
-        let _ = std::fs::remove_file(tmp);
-        return Err(e);
-    }
-    std::fs::rename(tmp, out).map_err(|e| format!("{e}"))?;
-    prune_cast_cache(
-        out.parent().unwrap_or(std::path::Path::new(".")),
-        out,
-        cap_bytes,
-    );
-    Ok(())
+    finish_prepare(service, cmd, tmp, out, duration, cap_bytes)
 }
 
 /// Spawn one ffmpeg, park it for cancellation, forward its progress, reap it.
@@ -541,6 +711,67 @@ mod tests {
         // be told which to play.
         assert!(s.contains("-disposition:a 0 -disposition:a:0 default"));
         assert!(!s.contains("hvc1"));
+    }
+
+    fn sound(ext: &str, codec: &str, channels: i64) -> SoundOut {
+        SoundOut { ext: ext.into(), codec: codec.into(), channels }
+    }
+
+    #[test]
+    fn sound_args_pair_each_codec_with_its_container() {
+        let s = |o: SoundOut, ch: i64| sound_args(&SoundOut { channels: ch, ..o }).map(|a| a.join(" "));
+        assert_eq!(s(sound("m4a", "copy", 44_100), 2).unwrap(), "-c:a copy -movflags +faststart -f mp4");
+        assert_eq!(s(sound("ogg", "copy", 48_000), 2).unwrap(), "-c:a copy -f ogg");
+        let rates = format!("-af {SOUND_RATES}");
+        assert_eq!(s(sound("m4a", "aac", 44_100), 2).unwrap(), format!("-c:a aac -b:a 256k {rates} -movflags +faststart -f mp4"));
+        assert_eq!(s(sound("m4a", "aac", 48_000), 6).unwrap(), format!("-c:a aac -b:a 448k {rates} -movflags +faststart -f mp4"));
+        assert_eq!(s(sound("m4a", "alac", 44_100), 2).unwrap(), format!("-c:a alac {rates} -movflags +faststart -f mp4"));
+        // A re-encode is held to the rates a receiver takes; a copy is never touched.
+        assert_eq!(s(sound("flac", "flac", 192_000), 2).unwrap(), format!("-c:a flac {rates} -f flac"));
+        assert_eq!(s(sound("flac", "copy", 192_000), 2).unwrap(), "-c:a copy -f flac");
+        assert!(s(sound("flac", "aac", 0), 2).is_err());
+        assert!(s(sound("mkv", "copy", 0), 2).is_err());
+        assert!(s(sound("m4a", "eac3", 0), 2).is_err());
+    }
+
+    #[test]
+    fn sound_key_follows_the_track_the_shape_and_the_tier() {
+        let (path, meta) = scratch("song.mka", b"sound");
+        let key = sound_key(&path, &meta, 0, &sound("flac", "flac", 2));
+        assert_eq!(key, sound_key(&path, &meta, 0, &sound("flac", "flac", 1)));
+        assert_ne!(key, sound_key(&path, &meta, 1, &sound("flac", "flac", 2)));
+        assert_ne!(key, sound_key(&path, &meta, 0, &sound("flac", "copy", 2)));
+        assert_ne!(key, sound_key(&path, &meta, 0, &sound("m4a", "aac", 2)));
+        assert_ne!(key, sound_key(&path, &meta, 0, &sound("flac", "flac", 6)));
+        assert_ne!(key, prepare_key(&path, &meta, 0, false));
+    }
+
+    #[test]
+    fn a_shape_this_ffmpeg_cannot_write_becomes_one_it_can() {
+        let full = SoundCaps {
+            encoders: ["aac", "flac", "alac"].map(String::from).to_vec(),
+            muxers: ["mp4", "flac", "mp3", "ogg", "wav"].map(String::from).to_vec(),
+        };
+        // Version 2's Windows build: AAC and MP4, no FLAC, ALAC, MP3, Ogg or WAV.
+        let trimmed = SoundCaps { encoders: vec!["aac".into(), "eac3".into()], muxers: vec!["mp4".into(), "mov".into()] };
+        for shape in [sound("flac", "flac", 0), sound("ogg", "copy", 0), sound("m4a", "alac", 0), sound("wav", "copy", 0)] {
+            assert_eq!(resolve_sound(shape.clone(), &full), shape);
+        }
+        assert_eq!(resolve_sound(sound("flac", "flac", 0), &trimmed), sound("m4a", "aac", 0));
+        assert_eq!(resolve_sound(sound("m4a", "alac", 0), &trimmed), sound("m4a", "aac", 0));
+        assert_eq!(resolve_sound(sound("flac", "copy", 0), &trimmed), sound("m4a", "copy", 0));
+        assert_eq!(resolve_sound(sound("mp3", "copy", 0), &trimmed), sound("m4a", "aac", 0));
+        assert_eq!(resolve_sound(sound("ogg", "copy", 0), &trimmed), sound("m4a", "aac", 0));
+        assert_eq!(resolve_sound(sound("wav", "copy", 0), &trimmed), sound("m4a", "aac", 0));
+        assert_eq!(resolve_sound(sound("m4a", "copy", 0), &trimmed), sound("m4a", "copy", 0));
+    }
+
+    #[test]
+    fn listed_names_reads_ffmpeg_s_listings() {
+        let encoders = "Encoders:\n V..... = Video\n ------\n A....D aac   AAC (Advanced Audio Coding)\n A....D flac  FLAC\n";
+        assert_eq!(listed_names(encoders), ["aac", "flac"]);
+        let muxers = "File formats:\n D. = Demuxing\n --\n  E mov,mp4  QuickTime\n  E ogg   Ogg\n";
+        assert_eq!(listed_names(muxers), ["mov", "mp4", "ogg"]);
     }
 
     /// A temporary file with the given bytes, for a key that reads metadata.

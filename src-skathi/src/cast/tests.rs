@@ -379,7 +379,7 @@ async fn shutdown_ends_a_live_session() {
     assert!(tv.messages().ends_with(&GOODBYES.map(String::from)), "{:?}", tv.messages());
     assert_eq!(fetch("GET", &url, None, &[]).await.status, 0);
     // And nothing starts after it.
-    let late = prepare(&service, PrepareArgs { path: file.to_string_lossy().into_owned(), audio_index: 0, transcode_audio: false, channels: 2, hevc_tag: false, duration: 1.0, cap_bytes: 0.0, fmp4: false }).await;
+    let late = prepare(&service, PrepareArgs { path: file.to_string_lossy().into_owned(), audio_index: 0, transcode_audio: false, channels: 2, hevc_tag: false, duration: 1.0, cap_bytes: 0.0, fmp4: false, sound: None }).await;
     if ffmpeg_bin().is_some() {
         assert_eq!(late.unwrap_err(), "canceled");
     }
@@ -389,7 +389,66 @@ async fn shutdown_ends_a_live_session() {
 // ---- Preparing a file.
 
 fn args(path: &Path, transcode: bool, duration: f64) -> PrepareArgs {
-    PrepareArgs { path: path.to_string_lossy().into_owned(), audio_index: 0, transcode_audio: transcode, channels: 6, hevc_tag: false, duration, cap_bytes: 1e12, fmp4: false }
+    PrepareArgs { path: path.to_string_lossy().into_owned(), audio_index: 0, transcode_audio: transcode, channels: 6, hevc_tag: false, duration, cap_bytes: 1e12, fmp4: false, sound: None }
+}
+
+/// A song with its cover: a still picture as a second stream, the way a tagged file carries it. Made
+/// with what every build of the CLI has (version 2's Windows build lists its encoders and muxers):
+/// PCM in Matroska beside a one-frame MPEG-4 picture, which stands for a cover: what is tested is
+/// that the copy leaves it behind. `None` only when there is no CLI; one that fails is a failure.
+fn song(dir: &Path) -> Option<PathBuf> {
+    let ffmpeg = ffmpeg_bin()?;
+    let out = dir.join("song.mka");
+    let made = ffmpeg_command(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=192000:duration=3"])
+        .args(["-f", "lavfi", "-i", "testsrc=size=64x64:duration=1"])
+        .args(["-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:a", "pcm_s16le", "-ac", "2", "-c:v", "mpeg4", "-pix_fmt", "yuv420p"])
+        // Named, since the Windows build's trimmed muxer list has no `matroska_audio`, which is
+        // what the .mka extension alone would pick. Not a PNG cover: that build's PNG encoder
+        // asserts (`pngenc.c`, `bpp || !pred`) whatever pixel format it is given.
+        .args(["-f", "matroska"])
+        .arg(&out)
+        .output()
+        .expect("ffmpeg runs");
+    assert!(made.status.success(), "the song fixture: {}", String::from_utf8_lossy(&made.stderr));
+    Some(out)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sound_copy_carries_the_sound_alone_in_its_own_container() {
+    let dir = scratch("sound");
+    let Some(src) = song(&dir) else {
+        eprintln!("SKIPPED: no ffmpeg CLI (src-skathi/ffmpeg-macos/bin or src-skathi/lib-win)");
+        return;
+    };
+    let service = CastService::with_cache(dir.join("cache"));
+    let path = src.to_string_lossy().into_owned();
+    let flac = SoundOut { ext: "flac".into(), codec: "flac".into(), channels: 2 };
+    let args = |sound: SoundOut| PrepareArgs {
+        path: path.clone(), audio_index: 0, transcode_audio: true, channels: 2, hevc_tag: false,
+        duration: 3.0, cap_bytes: 1e12, fmp4: false, sound: Some(sound),
+    };
+    // What this CLI writes of the shape asked for: FLAC where it has the encoder, AAC in an MP4 where
+    // it does not (version 2's Windows build).
+    let caps = prepare::sound_caps(&ffmpeg_bin().unwrap());
+    let resolved = prepare::resolve_sound(flac.clone(), &caps);
+    assert_eq!(prepare_cached(&service, path.clone(), 0, true, Some(flac.clone())), None);
+    let out = prepare(&service, args(flac.clone())).await.unwrap();
+    assert!(out.ends_with(&format!(".{}", resolved.ext)), "{out}");
+    // The rate brought down to the most a receiver takes, and the cover left behind.
+    let held = streams(Path::new(&out));
+    assert!(held.contains(&format!("Audio: {}", resolved.codec)) && held.contains("96000 Hz"), "{held}");
+    assert!(!held.contains("Video:"), "{held}");
+    assert_eq!(prepare_cached(&service, path.clone(), 0, true, Some(flac)).as_deref(), Some(out.as_str()));
+    // Another shape is another copy, served by its own name — unless this CLI had already made the
+    // FLAC an AAC, when it is the same copy.
+    let aac = prepare(&service, args(SoundOut { ext: "m4a".into(), codec: "aac".into(), channels: 2 })).await.unwrap();
+    let same = resolved.ext == "m4a" && resolved.codec == "aac";
+    assert!(aac.ends_with(".m4a") && (aac == out) == same, "{aac}");
+    assert!(streams(Path::new(&aac)).contains("Audio: aac"));
+    assert_eq!(super::server::cast_mime_for(Path::new(&aac)), "audio/mp4");
+    // No partial file is left behind.
+    assert!(std::fs::read_dir(dir.join("cache")).unwrap().flatten().all(|e| e.path().extension().is_none_or(|x| x != "part")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -405,7 +464,7 @@ async fn a_prepared_copy_is_made_cached_and_served() {
     service.on_progress(move |f| sink.lock().unwrap().push(f));
     let path = src.to_string_lossy().into_owned();
 
-    assert_eq!(prepare_cached(&service, path.clone(), 0, true), None);
+    assert_eq!(prepare_cached(&service, path.clone(), 0, true, None), None);
     let out = prepare(&service, args(&src, true, 6.0)).await.unwrap();
     assert!(out.ends_with(".mp4") && Path::new(&out).starts_with(dir.join("cache")));
     // Video copied, audio to E-AC-3, six channels kept.
@@ -418,7 +477,7 @@ async fn a_prepared_copy_is_made_cached_and_served() {
     assert!(fractions.windows(2).all(|w| w[0] <= w[1]) && fractions.iter().all(|f| (0.0..=1.0).contains(f)), "{fractions:?}");
     // No partial file is left, the probe finds the copy, and asking again makes nothing.
     assert!(std::fs::read_dir(dir.join("cache")).unwrap().flatten().all(|e| e.path().extension().is_some_and(|x| x == "mp4")));
-    assert_eq!(prepare_cached(&service, path.clone(), 0, true).as_deref(), Some(out.as_str()));
+    assert_eq!(prepare_cached(&service, path.clone(), 0, true, None).as_deref(), Some(out.as_str()));
     let made_at = std::fs::metadata(&out).unwrap().modified().unwrap();
     assert_eq!(prepare(&service, args(&src, true, 6.0)).await.unwrap(), out);
     assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), made_at);
@@ -489,7 +548,7 @@ async fn a_windows_path_is_prepared_and_served() {
     for (what, film) in &films {
         let out = prepare(&service, args(film, true, 4.0)).await.unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(streams(Path::new(&out)).contains("Audio: eac3"), "{what}");
-        assert_eq!(prepare_cached(&service, film.to_string_lossy().into_owned(), 0, true).as_deref(), Some(out.as_str()), "{what}");
+        assert_eq!(prepare_cached(&service, film.to_string_lossy().into_owned(), 0, true, None).as_deref(), Some(out.as_str()), "{what}");
         // The film itself, by its own name in the URL.
         connect(&service, tv.device()).unwrap();
         load(&service, film.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -538,7 +597,7 @@ async fn a_prepare_is_canceled_and_leaves_nothing() {
     assert_eq!(job.await.unwrap().unwrap_err(), "canceled");
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(std::fs::read_dir(dir.join("cache")).unwrap().count(), 0, "a partial file was left");
-    assert_eq!(prepare_cached(&service, src.to_string_lossy().into_owned(), 0, true), None);
+    assert_eq!(prepare_cached(&service, src.to_string_lossy().into_owned(), 0, true, None), None);
     // A cancel with nothing running is nothing.
     prepare_cancel(&service);
 
