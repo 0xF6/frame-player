@@ -305,7 +305,7 @@ export const zh: Translation = {
     fallbackDownload: '下载 Frame Player 2',
     package: '安装包',
     packageLink: '下载安装包',
-    packageNote: '也可以在 Frame Player 2 中打开该文件。以这种方式打开的文件不会与插件库核对：经过审核的文件哈希值为 {hash}，上方按钮只会安装这些文件。',
+    packageNote: '也可以在 Frame Player 2 中打开该文件。以这种方式打开的文件不会与插件库核对。上方按钮只会安装你点击时已签名插件库所列的、经过审核的版本；本页所示版本的哈希值为 {hash}。',
     version: '版本',
     licence: '许可证',
     source: '源码',
@@ -320,7 +320,7 @@ export const zh: Translation = {
     perm: {
       net: '连接它的服务器',
       storage: '保存自己的设置',
-      'storage.synced': '保存会同步到你其他设备的设置',
+      'storage.synced': '将部分设置标记为在你的设备间共享（目前仍只保存在此电脑上）',
       secrets: '在系统钥匙串中保存密码或登录信息',
       'player.open': '在你按下它的按钮时开始播放',
       playback: '知道你在看它的哪些影片、看到哪里',

@@ -335,7 +335,7 @@ export const en = {
     fallbackDownload: 'Download Frame Player 2',
     package: 'Package',
     packageLink: 'Download the package',
-    packageNote: 'Or open the file in Frame Player 2. A file opened that way is not checked against the catalog: the reviewed files hash to {hash}, and the button above installs only those.',
+    packageNote: 'Or open the file in Frame Player 2. A file opened that way is not checked against the catalog. The button above installs only the reviewed release the signed catalog lists when you press it; this page’s release hashes to {hash}.',
     version: 'Version',
     licence: 'Licence',
     source: 'Source',
@@ -350,7 +350,7 @@ export const en = {
     perm: {
       net: 'Connect to its servers',
       storage: 'Keep its own settings',
-      'storage.synced': 'Keep settings that follow you to your other devices',
+      'storage.synced': 'Mark some settings as shared between your devices (for now they stay on this computer)',
       secrets: 'Keep a password or a sign-in in the system’s keychain',
       'player.open': 'Start playback when you press its buttons',
       playback: 'Know which of its own films you watch, and how far',
