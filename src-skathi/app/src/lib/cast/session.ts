@@ -927,6 +927,7 @@ export async function castFollow(entry: PlaylistEntry): Promise<boolean> {
   // The file mpv has now, as a load: the same path opened again (repeat-all on one entry) is told
   // apart from the file that just finished only by it.
   const before = frameStepLoadToken();
+  const loadsBefore = player.fileLoads;
   const same = entry.path === player.filePath;
   // The session this hand-over belongs to: a disconnect (or another start) while it waits for mpv
   // takes the next attempt number, and the television is not started again over it. A move still
@@ -952,10 +953,13 @@ export async function castFollow(entry: PlaylistEntry): Promise<boolean> {
     // Its track list too (`tracksOf`), which arrives a beat after the path and the
     // duration: the conversion's sound track is chosen from it, and the previous
     // file's dub beside the film would refuse a file that has none.
-    // The entry asked for, by its path; the same file opened again, by a load after the one it had.
+    // The entry asked for, by its path; the same file opened again, by a load after the one it had —
+    // mpv's `file-loaded` (one per load), or the `path` change, which mpv may coalesce away when the
+    // path it reports comes back to the same value.
+    const reloaded = () => player.fileLoads !== loadsBefore || frameStepLoadToken() !== before;
     const arrived = () => {
       const path = player.filePath;
-      return path === entry.path && (!same || frameStepLoadToken() !== before) && player.duration > 0 && player.tracksOf === path;
+      return path === entry.path && (!same || reloaded()) && player.duration > 0 && player.tracksOf === path;
     };
     const deadline = Date.now() + FOLLOW_TIMEOUT_MS;
     while (!arrived() && Date.now() < deadline) {

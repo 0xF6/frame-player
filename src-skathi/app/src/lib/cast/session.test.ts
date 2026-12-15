@@ -1046,6 +1046,22 @@ describe('the queue onto a file of another kind', () => {
     expect(await following).toBe(true);
     expect(hostCast.dlnaLoad).toHaveBeenCalledWith(expect.objectContaining({ path: '/f/film.avi' }));
   });
+
+  it('repeat-all on one entry follows mpv’s file-loaded when no path change was reported', async () => {
+    expect(await castCurrentFile(renderer)).toBe(true);
+    player.tracksOf = '/f/film.avi';
+    vi.mocked(hostCast.dlnaLoad).mockClear();
+    const again = { index: 0, path: '/f/film.avi', title: 'Film' } as unknown as Parameters<typeof castFollow>[0];
+    vi.useFakeTimers();
+    const following = castFollow(again);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(hostCast.dlnaLoad).not.toHaveBeenCalled();
+    // The bridge's `file-loaded` hook, with the `path` change coalesced away.
+    player.fileLoads++;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await following).toBe(true);
+    expect(hostCast.dlnaLoad).toHaveBeenCalledWith(expect.objectContaining({ path: '/f/film.avi' }));
+  });
 });
 
 describe('a conversion begun in place of something else', () => {

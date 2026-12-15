@@ -152,6 +152,10 @@ class Player {
   /// The file the three lists above were read for. They are re-read a beat
   /// after every file change, and until then they describe the previous file.
   tracksOf = $state<string | null>(null);
+  /// How many times mpv has said `file-loaded`: one count per load, the same file reopened included.
+  /// The `path` mirror cannot tell that reload apart (mpv coalesces a property that changes and
+  /// changes back), the event can. Not reactive: it is compared, never drawn.
+  fileLoads = 0;
 
   /// `sub-text`: the subtitle line being shown, as plain text. Only the audio
   /// screen reads it — over a picture mpv draws subtitles itself, but with no
