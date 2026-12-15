@@ -1,5 +1,5 @@
 diff --git a/libavcodec/libdav1d.c b/libavcodec/libdav1d.c
-index 14ec984..2502bb5 100644
+index 0f713ef..2955afb 100644
 --- a/libavcodec/libdav1d.c
 +++ b/libavcodec/libdav1d.c
 @@ -30,12 +30,14 @@
@@ -28,8 +28,8 @@ index 14ec984..2502bb5 100644
      int max_frame_delay;
      int apply_grain;
      int operating_point;
-@@ -169,8 +175,9 @@ FF_ENABLE_DEPRECATION_WARNINGS
- #endif
+@@ -160,8 +166,9 @@ static void libdav1d_init_params(AVCodecContext *c, const Dav1dSequenceHeader *s
+                                     (unsigned)seq->time_scale);
  }
  
 -static av_cold int libdav1d_parse_extradata(AVCodecContext *c)
@@ -39,7 +39,7 @@ index 14ec984..2502bb5 100644
      Dav1dSequenceHeader seq;
      size_t offset = 0;
      int res;
-@@ -200,6 +207,9 @@ static av_cold int libdav1d_parse_extradata(AVCodecContext *c)
+@@ -191,6 +198,9 @@ static av_cold int libdav1d_parse_extradata(AVCodecContext *c)
      if (res < 0)
          return 0; // Assume no seqhdr OBUs are present
  
@@ -49,7 +49,7 @@ index 14ec984..2502bb5 100644
      libdav1d_init_params(c, &seq);
      res = ff_set_dimensions(c, seq.max_width, seq.max_height);
      if (res < 0)
-@@ -281,6 +291,9 @@ static void libdav1d_flush(AVCodecContext *c)
+@@ -272,6 +282,9 @@ static void libdav1d_flush(AVCodecContext *c)
      Libdav1dContext *dav1d = c->priv_data;
  
      dav1d_data_unref(&dav1d->data);
@@ -59,7 +59,7 @@ index 14ec984..2502bb5 100644
      dav1d_flush(dav1d->c);
  }
  
-@@ -296,6 +309,324 @@ static void libdav1d_user_data_free(const uint8_t *data, void *opaque) {
+@@ -287,6 +300,324 @@ static void libdav1d_user_data_free(const uint8_t *data, void *opaque) {
      av_packet_free(&pkt);
  }
  
@@ -384,7 +384,7 @@ index 14ec984..2502bb5 100644
  static int libdav1d_receive_frame_internal(AVCodecContext *c, Dav1dPicture *p)
  {
      Libdav1dContext *dav1d = c->priv_data;
-@@ -303,37 +634,76 @@ static int libdav1d_receive_frame_internal(AVCodecContext *c, Dav1dPicture *p)
+@@ -294,37 +625,76 @@ static int libdav1d_receive_frame_internal(AVCodecContext *c, Dav1dPicture *p)
      int res;
  
      if (!data->sz) {
@@ -479,7 +479,7 @@ index 14ec984..2502bb5 100644
              if (res >= 0)
                  return AVERROR(EAGAIN);
          }
-@@ -630,6 +1000,7 @@ static av_cold int libdav1d_close(AVCodecContext *c)
+@@ -570,6 +940,7 @@ static av_cold int libdav1d_close(AVCodecContext *c)
      av_buffer_pool_uninit(&dav1d->pool);
      ff_dovi_ctx_unref(&dav1d->dovi);
      dav1d_data_unref(&dav1d->data);

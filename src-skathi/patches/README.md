@@ -1,13 +1,14 @@
 # mpv patches for version 2
 
-Version 2 draws through mpv's render API with the gpu-next renderer. Stock mpv has
-neither half of that yet, so the libmpv version 2 loads is built from:
+Version 2 draws through mpv's render API with the gpu-next renderer. mpv has the
+renderer half since PR #18845 ("libmpv: use the gpu-next renderer by default in the
+render API", merged 2026-11-22) and not the target half, so the libmpv version 2 loads
+is built from:
 
-1. **mpv PR #18845** ("libmpv: use the gpu-next renderer by default in the render
-   API"), the upstream pull request, not kept here. Both patches below were written
-   against its head at the time: `aade20e8c` (macOS, `v0.42.0-110-gaade20e8c`) and
-   `a98335f5` (Windows). Fetch it with `git fetch https://github.com/mpv-player/mpv
-   pull/18845/head` and check out that commit.
+1. **mpv master** at one commit for both platforms, `412645e6e` (`v0.42.0-281-g412645e6e`,
+   2026-12-14; until then the PR's head, `aade20e8c` on macOS and `a98335f5` on Windows).
+   It is `MPV_COMMIT` in `scripts/build-macos-libs-v2.sh` and `mpv` in `windows-libmpv.txt`;
+   the two move together.
 2. One patch of ours per platform, and on macOS a second, applied after it:
 
 | Patch | Platform | What it adds |
@@ -21,7 +22,7 @@ And three patches to a dependency of the Windows build, applied in this order:
 | Patch | Platform | What it adds |
 |---|---|---|
 | `ffmpeg-meson-amf.diff` | Windows | To the same port: its AMF check stores 1 or 0, as every other check does, instead of a boolean, which the checks after it took for "not found": a requested AMF stopped the configuration |
-| `ffmpeg-meson-libvpl.diff` | Windows | To the GStreamer meson port of FFmpeg (8.1): sets `libmfx` when libvpl is found, as FFmpeg's own `configure` does. Without it the port builds no QSV encoder at all |
+| `ffmpeg-meson-libvpl.diff` | Windows | To the GStreamer meson port of FFmpeg (9.1): sets `libmfx` when libvpl is found, as FFmpeg's own `configure` does. Without it the port builds no QSV encoder at all |
 | `ffmpeg-meson-static-deps.diff` | Windows | To the same port: a library FFmpeg's build takes from a subproject (dav1d, libxml2, zlib, bzip2) is built static, to be linked into FFmpeg's DLLs; given a shared FFmpeg meson built each as a DLL of its own |
 
 Without the patch a route still runs: macOS `FPUI_ROUTE=gl` uses version 1's
@@ -74,8 +75,8 @@ sees it when nothing refers to it (`refresh_frame_flags` is 0). What is referred
 before, so the frame a seek lands on and those after it are the same.
 
 It comes from [deckard-ffmpeg](https://github.com/timsoret/deckard-ffmpeg) (commits `84b17cd338`
-and `47f6338d59`, Tim Soret, LGPL-2.1-or-later), written for FFmpeg 9.1 and applying to 8.1.2 as it
-is. Changes of ours; the first three are about a keyframe sent ahead of its display (a forward
+and `47f6338d59`, Tim Soret, LGPL-2.1-or-later), written for FFmpeg 9.1 (it was
+carried on 8.1.2 before the sets moved to 9.1). Changes of ours; the first three are about a keyframe sent ahead of its display (a forward
 keyframe), whose slot has to be known for the header that later shows it to be kept:
 
 - The headers are read in every packet. The original stopped reading them while nothing was being
@@ -110,12 +111,12 @@ Drop it when FFmpeg's own wrapper follows `skip_frame` (not in its master at the
 
 The macOS build links libplacebo (7.398) and MoltenVK. `scripts/build-macos-libs.sh --v2`
 (`scripts/build-macos-libs-v2.sh`) builds this libmpv and its whole closure from pinned
-sources into `src-skathi/lib`, applying `mpv-vulkan-render-api.diff` to the PR head
+sources into `src-skathi/lib`, applying `mpv-vulkan-render-api.diff` to the mpv commit
 above and `mpv-vtsuperres.diff` after it, `libplacebo-import-driver-props.diff` to
 libplacebo and `ffmpeg-libdav1d-skip-frame.diff` to FFmpeg; a development build points `MPV_LIB_DIR` at that directory.
 
 The Windows set is built by `scripts/build-windows-libs.ps1`, in CI by
-`.github/workflows/windows-libs-v2.yml`: mpv's own Windows CI recipe at `a98335f5` with
+`.github/workflows/windows-libs-v2.yml`: mpv's own Windows CI recipe at that commit with
 `mpv-d3d11-overlay.diff` applied, every dependency a meson subproject, and FFmpeg built as
 DLLs beside `libmpv-2.dll` with `ffmpeg.exe`. Its pins are `windows-libmpv.txt` and
 `windows/libs.lock`; `windows/ffnvcodec` and `windows/vpl` are the meson files laid over
