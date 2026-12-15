@@ -4,7 +4,7 @@
  * plays. The pure decisions behind it are in airplay-choice.ts.
  */
 
-import { airplayHlsPrepare, airplayReplace, airplaySelect, castPrepareTracks } from '$host/cast';
+import { airplayHlsPrepare, airplayReplace, airplaySelect, castForgetPrepared, castPrepareTracks } from '$host/cast';
 import { getProperty } from '$host/mpv';
 
 import {
@@ -97,7 +97,7 @@ export async function prepareAirPlayCopy(src: string, track?: Track, alive?: () 
   const cached = await castPrepareTracks({ ...args, probe: true }).catch(() => null);
   if (cached) return cached;
   stillWanted(alive);
-  const path = await withPrepareProgress(() => castPrepareTracks({ ...args, probe: false }));
+  const path = await withPrepareProgress(() => castPrepareTracks({ ...args, probe: false }), alive);
   if (!path) throw new Error('no copy');
   return path;
 }
@@ -133,6 +133,7 @@ export async function prepareAirPlayHls(src: string, alive?: () => boolean): Pro
       },
       duration: player.duration,
     }),
+    alive,
   );
   return { dir, ids: { audioIds: plan.audioIds, subIds: plan.subIds } };
 }
@@ -141,6 +142,13 @@ export async function prepareAirPlayHls(src: string, alive?: () => boolean): Pro
 export interface AirPlayHls {
   dir: string;
   ids: { audioIds: number[]; subIds: number[] };
+}
+
+/// A rendition the receiver never took (a later pick or the end of the session overtook it, its
+/// replace failed): nothing registers it, so it goes now, whatever the film — renditions are never
+/// kept for another time. The host refuses to remove the one it serves.
+export function dropRendition(dir: string): void {
+  void castForgetPrepared({ path: dir }).catch(() => {});
 }
 
 /// The rendition's tracks become the session's — by the start or the switch still in charge once the
@@ -262,6 +270,8 @@ export async function airplaySwitch(over: { audio?: Track; sub?: Track | null })
   const current = () => !overtaken();
   const hidden = isPrivatePath(src);
   const label = over.audio?.label ?? (over.sub ? over.sub.label : t('osd.subs_off'));
+  // A rendition made, until the receiver has it: one it never took is removed.
+  let cut: string | null = null;
   try {
     if (session.airplayHls) {
       const carried = over.audio
@@ -269,8 +279,14 @@ export async function airplaySwitch(over: { audio?: Track; sub?: Track | null })
         : !over.sub || session.airplayHls.subIds.includes(over.sub.id);
       if (!carried) {
         const rendition = await prepareAirPlayHls(src, current);
-        if (!current()) return;
+        cut = rendition.dir;
+        if (!current()) {
+          dropRendition(rendition.dir);
+          return;
+        }
         await airplayReplace({ path: rendition.dir, position: cast.time, hidden });
+        // On the receiver now: the host lets it go with the session or the next rendition.
+        cut = null;
         if (session.attempt !== mine) return;
         adoptAirPlayHls(rendition.ids);
       }
@@ -314,6 +330,7 @@ export async function airplaySwitch(over: { audio?: Track; sub?: Track | null })
     showOsd(label);
   } catch (e) {
     console.warn('airplay track switch failed:', e);
+    if (cut) dropRendition(cut);
     if (current()) showOsd(t('cast.prepare_failed'));
   }
 }
