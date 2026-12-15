@@ -651,6 +651,15 @@ pub struct PrepareArgs {
     pub sound: Option<SoundOut>,
 }
 
+/// A partial file of its own for each prepare run. Two runs of one copy (the same file asked for
+/// twice) shared `<key>.part`: the second ffmpeg opened it before it displaced the first, and the
+/// first, canceled, deleted the second's file — whose rename then failed (macOS) once it finished.
+/// Each run now removes only its own partial file; the copy's name is still the key's.
+fn partial_path(dir: &std::path::Path, key: &str) -> PathBuf {
+    static RUN: AtomicU64 = AtomicU64::new(0);
+    dir.join(format!("{key}.{}.part", RUN.fetch_add(1, Ordering::Relaxed)))
+}
+
 pub async fn prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<String, String> {
     let src = PathBuf::from(&a.path);
     let meta = src.metadata().map_err(|e| format!("{e}"))?;
@@ -666,9 +675,8 @@ pub async fn prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<Strin
     }
     // A name of its own for each run: a run that a newer one displaced cleans up its own partial
     // file, never the newer one's under the same key.
-    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
-    let tmp = dir.join(format!("{stem}.{}.part", RUN.fetch_add(1, Ordering::Relaxed)));
+    let tmp = partial_path(&dir, stem);
 
     let service = service.clone();
     let out_result = out.clone();
@@ -728,7 +736,7 @@ pub async fn prepare_tracks(service: &Arc<CastService>, a: TracksArgs) -> Result
         return Ok(None);
     }
     let ffmpeg = ffmpeg_bin().ok_or("no ffmpeg binary")?;
-    let tmp = dir.join(format!("{key}.part"));
+    let tmp = partial_path(&dir, &key);
     let cmd = tracks_command(&ffmpeg, &src, &tmp, &a.audio, &a.subs, a.hevc_tag);
     let service = service.clone();
     let out_result = out.clone();
