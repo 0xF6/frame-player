@@ -11,6 +11,7 @@ import { isTextSub } from '../airplay-choice';
 import { t } from '../i18n.svelte';
 import { showOsd } from '../osd.svelte';
 import { player, soundOnly, type Track } from '../player.svelte';
+import { convertAudioIndex } from './conversion';
 import { castCacheCapGb } from './prefs';
 import type { SoundShape } from './sound';
 import { session } from './state.svelte';
@@ -44,6 +45,7 @@ export async function prepareForCast(
   audioIndex: number,
   channels: number,
   sound?: SoundShape,
+  alive?: () => boolean,
 ): Promise<string> {
   // A variant already in the cache needs no popup at all: "preparing 0%" over
   // work that takes no time reads as a glitch, and anything that delays its
@@ -57,6 +59,7 @@ export async function prepareForCast(
   if (cached) return cached;
 
   const video = sound ? '' : ((await getProperty('video-format', 'string').catch(() => null)) ?? '');
+  stillWanted(alive);
   return withPrepareProgress(() =>
     castPrepare({
       path,
@@ -76,7 +79,7 @@ export async function prepareForCast(
  * file mpv opened, at the track's place among that file's own audio streams, or from the track's own
  * file when it is an external one — never an external track's place read as one of the file's.
  */
-export async function prepareSound(path: string, sound: SoundShape, track?: Track | null): Promise<string> {
+export async function prepareSound(path: string, sound: SoundShape, track?: Track | null, alive?: () => boolean): Promise<string> {
   // With no track given, the list is read only while it is the open file's: a list still left from
   // the previous file would name its track (an external one, even), so the file's first is taken.
   const listed = player.tracksOf === player.filePath ? player.audioTracks : [];
@@ -88,7 +91,7 @@ export async function prepareSound(path: string, sound: SoundShape, track?: Trac
   // By id, not by identity: the track may come from a list mpv has replaced since (a plan made
   // before the viewer picked another).
   const index = audio && !audio.external ? Math.max(0, player.audioTracks.filter((tr) => !tr.external).findIndex((tr) => tr.id === audio.id)) : 0;
-  const copy = await prepareForCast(external ?? path, sound.codec !== 'copy', index, audio?.channels ?? 2, sound);
+  const copy = await prepareForCast(external ?? path, sound.codec !== 'copy', index, audio?.channels ?? 2, sound, alive);
   if (external && isPrivatePath(external)) privateCopies.add(copy);
   return copy;
 }
@@ -142,12 +145,27 @@ export function dropPrepared(path: string, hidden: boolean): void {
 
 /// A prepared copy is the session's now: the one it replaces is let go when it was a private file's,
 /// which must not outlive what it was made for (the queue moves from one prepared file to the next,
-/// and the end of the session forgets only the last).
-export function recordPrepared(path: string, hidden: boolean): void {
+/// and the end of the session forgets only the last). With `deferPrevious` (a start that has not yet
+/// handed its copy to the receiver, which may still be fetching the previous one) the copy replaced
+/// is not let go here but returned, for the caller to drop once the receiver has the new one
+/// (`dropPrepared`).
+export function recordPrepared(path: string, hidden: boolean, deferPrevious = false): { path: string; hidden: boolean } | null {
   const previous = session.preparedPath;
-  if (previous && previous !== path && session.preparedHidden && !loading.has(previous)) void castForgetPrepared({ path: previous }).catch(() => {});
+  const previousHidden = session.preparedHidden;
   session.preparedPath = path;
   session.preparedHidden = copyIsPrivate(path, hidden);
+  if (!previous || previous === path) return null;
+  if (deferPrevious) return { path: previous, hidden: previousHidden };
+  if (previousHidden && !loading.has(previous)) void castForgetPrepared({ path: previous }).catch(() => {});
+  return null;
+}
+
+/// The caller's session still wants the work (`alive`, when it gave one). A disconnect while the
+/// cache was asked found no encoder to stop: nothing is started for it after that, and no
+/// "preparing" popup is put up that nobody is left to replace. The caller's own check after the
+/// rejection says nothing, since the session that ended has spoken.
+export function stillWanted(alive?: () => boolean): void {
+  if (alive && !alive()) throw new Error('canceled');
 }
 
 /// ffmpeg's progress on the sticky OSD for as long as `run` takes. The popup is
@@ -185,7 +203,9 @@ export async function prepareHls(
   audioIndex: number,
   channels: number,
   fmp4: boolean,
+  alive?: () => boolean,
 ): Promise<string> {
+  stillWanted(alive);
   return withPrepareProgress(() =>
     castHlsPrepare({
       path,
@@ -199,10 +219,12 @@ export async function prepareHls(
 }
 
 /// The selected audio track as the prepare rung needs it: its index among the
-/// audio streams and its channel count (falling back to the live decoder's).
-export async function selectedAudioParams(): Promise<{ audioIndex: number; channels: number }> {
+/// film's own audio streams — ffmpeg opens the film and nothing beside it — and its channel count
+/// (falling back to the live decoder's). `audioIndex` is `null` for a dub from a separate file,
+/// which neither the copy nor the rendition can carry.
+export async function selectedAudioParams(): Promise<{ audioIndex: number | null; channels: number }> {
   const selected = player.audioTracks.find((track) => track.selected) ?? null;
-  const audioIndex = selected ? Math.max(0, player.audioTracks.indexOf(selected)) : 0;
+  const audioIndex = selected ? convertAudioIndex(player.audioTracks, selected) : 0;
   const channels =
     selected?.channels ??
     (await getProperty('audio-params/channel-count', 'int64').catch(() => null)) ??
