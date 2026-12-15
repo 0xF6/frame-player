@@ -225,6 +225,12 @@ export function pluginTrackPicked(track: PickedTrack): void {
 }
 
 /** mpv's options for a file a plugin opened; null for any other file. */
+/** An address a plugin's opening was given (`addressOfOpening`), whether its options are still kept or not. */
+export const isPluginOpening = (path: string): boolean => {
+  const at = path.indexOf('#');
+  return at >= 0 && path.slice(at + 1).startsWith(OPENING);
+};
+
 export function optionsFor(path: string): string | null {
   return sources.get(path)?.options ?? null;
 }

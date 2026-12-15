@@ -23,6 +23,8 @@ export default definePlugin({
     // A film closed before it was under way has no place to tell of.
     if (event.source === server.id && event.position > 0 && ['progress', 'ended', 'stopped'].includes(event.type)) {
       await server.call('/api/progress', { method: 'POST', body: JSON.stringify({ id: event.key, position: event.position }) });
+      // The page left behind the film shows where it was left, when the viewer comes back to it.
+      if (event.type !== 'progress') server.progress++;
     }
   },
 });

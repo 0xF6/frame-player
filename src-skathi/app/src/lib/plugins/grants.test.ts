@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import VECTORS from './access-vectors.txt?raw';
+import VECTORS from '../../../../src/plugins/access-vectors.txt?raw';
 
-import { accessOf, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES } from './grants';
-import { sameFile } from './permissions';
+import { accessOf, choiceChanges, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES, sheetChoice } from './grants';
+import { consentLines, sameFile, switchLines } from './permissions';
 import { readHost, readManifest, ManifestError } from './manifest';
 import { reach } from './origin';
 import { PERMISSIONS, type PluginRecord } from './types';
@@ -39,7 +39,7 @@ describe('the options an isolate is created with', () => {
 
   it('hold each permission and nothing beside it', () => {
     const of = (name: string) => grantsOf(record({ permissions: perms(name) }));
-    expect(of('player.open').player).toEqual(['open', 'log']);
+    expect(of('player.open').player).toEqual(['open', 'capabilities', 'log']);
     expect(of('toast').player).toEqual(['toast', 'log']);
     expect(of('catalog.open').player).toEqual(['catalogOpen', 'log']);
     expect(of('browser').player).toEqual(['openExternal', 'log']);
@@ -246,4 +246,37 @@ it('an update in a file of another version is from the same place', () => {
   const was: [string, string] = ['org.example.shelf-1.0.0.fpplugin', '1.0.0'];
   for (const [name, version] of [['org.example.shelf-1.1.0.fpplugin', '1.1.0'], ['org.example.shelf-2.0.0-beta.1 (2).fpplugin', '2.0.0-beta.1']]) expect(sameFile(was, [name, version]), name).toBe(true);
   for (const name of ['other.example.shelf-1.1.0.fpplugin', 'download.fpplugin']) expect(sameFile(was, [name, '1.1.0']), name).toBe(false);
+});
+
+describe('the switches of optional permissions on a consent sheet', () => {
+  const asks = [{ name: 'net', optional: true }, { name: 'toast', optional: true }, { name: 'storage' }, { name: 'secrets', optional: true }];
+
+  it('start off for a new plugin, and as the viewer left them for one they have', () => {
+    const m = manifest({ hosts: ['api.example.com'], userHosts: true, permissions: asks });
+    expect(sheetChoice(m, null)).toEqual({ net: false, toast: false, secrets: false });
+    const was = record({ permissions: asks.slice(0, 3) }, { refused: ['net'] });
+    // Given stays given; refused stays refused; what was never asked for starts off.
+    expect(sheetChoice(m, was)).toEqual({ net: false, toast: true, secrets: false });
+  });
+
+  it('tell the host only what differs from the record, and only of optional permissions it asks for', () => {
+    const now = record({ permissions: asks }, { refused: ['net', 'toast', 'secrets'] });
+    expect(choiceChanges(now, { net: true, toast: false, secrets: true })).toEqual([['net', true], ['secrets', true]]);
+    expect(choiceChanges(now, {})).toEqual([]);
+    // A required one, or one the plugin does not ask for, is not the sheet's to change.
+    expect(choiceChanges(now, { storage: false, browser: true })).toEqual([]);
+    const given = record({ permissions: asks });
+    expect(choiceChanges(given, { toast: false, net: true })).toEqual([['toast', false]]);
+  });
+
+  it('stand on the first line of each permission, however many lines it has', () => {
+    const m = manifest({ hosts: ['*.example.com', 'api.example.org'], userHosts: true, permissions: asks });
+    const lines = consentLines(m);
+    expect([...switchLines(m, lines)]).toEqual([
+      ['hosts_wide', 'net'],
+      ['secrets', 'secrets'],
+      ['toast', 'toast'],
+    ]);
+    expect(switchLines(manifest({ permissions: [{ name: 'storage' }] }), consentLines(manifest({ permissions: [{ name: 'storage' }] }))).size).toBe(0);
+  });
 });

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { tick } from 'svelte';
+
 import { keepScroll } from './keep-scroll';
 
 /** A box 100 high over a page of `length`, as the engine scrolls it: no further than the page goes. */
@@ -34,7 +36,7 @@ afterEach(() => void vi.unstubAllGlobals());
 it('brings a page back to where it was left, at once when it is as long as it was', async () => {
   box.length = 2000;
   const end = keep(1000);
-  await Promise.resolve();
+  await tick();
   expect(box.scrollTop).toBe(1000);
   box.scrollTop = 300;
   expect(end()).toBe(300);
@@ -42,7 +44,7 @@ it('brings a page back to where it was left, at once when it is as long as it wa
 
 it('waits for a page that is drawn anew to be long enough', async () => {
   const end = keep(1000);
-  await Promise.resolve();
+  await tick();
   expect(box.scrollTop).toBe(0);
   box.length = 600;
   grew();
@@ -65,7 +67,7 @@ it('left before it was long enough, is still where it was; scrolled by hand, whe
   box.scrollTop = 200;
   box.length = 2000;
   grew();
-  await Promise.resolve();
+  await tick();
   expect(end()).toBe(200);
   // A press stops it half-way, and scrolls nothing itself.
   box.length = 600;

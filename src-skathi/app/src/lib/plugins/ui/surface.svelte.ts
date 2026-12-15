@@ -5,6 +5,7 @@
 import { flushSync, untrack } from 'svelte';
 import { UiTree, type Dropped, type UiNode } from './tree.svelte';
 import { readBatch, WireError, type WireFault } from './wire';
+import { needsWidth } from './width';
 
 /** What the page posts to the isolate. `r` goes with a change of a value the viewer owns (`wire.ts`). */
 export interface SurfaceEvent {
@@ -25,6 +26,8 @@ export interface SurfaceOptions {
   pictureAt?: (url: string) => string | null;
   /** The surface stopped: its stream was broken or over a limit. Nothing more is drawn or sent. */
   onstop?: (fault: WireFault, detail: string) => void;
+  /** What is drawn came to need the catalog's width, or no longer does (`needsWidth`). */
+  onwidth?: (wide: boolean) => void;
 }
 
 /** What may wait to be drawn: more arrives only from a plugin that writes faster than a page can show. */
@@ -52,6 +55,7 @@ export class Surface {
   #resumeAt = 0;
   #waiting = 0;
   #ended = false;
+  #wide: boolean | null = null;
   readonly #options: SurfaceOptions;
 
   constructor(id: number, options: SurfaceOptions) {
@@ -91,10 +95,13 @@ export class Surface {
     if (this.#waiting || this.#ended) return;
     this.#waiting = requestAnimationFrame(() => {
       this.#waiting = 0;
+      // Many short batches are as long as one long one: the rest waits for the next frame, and input goes first.
+      const began = performance.now();
       while (this.#queue.length && !this.#ended && performance.now() >= this.#resumeAt) {
         const next = this.#queue.shift() as ArrayBuffer;
         this.#queued -= next instanceof ArrayBuffer ? next.byteLength : 0;
         this.#draw(next);
+        if (performance.now() - began > LONG_MS) break;
       }
       if (this.#queue.length) this.#later();
     });
@@ -110,6 +117,11 @@ export class Surface {
     }
     this.#keepFocus(() => this.tree.commit());
     if (this.tree.takeReordered()) this.moved();
+    const wide = needsWidth(this.tree.root);
+    if (wide !== this.#wide) {
+      this.#wide = wide;
+      this.#options.onwidth?.(wide);
+    }
     const took = performance.now() - started;
     if (took > LONG_MS) this.#resumeAt = performance.now() + took * 2;
   }

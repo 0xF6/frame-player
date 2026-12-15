@@ -23,6 +23,7 @@ import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
 
+import { capabilitiesCopy } from './capabilities';
 import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
@@ -69,6 +70,21 @@ let reporting = false;
 /** When a film of this plugin's last ended, by plugin, and whether anything was opened since. */
 const endedAt = new Map<string, { at: number; opens: Attempt }>();
 let opened = 0;
+/** A film handed to mpv and not loaded yet: if it never is, its plugin still hears it end (`stopped`), once. */
+let awaiting: PluginSource | null = null;
+
+/** The film that was waited for will not load: failed, or replaced before it did. */
+function neverLoaded(): void {
+  const source = awaiting;
+  awaiting = null;
+  if (source) void send(source, 'stopped', undefined, { position: 0, duration: 0 });
+}
+
+/** mpv could not open what it was given (from the bridge): a plugin's film it was is over. */
+export function pluginLoadFailed(): void {
+  neverLoaded();
+}
+
 /** The opening each film came by: stale once something else is opened, loaded yet or not. */
 const runs = new WeakMap<PluginSource, Attempt>();
 
@@ -175,6 +191,8 @@ function trackPicked(track: PickedTrack): void {
 /** A file opened in mpv (`file-loaded`, from the bridge). */
 export function pluginFileLoaded(): void {
   const source = pluginSourceOf(player.filePath);
+  if (awaiting === source) awaiting = null;
+  else neverLoaded();
   if (playing && playing !== source) leave();
   if (!source) {
     // Something else plays now (a file dropped over a plugin's section, a link).
@@ -333,7 +351,24 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     // The section steps aside for the film, and is come back to when the film is left.
     parkPluginSection();
     setTimeout(() => void blankLog(source), OPENED_MS);
-    if (!(await loadFiles([source.url], run))) still();
+    // Switched off while the player prepared the load: not sent to mpv. One sent already plays on.
+    let sent = false;
+    const gated: Attempt = {
+      get stale() {
+        const record = pluginById(id);
+        return run.stale || (!sent && !(record && mayRun(record) && may(record, 'player.open')));
+      },
+    };
+    const loaded = await loadFiles([source.url], gated);
+    const off = !loaded && gated.stale;
+    sent = true;
+    if (!loaded) {
+      still();
+      if (off) throw new Error('player.open: the plugin is off');
+    } else {
+      if (awaiting !== source) neverLoaded();
+      awaiting = source;
+    }
     watchStart(source);
     return { session: source.session };
   } catch (e) {
@@ -404,9 +439,13 @@ export function initPluginPlayback(): void {
   // The player is closing: the film's last position reaches its plugin before the window goes.
   onBeforeQuit(async () => {
     leave(true);
+    const unloaded = awaiting;
+    awaiting = null;
+    if (unloaded) leaving.add(Promise.race([send(unloaded, 'stopped', LAST_WORD_MS, { position: 0, duration: 0 }), sleep(LAST_WORD_MS)]));
     // A film left a moment before is still being said goodbye to, with its own longer time: not waited for past this.
     await Promise.race([Promise.all(leaving), sleep(LAST_WORD_MS)]);
   });
   // The plugin's own arguments end here.
   setCall('open', (plugin, args) => open(plugin, args));
+  setCall('capabilities', () => capabilitiesCopy());
 }

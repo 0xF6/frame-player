@@ -98,6 +98,11 @@ function wishOfPlugin(choice: TrackChoice): TrackWish | null {
   return { lang: choice.lang ?? null, title: choice.title ?? null, codec: null, forced: null, index: -1 };
 }
 
+/// How long one of a plugin's subtitle files is waited for before the next is added (one that failed adds no track).
+const SUB_ADD_MS = 15_000;
+
+const trackCount = (): Promise<number> => getProperty('track-list/count', 'int64').then((n) => Number(n ?? 0), () => 0);
+
 /// A plugin's subtitle files (`Film.subtitles`), after the film's own tracks and in its order. `sub-add` opens
 /// them under the film's per-file options: through the gate, with its headers. A per-file option list keeps one
 /// value of a name, so two `sub-files-append` there would leave the last alone (measured): hence `sub-add`, once
@@ -106,7 +111,16 @@ function wishOfPlugin(choice: TrackChoice): TrackWish | null {
 async function addPluginSubtitles(path: string, files: readonly { url: string; title: string; lang: string }[], choice: TrackChoice | null) {
   for (const file of files) {
     if (player.filePath !== path) return;
-    await command('sub-add', [file.url, 'auto', file.title, file.lang]).catch((e) => console.warn('[plugins] a subtitle file was not added:', e));
+    // `async`: mpv_command waits for a `sub-add` until its file is read, a slow server's included, and the page's
+    // thread with it. Each is waited for here instead, by the track it adds, so that they keep their order.
+    const before = await trackCount();
+    const added = command('async', ['sub-add', file.url, 'auto', file.title, file.lang]).then(
+      () => true,
+      (e) => (console.warn('[plugins] a subtitle file was not added:', e), false),
+    );
+    if (!(await added)) continue;
+    const until = performance.now() + SUB_ADD_MS;
+    while (player.filePath === path && performance.now() < until && (await trackCount()) <= before) await new Promise((r) => setTimeout(r, 100));
   }
   if (typeof choice === 'number' && player.filePath === path && (await getProperty('sid', 'string').catch(() => null)) !== String(choice)) {
     // The film's per-file option already says this number, which named no track when the film opened, and mpv

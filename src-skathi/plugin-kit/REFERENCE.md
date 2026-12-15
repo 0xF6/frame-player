@@ -20,6 +20,7 @@ Children one under another. Inside it: any tag but `fp-card`.
 | `gap` | `'none' \| 's' \| 'm' \| 'l'` | Space between the children; `m` unless said. |
 | `align` | `'stretch' \| 'start' \| 'center' \| 'end'` | Where children stand across. |
 | `narrow` | `boolean` | No wider than a comfortable line of text or a form. |
+| `grow` | `boolean` | In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. |
 
 ## `<fp-row>`
 
@@ -41,6 +42,7 @@ A paragraph. Line breaks in the text are kept. Inside it: text.
 | `size` | `'s' \| 'm' \| 'l'` | `m` unless said. |
 | `strong` | `boolean` | Heavier than its neighbours. |
 | `lines` | `number` | Cut after this many lines. A whole number, 1 to 20. |
+| `grow` | `boolean` | In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. |
 
 ## `<fp-heading>`
 
@@ -49,6 +51,7 @@ A heading. Inside it: text.
 | Prop | Type | What it is |
 |---|---|---|
 | `level` | `number` | 1 is the largest; 2 unless said. A whole number, 1 to 3. |
+| `grow` | `boolean` | In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. |
 
 ## `<fp-button>`
 
@@ -58,6 +61,7 @@ A button. Its text is what stands inside it. Inside it: text.
 |---|---|---|
 | `kind` | `'normal' \| 'primary' \| 'quiet' \| 'danger'` | One `primary` at most on a screen. |
 | `icon` | an icon | An icon of the player before the text. |
+| `glyph` | `string` | The plugin’s own line icon in the place of `icon`: the path data of a drawing in a 24 by 24 box, as the manifest’s `glyph`. Path data, up to 2048 characters. |
 | `label` | `string` | What a screen reader says; needed when there is only an icon. Up to 200 characters. |
 | `disabled` | `boolean` | Cannot be pressed. |
 | `busy` | `boolean` | What it started is running: a spinner, and no second press. |
@@ -148,6 +152,15 @@ Something is loading and its length is not known. Inside it: nothing.
 
 A line between two parts. Inside it: nothing.
 
+## `<fp-code>`
+
+A short code shown large, to be typed elsewhere: a sign-in or pairing code. The player draws a Copy button beside it, which copies exactly the code when the viewer presses it; the plugin itself never reaches the clipboard. Inside it: nothing.
+
+| Prop | Type | What it is |
+|---|---|---|
+| `value` * | `string` | The code. One line: a value with a line break or a tab is not drawn. One line, up to 64 characters. |
+| `label` * | `string` | What the code is for, over it and for a screen reader. Up to 200 characters. |
+
 ## `<fp-tabs>`
 
 A row of tabs. The plugin draws what belongs to the chosen one, inside the tag or under it. Inside it: any tag but `fp-card`.
@@ -194,6 +207,8 @@ Cards as rows, the picture at the left: episodes, files. Only the rows in view a
 |---|---|---|
 | `label` * | `string` | What these rows are, for a screen reader. Up to 200 characters. |
 | `shape` | `'poster' \| 'wide' \| 'square'` | The shape of their pictures; `wide` unless said. |
+| `size` | `'m' \| 'l'` | `l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said. |
+| `numbered` | `boolean` | Each row’s place in the list, from 1, left of its picture. |
 | `busy` | `boolean` | More is on its way: placeholders after the last card. `onend` comes all the same. |
 
 - `onend`: The viewer is near the last card. Comes once for each length, so load the next page here.
@@ -206,9 +221,12 @@ A film, a series, an episode. In a shelf or a grid it is a picture over two line
 |---|---|---|
 | `title` * | `string` | The first line. Up to 300 characters. |
 | `subtitle` | `string` | The second line. Up to 300 characters. |
-| `text` | `string` | In a list: two more lines of description. Up to 600 characters. |
+| `text` | `string` | In a list: two more lines of description. Its line breaks are kept. Up to 600 characters. |
 | `image` | `string` | The picture. Without one the title stands in its place. An address on a host of the manifest. |
 | `badge` | `string` | A few letters over the picture’s corner. Up to 24 characters. |
+| `corner` | `string` | A value over the picture’s other top corner, opposite `badge`: a rating. Say it here or in `marks`, not in both: the corner is where ratings are compared across a grid or a list, so a rating goes here and `marks` keep the other facts. One line, up to 12 characters. |
+| `cornertone` | a tone | The colour of `corner`, by meaning; `normal` unless said. |
+| `marks` | `readonly Mark[]` | A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. What `corner` or `watched` already says is not repeated here. Up to 4, 24 characters each, one line. |
 | `progress` | `number` | How much was watched, as a bar over the picture. 0 to 1. |
 | `watched` | `boolean` | A tick over the picture: seen to the end. |
 | `disabled` | `boolean` | Cannot be opened. |
@@ -257,3 +275,9 @@ A state instead of content: nothing found, not connected, an error. Its children
 ## Icons
 
 `back`, `check`, `clock`, `cross`, `external`, `film`, `folder`, `gear`, `grid`, `info`, `link`, `list`, `next`, `people`, `pin`, `play`, `plus`, `refresh`, `search`, `trash`, `tv`, `warn`.
+
+## Tones
+
+A fact’s colour, chosen by what it means and drawn in the viewer’s theme: `normal`, `muted`, `accent`, `ok`, `warn`, `error`.
+`ok`, `warn` and `error` are a good, a middling and a poor rating, the way rating sites colour theirs; `accent` is the
+player’s accent, for what stands out without being good or bad.

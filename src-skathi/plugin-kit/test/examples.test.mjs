@@ -136,6 +136,19 @@ test('the media server hears where a film was left, and of nobody else’s film'
   assert.deepEqual(told, [{ id: 'f3', position: 1700 }]);
 });
 
+test('the media server: the page left behind a film shows where it was left', async () => {
+  const asked = [];
+  const p = await signedIn({ meet: (path) => void asked.push(path) });
+  const s = p.mount(2, { kind: 'section', id: 'library' });
+  await until(() => s.find('fp-card'));
+  s.fire(s.find('fp-card'), 'press');
+  await until(() => s.find('fp-detail'));
+  asked.length = 0;
+  await p.plugin.fpPlayback({ type: 'stopped', key: 'f3', source: 'attic', position: 1700 });
+  await until(() => asked.includes('/api/home'));
+  assert.ok(s.find('fp-detail'), 'where they were stays');
+});
+
 test('the media server: an address that cannot be is said at the field and not kept', async () => {
   const p = await atHome({ requestOrigin: async () => Promise.reject(new Error('a name of a home network')) });
   const s = p.mount(1, { kind: 'section', id: 'library' });
@@ -180,6 +193,25 @@ test('the media server: a login that answers after they went to another server i
   assert.equal(s.find('fp-input')?.props.name, 'name');
   assert.deepEqual(p.secrets, {});
   assert.deepEqual(sent.filter(([origin]) => origin === OTHER), []);
+});
+
+test('the media server: an address granted after they asked for another one is not used', async () => {
+  const OTHER = 'http://192.168.1.30:47811';
+  const first = held();
+  const p = await atHome({ origins: [HOME, OTHER], requestOrigin: (origin) => (origin === HOME ? first.wait : Promise.resolve(true)) });
+  const s = p.mount(1, { kind: 'section', id: 'library' });
+  s.fire(s.find('fp-form'), 'submit', { values: { address: HOME } });
+  await until(() => p.kept.address === JSON.stringify(HOME));
+  s.fire(s.find('fp-form'), 'submit', { values: { address: OTHER } });
+  await until(() => s.find('fp-input')?.props.name === 'name');
+  first.go(true);
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(p.kept.address, JSON.stringify(OTHER));
+  const sent = [];
+  globalThis.fetch = async (url) => (sent.push(new URL(url).origin), new Response(null, { status: 401 }));
+  s.fire(s.find('fp-form'), 'submit', { values: { name: 'guest', password: 'guest' } });
+  await until(() => sent.length > 0);
+  assert.deepEqual(sent, [OTHER]);
 });
 
 test('the media server: an address at the usual port is still allowed at the next start', async () => {
@@ -250,4 +282,37 @@ test('a range that ends before it begins is refused, and the server goes on', as
   assert.equal((await ask('bytes=2-1')).status, 416);
   const right = await ask('bytes=2-3');
   assert.deepEqual([right.status, (await right.text()).length], [206, 2]);
+});
+
+test('a request the mock server fails on is answered, and the server goes on', async () => {
+  const server = await serve(0, ({ path }) => (path === '/gone' ? { file: '/nonexistent/film.mp4' } : { json: { ok: true } }));
+  servers.push(server);
+  const at = `http://127.0.0.1:${server.address().port}`;
+  const silent = console.error;
+  console.error = () => {};
+  try {
+    assert.equal((await net(`${at}/gone`)).status, 500);
+  } finally {
+    console.error = silent;
+  }
+  assert.deepEqual(await (await net(`${at}/next`)).json(), { ok: true });
+});
+
+test('the archive: a film that was kept shows it, though the list did not come after', async () => {
+  let lists = 0;
+  await serving(archive, ARCHIVE);
+  const p = await start(example('public-archive'), { host: { toast: async () => true } });
+  const meet = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (new URL(url).pathname === '/list' && lists++) return new Response('', { status: 503 });
+    return meet(url, { ...init, headers: { cookie: 'visitor=two' } });
+  };
+  const s = p.mount(1, { kind: 'section', id: 'archive' });
+  await until(() => count(s) === 60);
+  s.fire(s.find('fp-card'), 'press');
+  await until(() => s.find('fp-detail'));
+  const keep = () => s.find('fp-button', (b) => b.props.kind !== 'primary');
+  s.fire(keep(), 'press');
+  await until(() => lists === 2 && !keep().props.busy);
+  assert.equal(keep().props.icon, 'check');
 });

@@ -13,8 +13,8 @@
  * Pure.
  */
 import { cleanLine } from './film';
-import { GLYPH } from './manifest';
 import type { Locales, Manifest } from './types';
+import { validGlyph } from './ui/schema';
 import { pluginDescription, pluginName } from './words';
 
 /** The catalog's categories (plugins/README.md). */
@@ -39,7 +39,7 @@ export interface PluginCard {
 const MAX_HOSTS = 64;
 
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? cleanLine(v, max) : '');
-const glyphOf = (v: unknown): string | null => (typeof v === 'string' && v.length <= 2000 && GLYPH.test(v) ? v : null);
+const glyphOf = (v: unknown): string | null => (validGlyph(v) ? v : null);
 
 /** The viewer's language, then English, then any. */
 function inLanguage(words: unknown, locale: string): string {

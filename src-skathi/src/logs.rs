@@ -236,22 +236,26 @@ const PRIVATE_FROM: &str = "mpv.private-from";
 /// [`blank_in_mpv_log`]. mpv writes the lines of two films mixed, and a playlist names servers nobody
 /// knew of, so neither the film nor the server of a line can be told: the addresses of other films
 /// opened after a plugin's in the same session go as well.
-pub fn plugin_film_opens() {
+///
+/// A mark that cannot be written is an error, and the film is not opened: a run ended before its own
+/// blanking would leave the next start nothing to say the log holds a plugin's addresses.
+pub fn plugin_film_opens() -> Result<(), String> {
     PLUGIN_FILMS.store(true, Ordering::Relaxed);
     // Before the mark of this run: mpv is started for its first film after this, and the last run's mark goes then.
     blank_last_run();
-    mark_in(&mpv_log_dir());
+    mark_in(&mpv_log_dir())
 }
 
 static PLUGIN_FILMS: AtomicBool = AtomicBool::new(false);
 
-fn mark_in(dir: &Path) {
+fn mark_in(dir: &Path) -> Result<(), String> {
     let _ = std::fs::create_dir_all(dir);
     let mark = dir.join(PRIVATE_FROM);
     if !mark.exists() {
         let from = std::fs::metadata(dir.join("mpv.log")).map_or(0, |m| m.len());
-        let _ = std::fs::write(mark, from.to_string());
+        std::fs::write(&mark, from.to_string()).map_err(|e| format!("cannot mark mpv's log as private: {e}"))?;
     }
+    Ok(())
 }
 
 /// mpv is gone and its log complete: what it wrote after the last film was left is blanked too.
@@ -385,7 +389,7 @@ mod tests {
         let log = dir.join("mpv.log");
         let before = "[cplayer] Opening https://own.example.com/holiday.mkv\n";
         std::fs::write(&log, before).unwrap();
-        mark_in(&dir);
+        mark_in(&dir).unwrap();
         let film = [
             "Run command: loadfile, args: [url=\"https://films.example.com/a?key=1\", options=\"http-proxy=%12%http://film:t@h\"]",
             "Set property: 'authorization: Bearer abcd'",
@@ -397,7 +401,7 @@ mod tests {
         .join("\n");
         std::fs::write(&log, format!("{before}{film}")).unwrap();
         // A second film of the session: the mark stays where the first one began.
-        mark_in(&dir);
+        mark_in(&dir).unwrap();
         blank_in(&dir, &["Bearer abcd".into(), "no".into()]).unwrap();
         let after = std::fs::read_to_string(&log).unwrap();
         assert_eq!(after.len(), before.len() + film.len());
@@ -426,13 +430,23 @@ mod tests {
     }
 
     #[test]
+    fn a_film_is_not_opened_when_the_log_cannot_be_marked() {
+        let dir = scratch("unmarked");
+        // A file where the folder should be: nothing can be written under it.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "").unwrap();
+        assert!(mark_in(&blocked).is_err());
+        assert!(mark_in(&dir).is_ok() && dir.join(PRIVATE_FROM).exists());
+    }
+
+    #[test]
     fn what_mpv_wrote_after_the_last_blanking_goes_when_it_ends_or_at_the_next_start() {
         let dir = scratch("closed");
         let log = dir.join("mpv.log");
         std::fs::write(&log, "Opening https://own.example.com/a\n").unwrap();
         close_in(&dir);
         assert!(std::fs::read_to_string(&log).unwrap().contains("own.example.com"), "no plugin's film in this session");
-        mark_in(&dir);
+        mark_in(&dir).unwrap();
         let mut text = std::fs::read_to_string(&log).unwrap();
         text.push_str("Opening https://films.example.com/last.ts\n");
         // Ended before the first blanking, nobody knows the values any more.

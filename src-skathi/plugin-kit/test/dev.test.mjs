@@ -17,10 +17,17 @@ async function until(what) {
 
 const running = (dir, ...more) => {
   const dev = spawn(process.execPath, [fileURLToPath(new URL('../bin/fp-plugin.mjs', import.meta.url)), 'dev', dir, ...more]);
-  const it = { said: '', kill: () => dev.kill(), builds: () => it.said.split(' in ').length - 1 };
+  const it = { said: '', ended: null, kill: () => dev.kill(), builds: () => it.said.split(' in ').length - 1 };
   for (const from of [dev.stdout, dev.stderr]) from.on('data', (data) => (it.said += data));
+  dev.on('exit', (code) => (it.ended = code ?? 'killed'));
   return it;
 };
+
+/** Until it watches; one that ended first (a Node older than the kit takes, say) fails at once with what it said. */
+async function watching(dev) {
+  await until(() => dev.said.includes('watching') || dev.ended !== null);
+  assert.ok(dev.said.includes('watching'), `fp-plugin dev ended (${dev.ended}) before watching: ${dev.said}`);
+}
 
 test('dev takes a new locales folder, a manifest replaced more than once, and one that was no object', async () => {
   const dir = folder({ 'src/Section.svelte': '<fp-text>hi</fp-text>' });
@@ -33,7 +40,7 @@ test('dev takes a new locales folder, a manifest replaced more than once, and on
   };
   const dev = running(dir);
   try {
-    await until(() => dev.said.includes('watching'));
+    await watching(dev);
     mkdirSync(at('locales'));
     writeFileSync(at('locales', 'en.json'), '{"a":"one"}');
     await until(() => built('locales', 'en.json').includes('one'));
@@ -59,7 +66,7 @@ test('dev follows what the code imports from beside the plugin, and not what it 
   const script = () => (existsSync(join(out, 'main.js')) ? readFileSync(join(out, 'main.js'), 'utf8') : '');
   const dev = running(dir, '--out', out);
   try {
-    await until(() => dev.said.includes('watching'));
+    await watching(dev);
     writeFileSync(join(dir, 'src', 'extra.js'), '');
     await until(() => dev.builds() > 1);
     await new Promise((done) => setTimeout(done, 1500));
@@ -73,6 +80,23 @@ test('dev follows what the code imports from beside the plugin, and not what it 
     await new Promise((done) => setTimeout(done, 300));
     writeFileSync(join(beside, 'more.js'), "export const word = 'third';");
     await until(() => script().includes("'third'") || script().includes('"third"'));
+  } finally {
+    dev.kill();
+  }
+});
+
+test('dev hears an imported file mended when no build has ended well yet', async () => {
+  const beside = folder({ 'words.js': 'export const word = ;' });
+  const dir = folder({ 'src/Section.svelte': `<script>import { word } from '../../${beside.split(/[\\/]/).at(-1)}/words.js';</script><fp-text>{word}</fp-text>` });
+  const out = join(dir, 'dist', 'plugin');
+  const script = () => (existsSync(join(out, 'main.js')) ? readFileSync(join(out, 'main.js'), 'utf8') : '');
+  const dev = running(dir);
+  try {
+    await watching(dev);
+    assert.ok(dev.said.includes('words.js'), dev.said);
+    await new Promise((done) => setTimeout(done, 300));
+    writeFileSync(join(beside, 'words.js'), "export const word = 'mended';");
+    await until(() => script().includes("'mended'") || script().includes('"mended"'));
   } finally {
     dev.kill();
   }

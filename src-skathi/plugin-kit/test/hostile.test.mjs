@@ -33,6 +33,13 @@ test('the hostile plugin loads, packs, and its batches are stopped by the player
     else read();
     // Cards are drawn in a grid alone, and the page is to have them to draw.
     tree.commit();
+    if (name === 'ops-proto') {
+      const stack = tree.root.kids[0];
+      assert.equal(stack.tag, 'fp-stack');
+      assert.deepEqual(Object.keys(stack.props), []);
+      for (const prop of ['__proto__', 'constructor', 'onclick', 'style', 'innerHTML']) assert.ok(tree.dropped.has(`prop fp-stack.${prop}`), prop);
+      for (const tag of ['script', 'img', '__proto__', 'fp-field']) assert.ok(tree.dropped.has(`tag ${tag}`), tag);
+    }
     if (name === 'ops-most-nodes') assert.deepEqual([tree.dropped.size, tree.root.kids[0].kids.length], [0, 4 * 2490]);
   }
   sent.length = 0;

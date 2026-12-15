@@ -162,6 +162,13 @@ export function skipKind(chapter: Chapter): SkipKind | null {
   return null;
 }
 
+/** What a seek waits for first (`frameStepBeforeSeek`), handed over by `initSeek`: frame-step imports the player. */
+let beforeSeek: () => Promise<void> | null = () => null;
+
+export function gateChapterSeeks(gate: () => Promise<void> | null): void {
+  beforeSeek = gate;
+}
+
 /**
  * Jump to the start of a chapter, by index.
  *
@@ -176,7 +183,12 @@ export function seekChapter(index: number) {
   if (!chapter) return;
   // `set` with a string: mpv's own parser is guaranteed to understand the
   // property, same as with aid/sid. A service's chapters are not mpv's: their time is where to go.
-  if (player.chaptersFromService) void command('seek', [String(chapter.time), 'absolute+exact']).catch(() => {});
+  if (player.chaptersFromService) {
+    // A seek as any other: a frame step under way hands mpv back first, or it would land a frame off the chapter.
+    const seek = () => command('seek', [String(chapter.time), 'absolute+exact']).catch(() => {});
+    const settle = beforeSeek();
+    void (settle ? settle.then(seek, () => {}) : seek());
+  }
   else void command('set', ['chapter', String(index)]).catch(() => {});
   if (!player.chaptersFromService) player.chapterIndex = index;
   showOsd(chapterTitle(chapter), { sub: formatTime(chapter.time) });

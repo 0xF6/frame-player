@@ -53,13 +53,16 @@
 
   // One press at a time: a second one before the answer would ask for the same again. And the film is the one
   // that was open at the press, whatever is open by the time the answer comes.
+  // What the server took is shown at once: a list that then fails to come must not leave the old button behind.
   async function keep() {
     if (keeping) return;
-    const { id, title } = open;
+    const film = open;
+    const { id, title } = film;
     const on = !isKept;
     keeping = true;
     try {
       await ask(`/list/${id}`, on ? 'PUT' : 'DELETE');
+      if (kept) kept = on ? [...kept.filter((f) => f.id !== id), film] : kept.filter((f) => f.id !== id);
       await list();
       void toast(t(on ? 'kept' : 'let_go', { title }));
     } finally {

@@ -30,7 +30,7 @@ import {
   frameStepNoteRestart,
 } from './frame-step.svelte';
 import { flushPosition, maybeRecordPosition, rememberTitle } from './history.svelte';
-import { pluginFileLoaded, pluginPropertyChanged } from './plugins/playback.svelte';
+import { pluginFileLoaded, pluginLoadFailed, pluginPropertyChanged } from './plugins/playback.svelte';
 import { t } from './i18n.svelte';
 import {
   cancelLoadFailure,
@@ -155,6 +155,8 @@ export const playerHooks: PlayerHooks = {
     // viewer's own, the way back to the room's film is run once the failure
     // has been said (`syncNoteLoadFailed`).
     const backToRoom = syncNoteLoadFailed(opening.attempting);
+    // A plugin's film that never loaded is over for its plugin too.
+    pluginLoadFailed();
     fileOpenFailed();
     if (!demoLoadFailed()) reportLoadFailure(backToRoom ?? undefined);
   },

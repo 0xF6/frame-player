@@ -3,13 +3,14 @@
 //
 // The compiler itself refuses `bind:` on a tag, `transition:`, `animate:`, `on:`, `{@html}`,
 // `<svelte:window>`, `<svelte:document>`, `<svelte:body>` and `<svelte:head>`. `EXPLAINED` says why, and what to write instead.
-import { SCHEMA } from '../generated/schema.js';
+import { GLYPH, SCHEMA } from '../generated/schema.js';
 
 const HTML = {
   div: 'fp-stack', section: 'fp-stack', main: 'fp-stack', article: 'fp-stack', ul: 'fp-list', ol: 'fp-list', li: 'fp-card',
   span: 'fp-text', p: 'fp-text', b: 'fp-text strong', strong: 'fp-text strong', small: 'fp-text size="s"',
   h1: 'fp-heading level={1}', h2: 'fp-heading', h3: 'fp-heading level={3}', button: 'fp-button', a: 'fp-button', input: 'fp-input',
   textarea: 'fp-input', select: 'fp-select', img: 'fp-image', hr: 'fp-divider', form: 'fp-form', progress: 'fp-progress', label: 'the label prop of the field',
+  code: 'fp-code', kbd: 'fp-code',
 };
 
 export const EXPLAINED = [
@@ -68,10 +69,18 @@ function valueProblem(spec, v) {
     case 'bool':
       return typeof v === 'boolean' ? null : 'is true or false: write the name alone, or {…}';
     case 'string':
-      return v === true ? 'needs a text' : typeof v === 'string' && v.length > spec.max ? `is longer than ${spec.max} characters` : null;
+      if (v === true) return 'needs a text';
+      if (typeof v === 'string' && spec.line && /[\t\n]/.test(v)) return 'is one line: it has a line break or a tab';
+      return typeof v === 'string' && v.length > spec.max ? `is longer than ${spec.max} characters` : null;
     case 'choices':
     case 'strings':
+    case 'marks':
       return 'is a list: write {[…]}';
+    case 'any':
+      // A tag that is known only when it runs: a bare name may be any tag's flag, and the player checks the rest.
+      return null;
+    case 'glyph':
+      return typeof v === 'string' && v.length <= GLYPH.max && new RegExp(GLYPH.pattern).test(v) ? null : 'must be the path data of a line drawing in a 24 by 24 box, beginning with M';
     default:
       return v === true ? 'needs an address' : null;
   }

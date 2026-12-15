@@ -87,7 +87,8 @@ impl Values {
             return Err(format!("a name in a store has 1 to {MAX_KEY} bytes and no control characters"));
         }
         let limit = if self.synced { MAX_SYNCED } else { MAX_LOCAL };
-        let (keys, size) = self.all().into_iter().filter(|(k, _)| *k != key).fold((0, 0), |(n, size), (k, v)| (n + 1, size + k.len() + v.len()));
+        let live = self.entries.iter().filter(|(k, _)| k.as_str() != key).filter_map(|(k, e)| Some((k, e.value.as_deref()?)));
+        let (keys, size) = live.fold((0, 0), |(n, size), (k, v)| (n + 1, size + k.len() + v.len()));
         if size + key.len() + value.len() > limit {
             return Err(format!("the plugin's store is full: it holds {} KiB", limit / 1024));
         }

@@ -22,7 +22,7 @@ const bundled = await build({
   platform: 'neutral',
   tsconfigRaw: '{}',
 });
-const { SCHEMA, LIMITS, ICONS, ...wire } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
+const { SCHEMA, LIMITS, ICONS, TONES, GLYPH, ...wire } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`);
 const union = (names) => names.map((n) => `'${n}'`).join(' | ');
 
 function tsType(p) {
@@ -35,24 +35,32 @@ function tsType(p) {
     case 'bool':
       return 'boolean';
     case 'enum':
-      return p.of === ICONS ? 'Icon' : union(p.of);
+      return p.of === ICONS ? 'Icon' : p.of === TONES ? 'Tone' : union(p.of);
     case 'choices':
       return 'readonly Choice[]';
     case 'strings':
       return 'readonly string[]';
+    case 'marks':
+      return 'readonly Mark[]';
+    case 'glyph':
+      return 'string';
   }
 }
 
 function limits(p) {
   switch (p.type) {
     case 'string':
-      return `up to ${p.max} characters`;
+      return `${p.line ? 'one line, ' : ''}up to ${p.max} characters`;
     case 'number':
       return `${p.int ? 'a whole number, ' : ''}${p.min} to ${p.max}`;
     case 'choices':
       return `up to ${p.max}`;
     case 'strings':
       return `up to ${p.max}, ${p.each} characters each`;
+    case 'marks':
+      return `up to ${p.max}, ${p.each} characters each, one line`;
+    case 'glyph':
+      return `path data, up to ${GLYPH.max} characters`;
     case 'image':
       return 'an address on a host of the manifest';
     default:
@@ -73,9 +81,16 @@ function elements() {
     "import type { Snippet } from 'svelte';",
     '',
     `export type Icon = ${union(ICONS)};`,
+    '/** The colour of a fact by what it means, in the player’s theme. */',
+    `export type Tone = ${union(TONES)};`,
     'export interface Choice {',
     '  value: string;',
     '  label: string;',
+    '}',
+    '/** A short fact on a card: `{ text: \'8.1\', tone: \'ok\' }`. */',
+    'export interface Mark {',
+    '  text: string;',
+    '  tone?: Tone;',
     '}',
     '/** What a handler is given: the event’s own fields, and nothing of a browser’s event. */',
     'export type FpEvent<F = {}> = { readonly type: string } & Readonly<F>;',
@@ -131,8 +146,8 @@ function reference() {
       out.push('| Prop | Type | What it is |', '|---|---|---|');
       for (const [prop, p] of props) {
         const limit = limits(p);
-        const type = p.of === ICONS ? 'an icon' : tsType(p).replaceAll('|', '\\|');
-        out.push(`| \`${prop}\`${p.required ? ' *' : ''} | ${p.of === ICONS ? type : `\`${type}\``} | ${p.doc}${limit ? ` ${limit[0].toUpperCase()}${limit.slice(1)}.` : ''} |`);
+        const type = p.of === ICONS ? 'an icon' : p.of === TONES ? 'a tone' : tsType(p).replaceAll('|', '\\|');
+        out.push(`| \`${prop}\`${p.required ? ' *' : ''} | ${p.of === ICONS || p.of === TONES ? type : `\`${type}\``} | ${p.doc}${limit ? ` ${limit[0].toUpperCase()}${limit.slice(1)}.` : ''} |`);
       }
       out.push('');
     }
@@ -143,12 +158,20 @@ function reference() {
     if (Object.keys(tag.events).length) out.push('');
   }
   out.push('## Icons', '', ICONS.map((i) => `\`${i}\``).join(', ') + '.', '');
+  out.push(
+    '## Tones',
+    '',
+    'A fact’s colour, chosen by what it means and drawn in the viewer’s theme: ' + TONES.map((i) => `\`${i}\``).join(', ') + '.',
+    '`ok`, `warn` and `error` are a good, a middling and a poor rating, the way rating sites colour theirs; `accent` is the',
+    'player’s accent, for what stands out without being good or bad.',
+    '',
+  );
   return out.join('\n');
 }
 
 const json = (value) => JSON.stringify(value, null, 1);
 const files = {
-  'generated/schema.js': `// ${NOTE}\nexport const SCHEMA = ${json(SCHEMA)};\nexport const LIMITS = ${json(LIMITS)};\n`,
+  'generated/schema.js': `// ${NOTE}\nexport const SCHEMA = ${json(SCHEMA)};\nexport const LIMITS = ${json(LIMITS)};\nexport const GLYPH = ${json(GLYPH)};\n`,
   'generated/wire.js':
     `// ${NOTE} The format is described in app/src/lib/plugins/ui/wire.ts.\n` +
     ['WIRE_VERSION', 'WIRE_MAGIC', 'ROOT_ID', 'OP', 'VALUE', 'NAMES', 'NAME_UNITS'].map((n) => `export const ${n} = ${json(wire[n])};\n`).join('') +

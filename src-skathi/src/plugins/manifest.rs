@@ -219,7 +219,8 @@ pub fn parse_host_rule(entry: &str, dev: bool) -> Result<HostRule, String> {
         None => (false, lower),
     };
     let (name, port) = match rest.rsplit_once(':') {
-        Some((name, port)) => (name, port.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(bad)?),
+        // Digits only: `parse` would take a sign as well, which the page refuses.
+        Some((name, port)) => (name, port.bytes().all(|b| b.is_ascii_digit()).then_some(port).and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).ok_or_else(bad)?),
         None => (rest, port_of_scheme),
     };
     let labels: Vec<&str> = name.split('.').collect();
@@ -347,6 +348,8 @@ mod tests {
     fn a_host_is_a_public_name() {
         assert_eq!(parse_host_rule("API.Example.com", false).unwrap(), HostRule { scheme: "https", name: "api.example.com".into(), wildcard: false, port: 443 });
         assert_eq!(parse_host_rule("*.example.org:8443", false).unwrap(), HostRule { scheme: "https", name: "example.org".into(), wildcard: true, port: 8443 });
+        assert!(parse_host_rule("example.org:+443", false).is_err() && parse_host_rule("example.org:", false).is_err());
+        assert_eq!(parse_host_rule("example.org:443", false).unwrap().port, 443);
         for host in ["localhost", "nas", "192.168.1.10", "10.0.0.1:8420", "[::1]", "nas.local", "router.lan", "*", "*.com", "a..b.com", "-a.com", "example.com:0", "example.com:99999", "https://example.com", "example.com/path"] {
             assert!(parse_host_rule(host, false).is_err(), "{host}");
         }

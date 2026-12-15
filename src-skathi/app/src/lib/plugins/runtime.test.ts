@@ -46,7 +46,7 @@ import { beginOpen, player } from '$lib/player.svelte';
 
 import { FakeIsolator, type FakeIsolate, type FakePlugin } from './fake-isolator';
 import { pluginLog } from './log';
-import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './playback.svelte';
+import { initPluginPlayback, pluginFileLoaded, pluginLoadFailed, pluginPropertyChanged } from './playback.svelte';
 import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, loadDevPlugin, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
@@ -168,6 +168,8 @@ afterEach(async () => {
   player.filePath = '';
   player.filename = null;
   pluginPropertyChanged('filename');
+  // A film handed to mpv that the test never loaded is not the next test's.
+  pluginLoadFailed();
   closePluginSection();
   await manager.stopAll();
   forgetGestures();
@@ -377,6 +379,23 @@ describe('installing', () => {
     expect(now().calls.some(([n]) => n === 'fpMount')).toBe(true);
   });
 
+  it('changes no file of a plugin whose old code does not stop', async () => {
+    openPluginSection(ID, 'home');
+    await settle();
+    const install = vi.spyOn(host, 'install');
+    // Waited for until `GONE_MS`, and still there (`manager.test.ts` has the wait itself).
+    const stuck = vi.spyOn(manager, 'stuck').mockReturnValue(true);
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    stuck.mockRestore();
+    expect(install).not.toHaveBeenCalled();
+    expect(plugins.error).not.toBe('');
+    expect(pluginById(ID)?.hash).not.toBe('h2');
+    install.mockRestore();
+  });
+
   it('leaves the switch to the host, which keeps it', async () => {
     const set = vi.spyOn(host, 'setEnabled');
     const work = installPluginFromFile();
@@ -395,6 +414,29 @@ describe('installing', () => {
     expect(set).toHaveBeenCalledTimes(1);
     expect(pluginById(ID)).toMatchObject({ on: true, hash: 'h2' });
     set.mockRestore();
+  });
+
+  it('gives what the sheet’s switches gave, as the settings’ switch would, before anything of it runs', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }, { name: 'catalog.open', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }), refused: ['toast', 'catalog.open'] });
+    const told = vi.spyOn(host, 'setPermission');
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true, { toast: true, 'catalog.open': false });
+    await work;
+    expect(told.mock.calls).toEqual([[ID, 'toast', true]]);
+    expect(pluginById(ID)?.refused).toEqual(['catalog.open']);
+    // An update keeps what was given; what is switched off on its sheet is taken back.
+    next = record({ hash: 'h3', manifest: manifest({ version: '3.0.0', permissions: asks }), refused: ['catalog.open'] });
+    const again = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true, { toast: false, 'catalog.open': false });
+    await again;
+    expect(told.mock.calls.at(-1)).toEqual([ID, 'toast', false]);
+    expect(pluginById(ID)?.refused?.toSorted()).toEqual(['catalog.open', 'toast']);
+    told.mockRestore();
   });
 
   it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
@@ -434,6 +476,27 @@ describe('installing', () => {
     expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i) as string)).join()).not.toContain('org.example.shelf');
     expect(plugins.list).toHaveLength(0);
   });
+});
+
+it('switched off while the player prepares its film sends nothing to mpv', async () => {
+  noteGesture(ID);
+  await manager.ensure(ID);
+  const { loadFiles } = await import('$lib/player.svelte');
+  let go: () => void = () => {};
+  vi.mocked(loadFiles).mockImplementationOnce(async (paths: string[], claim?: { stale: boolean }) => {
+    await new Promise<void>((resolve) => (go = resolve));
+    if (claim?.stale) return false;
+    full.push(...paths);
+    return true;
+  });
+  const asked = playerOf(now()).open({ key: '1', url: FILM, title: 'A film' }).catch((e: unknown) => e);
+  await settle();
+  const off = setPluginEnabled(pluginById(ID) as PluginRecord, false);
+  await settle();
+  go();
+  expect(await asked).toBeInstanceOf(Error);
+  await off;
+  expect(full).toHaveLength(0);
 });
 
 describe('a plugin link', () => {
@@ -544,6 +607,21 @@ describe('a removal', () => {
     expect(plugins.active).toHaveLength(1);
     expect(ownRecordOf(REF)?.pos).toBe(500);
     await refreshPlugins();
+    expect(ownRecordOf(REF)?.pos).toBe(500);
+  });
+
+  it('that the player cannot note down is not made: the plugin and its films stay', async () => {
+    await watched();
+    const removed = vi.spyOn(host, 'remove');
+    const set = vi.spyOn(Object.getPrototypeOf(localStorage), 'setItem').mockImplementation(function (this: Storage, ...args: unknown[]) {
+      if (args[0] === LEAVING) throw new Error('full');
+      return original.apply(this, args as [string, string]);
+    });
+    await removePlugin(pluginById(ID) as PluginRecord);
+    set.mockRestore();
+    expect(plugins.error).not.toBe('');
+    expect(removed).not.toHaveBeenCalled();
+    expect(plugins.list).toHaveLength(1);
     expect(ownRecordOf(REF)?.pos).toBe(500);
   });
 
@@ -828,6 +906,31 @@ describe('an address the viewer gives', () => {
     expect(pluginLog(ID)).not.toContain('nas.example.com');
   });
 
+  it('whose certificate could not be saved is asked about again at the next press', async () => {
+    const NAS = 'https://nas.example.com:8920';
+    const print = 'cd'.repeat(32);
+    disk = [record({ origins: [NAS] })];
+    await refreshPlugins();
+    await manager.ensure(ID);
+    const first = now() as FakeIsolate & { onnetwork?: (e: unknown) => void };
+    first.onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print });
+    noteGesture(ID);
+    await settle();
+    const pin = vi.spyOn(host, 'pinOrigin').mockRejectedValueOnce(new Error('the disk is full'));
+    answerPluginAsk(true);
+    await settle();
+    pin.mockRestore();
+    expect(find(ID).pins ?? {}).toEqual({});
+    expect(first.dead).toBe(false);
+    expect(pluginLog(ID)).toContain('not saved');
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'certificate', origin: NAS, fingerprint: print });
+    answerPluginAsk(true);
+    await settle();
+    expect(find(ID).pins).toEqual({ [NAS]: [print] });
+  });
+
   it('is not written to the log when a connection to it is refused', async () => {
     await manager.ensure(ID);
     const isolate = now() as FakeIsolate & { onnetwork?: (e: unknown) => void };
@@ -914,6 +1017,28 @@ describe('an address the viewer gives', () => {
     expect(pluginById(ID)?.origins).toEqual([]);
   });
 
+  it('takes the addresses its name led to and the certificates accepted for them before the host is asked', async () => {
+    const NAS = 'https://nas.example.com:443';
+    const AT = 'https://192.168.1.40:443';
+    const OTHER = 'https://192.168.1.50:443';
+    const pin = ['a'.repeat(64)];
+    disk = [record({ origins: [NAS, OTHER], addresses: { [NAS]: [AT] }, pins: { [NAS]: pin, [AT]: pin, [OTHER]: pin } })];
+    await refreshPlugins();
+    const was = host.revokeOrigin;
+    let done: () => void = () => {};
+    host.revokeOrigin = async (id, origin) => {
+      await new Promise<void>((resolve) => (done = resolve));
+      return was(id, origin);
+    };
+    const work = revokePluginOrigin(pluginById(ID) as PluginRecord, NAS);
+    await settle();
+    expect(pluginById(ID)?.addresses).toEqual({});
+    expect(pluginById(ID)?.pins).toEqual({ [OTHER]: pin });
+    done();
+    await work;
+    host.revokeOrigin = was;
+  });
+
   it('is gone from the plugin the moment it is taken back', async () => {
     disk = [record({ origins: [HOME] })];
     await refreshPlugins();
@@ -989,6 +1114,21 @@ describe('a film of a plugin’s', () => {
     expect(events().at(-1)).toBe('stopped 100');
     expect(events()).toHaveLength(4);
     expect(JSON.stringify(now().calls)).not.toContain('mine');
+  });
+
+  it('that never loads still ends with one stopped, when it fails or another film replaces it', async () => {
+    await start();
+    pluginLoadFailed();
+    await settle();
+    expect(events()).toEqual(['stopped 0']);
+    await start({ key: '2' });
+    await start({ key: '3' });
+    await settle();
+    expect(callsOf(now(), 'fpPlayback').map((e) => `${e.type} ${e.key}`)).toEqual(['stopped 1', 'stopped 2']);
+    playing(latest(), 5, 100);
+    await settle();
+    expect(events().at(-1)).toBe('started 5');
+    expect(events().filter((e) => e.startsWith('stopped'))).toHaveLength(2);
   });
 
   it('keeps its plugin running while it plays', async () => {
@@ -1142,14 +1282,21 @@ describe('a film of a plugin’s', () => {
 
   it('left while the player stays is waited for as any call, and a late goodbye costs the plugin nothing', async () => {
     let calls = 0;
-    isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? (calls++, new Promise(() => {})) : undefined) });
+    let goodbye: () => void = () => {};
+    isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? (calls++, new Promise<void>((done) => (goodbye = done))) : undefined) });
     await start();
     playing(latest(), 12, 100);
     const first = now();
+    const release = vi.spyOn(manager, 'release');
     playing('/films/mine.mkv', 5, 50);
     await vi.advanceTimersByTimeAsync(1600);
-    // Not cut at the closing time: the plugin still has its goodbye.
+    // Not cut at the closing time: the plugin still has its goodbye, and the film's hold with it.
     expect(calls).toBe(1);
+    expect(release).not.toHaveBeenCalledWith(ID, 'film');
+    goodbye();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(release).toHaveBeenCalledWith(ID, 'film');
+    release.mockRestore();
     await vi.advanceTimersByTimeAsync(40_000);
     expect(first.dead).toBe(false);
   });

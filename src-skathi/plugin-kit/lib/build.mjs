@@ -45,12 +45,13 @@ function notices(dir, inputs) {
 
 const posix = (path) => path.split(sep).join('/');
 
-/** What stops a build: `problems` are lines for the author, each with its place. */
+/** What stops a build: `problems` are lines for the author, each with its place; `files`, the files they are in. */
 export class BuildError extends Error {
-  constructor(problems) {
+  constructor(problems, files = []) {
     super(problems.join('\n'));
     this.name = 'BuildError';
     this.problems = problems;
+    this.files = files;
   }
 }
 
@@ -246,7 +247,8 @@ export async function build(dir, { dev = false, minify = false } = {}) {
     });
   } catch (error) {
     if (!error.errors) throw error;
-    throw new BuildError([...new Set(error.errors.map(line))]);
+    const files = error.errors.map((e) => e.location?.file).filter(Boolean).map((file) => resolve(dir, file));
+    throw new BuildError([...new Set(error.errors.map(line))], [...new Set(files)]);
   }
   warnings.push(...result.warnings.map(line));
   const script = result.outputFiles.find((f) => f.path.endsWith('main.js'));
@@ -261,7 +263,7 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   for (const key of used) {
     if (Object.keys(locales).length && !Object.hasOwn(locales.en ?? {}, key)) throw new BuildError([`t('${key}') is in the code and not in locales/en.json`]);
   }
-  for (const [name, call] of [['storage', /\bstorage\s*\.\s*(get|set|remove|all)\b/], ['secrets', /\bsecrets\s*\.\s*(get|set|remove)\b/], ['player.open', /\bplayer\s*\.\s*open\b/], ['toast', /\btoast\s*\(/], ['net', /\bfetch\s*\(/]]) {
+  for (const [name, call] of [['storage', /\bstorage\s*\.\s*(get|set|remove|all)\b/], ['secrets', /\bsecrets\s*\.\s*(get|set|remove)\b/], ['player.open', /\bplayer\s*\.\s*(open|capabilities)\b/], ['toast', /\btoast\s*\(/], ['net', /\bfetch\s*\(/]]) {
     if (seen.sources.some((s) => call.test(s)) && !manifest.permissions.some((p) => p.name === name)) warnings.push(`the code seems to use "${name}", which plugin.json does not ask for`);
   }
   const files = { 'plugin.json': Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`), 'main.js': Buffer.from(code) };

@@ -41,15 +41,27 @@
     place.busy(false);
   }
 
-  const home = () => ask<{ shelves: typeof shelves }>('/api/home', (page) => (shelves = page.shelves));
+  const home = () =>
+    ask<{ shelves: NonNullable<typeof shelves> }>('/api/home', (page) => {
+      shelves = page.shelves;
+      fresh(page.shelves.flatMap((shelf) => shelf.items));
+    });
 
   const search = (from: number) =>
     ask<{ total: number; items: Item[] }>(`/api/items?q=${encodeURIComponent(query)}&from=${from}`, (page) => {
       total = page.total;
       found = from ? [...found, ...page.items] : page.items;
+      fresh(page.items);
     });
 
+  // The films read again where the server has a new place of one, the open one too; where the viewer was stays.
+  const fresh = (items: Item[]) => {
+    const now = open && items.find((i) => i.id === open?.id);
+    if (now) open = now;
+  };
+
   $effect(() => {
+    void server.progress;
     if (server.signedIn) return void (query ? search(0) : home());
     // Nothing of the server they left is shown under the next one.
     asked++;

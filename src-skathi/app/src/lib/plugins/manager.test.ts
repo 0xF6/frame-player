@@ -219,6 +219,29 @@ describe('an end nobody asked for', () => {
     expect(isolator.alive).toHaveLength(1);
   });
 
+  it('counts a start that was let go of before its time as none', async () => {
+    manager.hold(ID, 'surface');
+    await manager.ensure(ID);
+    isolator.alive[0].finish({ reason: 'crashed' });
+    await tick(1);
+    await manager.ensure(ID);
+    isolator.alive[0].finish({ reason: 'crashed' });
+    await tick(0);
+    expect(phases().at(-1)).toBe('failed crashed again');
+    // Closed while the next start waits: it does not start, and does not count.
+    manager.release(ID, 'surface');
+    await tick(10_000);
+    expect(isolator.made).toHaveLength(2);
+    manager.hold(ID, 'surface');
+    await manager.ensure(ID);
+    for (let i = 0; i < 2; i++) {
+      isolator.alive[0].finish({ reason: 'crashed' });
+      await tick(10_000);
+    }
+    expect(isolator.made).toHaveLength(5);
+    expect(isolator.alive).toHaveLength(1);
+  });
+
   it('counts afresh when the ten minutes are over', async () => {
     manager.hold(ID, 'surface');
     await manager.ensure(ID);
@@ -394,6 +417,7 @@ describe('one that ran out of time or memory', () => {
     await next;
     expect(phases().at(-1)).toBe('failed stuck');
     expect(lines).toContain('warn it was ended and still runs');
+    expect(manager.stuck(ID)).toBe(true);
     expect(isolator.made).toHaveLength(1);
     await tick(2 * GONE_MS);
     await manager.ensure(ID);
@@ -435,12 +459,12 @@ describe('more than there is room for', () => {
   it('holds when all of them are asked for at once', async () => {
     level = 'process';
     isolator.createDelay = 50;
-    let most = 0;
-    const started = ids.map((id) => manager.ensure(id).then(() => (most = Math.max(most, isolator.alive.length)), (e) => e as Error));
+    const started = ids.map((id) => manager.ensure(id).then(() => {}, (e) => e as Error));
     await tick(10_000);
     const answers = await Promise.all(started);
     expect(answers.filter((a) => a instanceof Error)).toEqual([]);
-    expect(most).toBe(AT_ONCE.process);
+    // As each was made, not after: one more made and ended before an answer would not be seen then.
+    expect(isolator.most).toBe(AT_ONCE.process);
     expect(isolator.alive).toHaveLength(AT_ONCE.process);
   });
 });

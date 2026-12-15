@@ -39,7 +39,7 @@ import { parseTorrentUrl, sourceId } from '$lib/source';
 import { contentOf } from '$lib/sync/content';
 
 import { BEGINNING } from './resume-decision';
-import { addPluginSource, addressOfOpening, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, isPluginOpening, isPluginRef, parsePluginRef, pluginGroupKey, pluginRef, refOf, setActivePlugins, type PluginSource } from './sources';
 
 const dropped = forgetPoster as unknown as ReturnType<typeof vi.fn>;
 const purged = purgeLinkPosters as unknown as ReturnType<typeof vi.fn>;
@@ -196,6 +196,10 @@ describe('what is kept of a plugin’s film', () => {
   it('is private by its address alone, where a reload lost whose film it is', async () => {
     const url = addressOfOpening('https://media.example.com/3.mkv?key=s3cret');
     expect(refOf(url)).toBeNull();
+    // Known for a plugin's without its options: mpv is not handed it without the gate.
+    expect(isPluginOpening(url)).toBe(true);
+    expect(isPluginOpening('https://media.example.com/3.mkv#fp-film')).toBe(false);
+    expect(isPluginOpening('https://media.example.com/3.mkv')).toBe(false);
     expect(isPrivatePath(url)).toBe(true);
     persistPosition(url, 600, 6000, 'A film');
     expect(stored()).not.toContain('3.mkv');

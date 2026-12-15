@@ -115,9 +115,32 @@ export const app: {
   openExternal(url: string): Promise<void>;
 };
 
+/**
+ * What the player plays as it is, so that a media server can send the file itself rather than a transcode. The
+ * same on every machine: what the player's own decoders take, not a survey of the computer. Names are FFmpeg's.
+ */
+export interface Capabilities {
+  /** `h264`, `hevc`, `av1`, `vp9`… 8 and 10 bits. */
+  video: readonly string[];
+  /** `aac`, `opus`, `flac`, `ac3`, `eac3`, `dts`, `truehd`… */
+  audio: readonly string[];
+  /** By the usual extension: `mkv`, `mp4`, `webm`, `ts`… */
+  containers: readonly string[];
+  /** Segmented streams it follows besides a plain file: `hls`. */
+  streams: readonly string[];
+  /** `hdr10`, `hdr10+`, `hlg`, `dolbyvision` (profiles 5 and 8); tone-mapped where the screen is not HDR. */
+  hdr: readonly string[];
+  /** Inside the film, and as `Film.subtitles` files (the text ones): `srt`, `ass`, `vtt`, `pgs`… */
+  subtitles: readonly string[];
+  /** The largest picture it decodes. */
+  maxResolution: { width: number; height: number };
+}
+
 export const player: {
   /** Plays a film (`player.open`). Only in answer to a press of the viewer's, or as the plugin's last film ended. */
   open(film: Film): Promise<void>;
+  /** What it plays directly (`player.open`). Any time, no press needed. */
+  capabilities(): Promise<Capabilities>;
 };
 
 export const catalog: {

@@ -271,8 +271,9 @@ export function closeTopmost() {
     return;
   }
   // A question about a plugin waits on its answer the same way; Escape is "no". With the settings
-  // in a window of their own it is that window's (above).
-  if (plugins.ask && !apart) {
+  // in a window of their own it is that window's (above). Asked from the settings in this window it
+  // is painted with them, under the conversion offer, which goes first then (`Dialogs.svelte`).
+  if (plugins.ask && !apart && !(overlays.settings && cast.offer)) {
     answerPluginAsk(false);
     return;
   }

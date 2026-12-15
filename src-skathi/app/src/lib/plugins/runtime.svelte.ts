@@ -27,7 +27,7 @@ import type { PluginLink } from '$lib/sync/link.svelte';
 
 import { cardOfIndex, type PluginCard } from './card';
 import { cleanLine } from './film';
-import { accessOf, grantsOf, may, originPattern, type PlayerCall } from './grants';
+import { accessOf, choiceChanges, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
@@ -189,12 +189,14 @@ function leaving(): string[] {
   }
 }
 
-function setLeaving(ids: string[]): void {
+/** Whether it was written down. */
+function setLeaving(ids: string[]): boolean {
   try {
     if (ids.length) localStorage.setItem(LEAVING_KEY, JSON.stringify(ids));
     else localStorage.removeItem(LEAVING_KEY);
+    return true;
   } catch {
-    // Nowhere to keep it: the removal is finished by the run that began it, or not at all.
+    return false;
   }
 }
 
@@ -258,14 +260,19 @@ export async function refreshPlugins(): Promise<void> {
 
 // ---- Questions ----
 
-let answerAsk: ((yes: boolean) => void) | null = null;
+let answerAsk: ((choice: Choice | null) => void) | null = null;
 
-/** Puts a question and waits for the answer. One already up answers the new one "no". */
-function askViewer(ask: PluginAsk): Promise<boolean> {
-  if (plugins.ask) return Promise.resolve(false);
+/**
+ * Puts a question and waits for the answer: null for "no", else where the sheet's switches of optional
+ * permissions stood. One already up answers the new one "no".
+ */
+function askConsent(ask: PluginAsk): Promise<Choice | null> {
+  if (plugins.ask) return Promise.resolve(null);
   plugins.ask = ask;
   return new Promise((resolve) => (answerAsk = resolve));
 }
+
+const askViewer = async (ask: PluginAsk): Promise<boolean> => (await askConsent(ask)) !== null;
 
 /** "A link asks to install a plugin": the first of a link's two questions, before anything is fetched. */
 export const askAboutLink = (link: PluginLink, card: PluginCard | null = null): Promise<boolean> => askViewer({ kind: 'link', link, card });
@@ -282,12 +289,12 @@ export async function catalogCardOf(id: string): Promise<PluginCard> {
 /** What became of a link, in one sentence and one button. */
 export const tellAboutLink = (message: string): Promise<boolean> => askViewer({ kind: 'notice', message });
 
-/** The viewer's answer (the dialog's buttons; Escape is "no"). */
-export function answerPluginAsk(yes: boolean): void {
+/** The viewer's answer (the dialog's buttons; Escape is "no"), with the switches of the sheet. */
+export function answerPluginAsk(yes: boolean, choice: Choice = {}): void {
   const answer = answerAsk;
   answerAsk = null;
   plugins.ask = null;
-  answer?.(yes);
+  answer?.(yes ? choice : null);
 }
 
 /** When the viewer last pressed something of a plugin's. Over a new start of it too: it is the same viewer. */
@@ -418,7 +425,8 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     if (!plugins.loaded) await refreshPlugins();
     const offered = await offer(host);
     const { inspection, downloaded } = offered;
-    if (!(await askViewer({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) }))) {
+    const choice = await askConsent({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) });
+    if (!choice) {
       await offered.drop?.().catch(() => {});
       ended = 'declined';
       return;
@@ -428,12 +436,16 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     const held = manager.held(id);
     // The files that ran until now are not the ones that will: the old code is gone before they change.
     await stopPlugin(id);
+    // The wait has an end, which is not the old code's: one still running keeps its files as they are.
+    if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
     try {
       // By the hash the viewer was shown: a file exchanged in between is another package.
-      const installed = readRecord(await settled(offered.install(inspection.hash) as Promise<unknown>));
-      put(installed);
+      let installed = readRecord(await settled(offered.install(inspection.hash) as Promise<unknown>));
       // The switch is kept by the host, but for a package in the place of a developer's folder.
-      if (was?.on && !installed.on) put(readRecord(await settled(host.setEnabled(id, true, inspection.hash))));
+      if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash)));
+      // The page has it only with what the sheet gave, so nothing of it starts with less. A step that fails
+      // reads the host's list again (`settled`), which has whatever was done.
+      put(await withChoice(installed, choice));
       ended = 'installed';
     } finally {
       const now = pluginById(id);
@@ -479,16 +491,38 @@ export function loadDevPlugin(path: string): Promise<void> {
 export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<void> {
   const id = record.manifest.id;
   return guarded(async () => {
+    let choice: Choice = {};
     if (on) {
-      if (!record.approved && !(await askViewer({ kind: 'enable', plugin: record }))) return;
+      if (!record.approved) {
+        const answer = await askConsent({ kind: 'enable', plugin: record });
+        if (!answer) return;
+        choice = answer;
+      }
     } else {
       // Off here before anything is awaited: from this line nothing of it starts, and nothing of it is answered.
       put({ ...record, on: false });
       void stopPlugin(id);
       gestures.delete(id);
     }
-    put(readRecord(await settled(seam.host?.setEnabled(id, on, record.hash))));
+    const now = readRecord(await settled(seam.host?.setEnabled(id, on, record.hash)));
+    // Before the page has it as on, so that nothing of it starts with less than the sheet gave.
+    put(on ? await withChoice(now, choice) : now);
   });
+}
+
+/**
+ * The record with the consent sheet's switches of optional permissions in it, each told to the host as the
+ * settings' switch tells it (`setPluginPermission`). The plugin was approved a moment before; nothing of it runs.
+ */
+async function withChoice(record: PluginRecord, choice: Choice): Promise<PluginRecord> {
+  const id = record.manifest.id;
+  let refused = record.refused ?? [];
+  for (const [permission, on] of choiceChanges(record, choice)) {
+    await settled(seam.host?.setPermission(id, permission, on));
+    refused = [...refused.filter((p) => p !== permission), ...(on ? [] : [permission])];
+  }
+  const { refused: _, ...rest } = record;
+  return refused.length ? { ...rest, refused } : rest;
 }
 
 /** Its film is on, or on its way to mpv. */
@@ -508,7 +542,8 @@ export function removePlugin(record: PluginRecord): Promise<void> {
     await settled(
       (async () => {
         await stopPlugin(id);
-        setLeaving([...leaving(), id]);
+        // Nowhere to keep it: a run ended after the host let go would leave the history with nothing to say whose it was.
+        if (!setLeaving([...leaving(), id])) throw new Error(t('plugin.remove_unmarked'));
         // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
         await seam.host?.remove(id);
       })(),
@@ -562,7 +597,11 @@ export function revokePluginOrigin(record: PluginRecord, origin: string): Promis
   return guarded(async () => {
     // Gone from the record before anything is awaited: a start while the host is asked is made without it.
     const now = pluginById(id) ?? record;
-    put({ ...now, origins: now.origins.filter((o) => o !== origin) });
+    // As the host does: the addresses the name led to go with it, and every certificate accepted for either.
+    const ledTo = now.addresses?.[origin] ?? [];
+    const addresses = Object.fromEntries(Object.entries(now.addresses ?? {}).filter(([o]) => o !== origin));
+    const pins = Object.fromEntries(Object.entries(now.pins ?? {}).filter(([o]) => o !== origin && !ledTo.includes(o)));
+    put({ ...now, origins: now.origins.filter((o) => o !== origin), addresses, pins });
     await endedFor(id, () => seam.host?.revokeOrigin(id, origin));
   });
 }
@@ -736,7 +775,14 @@ async function askCertificate(id: string): Promise<void> {
   if (record.pins?.[asked.origin]?.includes(asked.fingerprint) || !accessOf(record).origins.includes(asked.origin)) return;
   const changed = !!record.pins?.[asked.origin]?.length;
   if (!(await askViewer({ kind: 'certificate', plugin: record, ...asked, changed }))) return;
-  await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
+  try {
+    await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
+  } catch (e) {
+    // Not written down: asked again at the next press, unless the host has heard of another certificate meanwhile.
+    logLine(id, 'error', `the accepted certificate was not saved: ${explain(e)}`);
+    if (!certificates.has(id)) certificates.set(id, asked);
+    return;
+  }
   const now = pluginById(id);
   if (!now || !mayRun(now)) return;
   put({ ...now, pins: { ...now.pins, [asked.origin]: [asked.fingerprint] } });

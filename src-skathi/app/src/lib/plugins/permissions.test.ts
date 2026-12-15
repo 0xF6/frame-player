@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readManifest } from './manifest';
-import { consentChange, consentLines, covered, offline } from './permissions';
+import { consentChange, consentLines, covered, offline, sheetLines, switchLines } from './permissions';
 
 const manifest = (over: Record<string, unknown> = {}) =>
   readManifest({ id: 'org.example.shelf', name: 'Shelf', version: '1.0.0', api: 1, hosts: [], permissions: [], ...over });
@@ -90,5 +90,26 @@ describe('what an update changes', () => {
     expect(covered(['*.example.org'], 'evilexample.org')).toBe(false);
     expect(covered(['*.example.org'], 'a.example.org:8443')).toBe(false);
     expect(covered(['a.example.org'], '*.a.example.org')).toBe(false);
+  });
+});
+
+describe('the sheet: lines, and one sentence for what costs nothing', () => {
+  const m = manifest({
+    hosts: ['api.example.org'],
+    permissions: [{ name: 'net' }, { name: 'storage' }, { name: 'toast', optional: true }, { name: 'image' }],
+    sections: [{ id: 'home', title: 'Home' }],
+  });
+  const lines = consentLines(m);
+
+  it('says what costs nothing in the sentence and nothing of it as a line', () => {
+    const { listed, quiet } = sheetLines(lines, new Map());
+    expect(ids(listed)).toEqual(['ordinary hosts']);
+    expect(ids(quiet)).toEqual(['info storage', 'info sections', 'info toast', 'info image']);
+  });
+
+  it('keeps an optional permission a line with its switch, however little it costs', () => {
+    const { listed, quiet } = sheetLines(lines, switchLines(m, lines));
+    expect(ids(listed)).toEqual(['ordinary hosts', 'info toast']);
+    expect(quiet.map((l) => l.id)).not.toContain('toast');
   });
 });

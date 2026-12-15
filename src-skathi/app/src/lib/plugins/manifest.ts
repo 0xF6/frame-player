@@ -9,6 +9,7 @@
  * Pure.
  */
 import { PERMISSIONS, type Manifest, type Permission, type PermissionEntry } from './types';
+import { validGlyph } from './ui/schema';
 
 export const PLUGIN_API = 1;
 const MAX_HOSTS = 64;
@@ -21,8 +22,6 @@ const HOST = new RegExp(`^(\\*\\.)?((?:${LABEL}\\.)+${LABEL})(?::0*([0-9]{1,5}))
 const DEV_HOST = new RegExp(`^(http://)?(\\*\\.)?((?:${LABEL}\\.)*${LABEL})(?::0*([0-9]{1,5}))?$`);
 /** Names of a network's own, not the world's: the host refuses the same ones (`manifest.rs`). */
 const PRIVATE = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);
-/** Path data and nothing else: letters of the commands, numbers, separators. */
-export const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
 
 /** The manifest cannot be used, and why, in words for the plugin's author. */
 export class ManifestError extends Error {}
@@ -90,7 +89,8 @@ export function readManifest(raw: unknown, dev = false): Manifest {
     return { id: sid, title: line(e.title, 60) || sid, ...(e.search === true ? { search: true } : {}) };
   });
   if (sections.length > MAX_SECTIONS || new Set(sections.map((s) => s.id)).size !== sections.length) fail(`it has up to ${MAX_SECTIONS} sections, each with its own id`);
-  const glyph = typeof m.glyph === 'string' && m.glyph.length <= 2000 && GLYPH.test(m.glyph) ? m.glyph : '';
+  // The host's rule (`valid_glyph`), which an `fp-button`'s `glyph` is held to as well.
+  const glyph = validGlyph(m.glyph) ? m.glyph : '';
   const author = line(m.author, 80);
   const description = line(m.description, 300);
   return {

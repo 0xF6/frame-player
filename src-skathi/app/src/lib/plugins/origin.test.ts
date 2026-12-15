@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import VECTORS from './access-vectors.txt?raw';
+import VECTORS from '../../../../src/plugins/access-vectors.txt?raw';
 
 import { mayReach, originOf, reach, type Access } from './origin';
 

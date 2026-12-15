@@ -44,6 +44,13 @@ export class Surface {
   error = $state('');
   /** Something of the plugin's stands in it. */
   drawn = $state(false);
+  /**
+   * What it draws needs the catalog's width (`needsWidth`). Kept over a new isolate's start, so that a page
+   * drawn again does not change its sheet; before the first batch it is a form, which is what a sign-in is.
+   */
+  wide = $state(false);
+  /** Its first batch said how wide it is (`wide`): till then the sheet is not shown at a width it may leave at once. */
+  shaped = $state(false);
   session: Session | null = null;
   view: SurfaceView | null = null;
   closed = false;
@@ -94,6 +101,11 @@ function draw(surface: Surface, session: Session): void {
       return !!record && mayReach(accessOf(record), url);
     },
     pictureAt: (url) => pictureAt(plugin, url),
+    onwidth: (wide) => {
+      if (surface.session !== session) return;
+      surface.wide = wide;
+      surface.shaped = true;
+    },
     onstop: (fault, detail) => {
       if (surface.session === session) fail(surface, new Error(`what it drew could not be read (${fault}): ${detail}`));
     },

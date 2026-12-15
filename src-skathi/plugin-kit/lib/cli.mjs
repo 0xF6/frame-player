@@ -96,16 +96,24 @@ try {
     const outside = new Set();
     // A build that failed does not say what it read: until one ends well, everything beside those files counts.
     let failed = false;
-    const make = async () => {
-      const built = await intoFolder(true).catch(problems);
-      failed = !built;
-      if (!built) return;
-      used = new Set(built.inputs.filter((file) => !within(join(dir, 'src'), file)));
-      for (const folder of new Set([...used].map(dirname))) {
+    const follows = (files) => {
+      for (const folder of new Set(files.filter((file) => !within(join(dir, 'src'), file)).map(dirname))) {
         if (outside.has(folder)) continue;
         outside.add(folder);
         watch(folder, (_, name) => (failed || used.has(join(folder, name ?? ''))) && again()).on('error', () => outside.delete(folder));
       }
+    };
+    const make = async () => {
+      let broken = [];
+      const built = await intoFolder(true).catch((error) => {
+        broken = error?.files ?? [];
+        return problems(error);
+      });
+      failed = !built;
+      // The file a failed build stopped at is followed too, or mending it, before any build ended well, is not heard.
+      if (!built) return follows(broken);
+      used = new Set(built.inputs.filter((file) => !within(join(dir, 'src'), file)));
+      follows([...used]);
     };
     // Before the first build, and before it is said: what was saved ahead of a watch is not heard of.
     // The plugin's folder itself, for what is made or replaced in it: a watch on a file ends with that file.

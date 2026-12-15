@@ -12,7 +12,7 @@ cd plugin-kit && bun install          # once: the kit needs its own node_modules
 cd ../my-plugin && bun add -d file:../plugin-kit
 ```
 
-It needs Node 22 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
+It needs Node 22.2 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
 checker and the tags' types read the same copy.
 
 The kit is MIT ([LICENSE](LICENSE)): your plugin may have any licence; the player itself is GPL-3.0-or-later.
@@ -96,13 +96,28 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
   beside it), `chapters` (for a stream without its own) and `skip` (the opening and the credits) feed the player's
   subtitle menu, chapter list and Skip button. A film from a server with an accepted certificate gets no cookie marked
   `Secure`: send a key in `headers` or the address.
+- **What the player plays as it is** (`player.capabilities()`, with `player.open`): video and audio codecs, containers,
+  segmented streams, HDR kinds, subtitle formats and the largest picture, by FFmpeg's names, so that a media server
+  can send the file itself rather than a transcode. It is the same on every machine (what the player's decoders take,
+  never the computer's graphics or screen), and it is asked without a press.
+- **A code to type elsewhere** (`<fp-code>`): a sign-in or pairing code, shown large with the player's own Copy button.
+  The player copies it when the viewer presses that button; a plugin never reaches the clipboard itself.
+- **A rating on a card** goes in one place: `corner` over the picture, where it is compared across a grid or a list.
+  `marks` then carry what the corner and the tick do not say (a genre, "new", the quality), and a film seen to the end
+  is `watched`, not a mark as well:
+
+  ```svelte
+  <fp-card title={film.title} image={film.poster} corner={film.rating.toFixed(1)} cornertone={film.rating >= 7 ? 'ok' : 'normal'}
+    marks={[{ text: film.genre, tone: 'muted' }]} watched={film.seen} />
+  ```
 - **What the plugin hears of it** (`playback`): `started`, `progress`, `paused`, `resumed`, `track` when the viewer
   picks one, `ended` when it played to its end, and `stopped` once for every opening, after `ended` too. `failed` when the
   stream did not begin within 30 seconds. An answer is waited for as any call; `stopped` for 1.5 seconds when the player
   is quitting, and a late one does not count against the plugin.
 - **The address of a film is never kept.** The history has `key` and `source`; when the viewer chooses the film there, `open`
   is called and the film it *returns* is played. It may return nothing, and the player says the film could not be opened.
-- **An optional permission starts off**, and the viewer may take it back at any time. Until they allow it, a call of `storage`,
+- **An optional permission starts off**: the viewer may switch it on as they install or update the plugin (a switch on
+  its line of the sheet) or later in the settings, and take it back at any time. Until they allow it, a call of `storage`,
   `secrets`, `toast`, `player` or `catalog` is a rejected promise and everything else of the plugin works: catch it. Without
   `net` there is no `fetch`. `image` cannot be optional: without it `skathi:image` is not there to import.
 - **Stopped for silence.** Code that runs for 2 seconds without a pause, more than 3000 messages in a second, or

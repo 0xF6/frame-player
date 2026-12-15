@@ -89,11 +89,12 @@ test('context, a component by a variable, <svelte:element>, an attribute spread'
     `<script>import { setContext } from 'svelte'; import A from './A.svelte'; import B from './B.svelte';
       let tone = $state('muted'); setContext('tone', () => tone); let One = $state.raw(A);</script>
     <One /><svelte:element this={'fp-heading'} level={1}>dynamic</svelte:element>
+    <svelte:element this={'fp-button'} disabled>off</svelte:element>
     <fp-button onpress={() => { One = B; tone = 'warn'; }}>go</fp-button>`,
     { 'src/A.svelte': `<fp-text>A</fp-text>`,
       'src/B.svelte': `<script>import { getContext } from 'svelte'; const tone = getContext('tone'); let more = $derived({ tone: tone(), size: 'l' });</script><fp-text {...more}>B</fp-text>` },
   );
-  assert.match(s.text, /^fp-text\n  "A"\nfp-heading level=1\n  "dynamic"/);
+  assert.match(s.text, /^fp-text\n  "A"\nfp-heading level=1\n  "dynamic"\nfp-button disabled=true\n  "off"/);
   press(s, 'go');
   assert.match(s.text, /^fp-text size="l" tone="warn"\n  "B"/);
 });

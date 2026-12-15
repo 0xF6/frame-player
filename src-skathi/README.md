@@ -53,30 +53,30 @@ library build under `../scripts`, `../scripts/dmg-settings.py`, and `../.prototo
 
 ## Skathi
 
-One pin, `rev` on the `skathi` line of `Cargo.toml`: upstream's master at `1b8e6308` (2026-12-14, 0.13
-unreleased), for the plugins' isolates (`skathi:isolator`). The Rust crate comes from it as a git
-dependency; `scripts/fetch-skathi.mjs` packs `@skathi-native/runtime` and `@skathi-native/cli` from cargo's
-own checkout of the same commit into `app/.skathi/` and builds the CLI's CSS checker there. Master keeps the
-number of its last release (0.12.0), so the number says nothing of the commit: the packed packages carry
-`skathiCommit`, and `skathi-version.mjs installed` holds the installed ones to it.
+Skathi 0.13.0 from the registries: `skathi = "0.13"` on the `skathi` line of `Cargo.toml` (crates.io)
+and `@skathi-native/runtime` and `@skathi-native/cli` at `0.13.0` in `app/package.json` (npm; the CLI
+ships its CSS checker). The host refuses a payload another Skathi version built, so the two numbers move
+together, and the build scripts hold them to each other (`skathi-version.mjs`, `check-payload.mjs`). To
+move: the version on the `skathi` line and in `package.json`, `cargo update -p skathi` (and, for each
+locked crate the new Skathi asks newer, `cargo update <crate>@<locked version>`), `bun install` in
+`app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs --refresh-v2` at the
+repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json` snapshots and
+`THIRD-PARTY-NOTICES.md`. `[patch.crates-io]` carries nothing of Skathi's.
 
-To move the pin: change `rev`, and `skathi-taffy` under `[patch.crates-io]` to the commit of Skathi's
-`vendor/taffy` submodule; `cargo update -p skathi` (and, for each locked crate the new Skathi asks newer,
-`cargo update <crate>@<locked version>`); `node src-skathi/scripts/fetch-skathi.mjs --force --update-lock`;
-`bun install` in `app/`, `bunx sk check` there for new findings, and `node scripts/gen-notices.mjs --refresh-v2`
-at the repository root; commit `Cargo.lock`, `bun.lock`, the two `licenses/v2-*.json` snapshots and
-`THIRD-PARTY-NOTICES.md`. **When 0.13 is released** this goes back to the registries, as it was from 2026-12-09
-to 2026-12-14 (commit `880f74d1` is that move): a version on the `skathi` line and in `package.json`, and
-`fetch-skathi.mjs`, the postinstall copy, the wasm32 target, the CI steps that pack and the `skathi-taffy` patch go.
+What 0.13 took, against 0.12.0: the plugins' isolates (`skathi:isolator`; `main` begins with
+`skathi::isolator::run_helper_if_requested()`); the `native-dx12` feature is gone (Windows always draws
+with Direct3D 12), and with it the second `skathi` line; the `async-task` patch went (Skathi asks for
+4.8, which has the fix); the profile's lines for `skathi-gpui-{refineable,sum-tree,collections,util,scheduler}`
+went with those crates. From 2026-12-14 to 2026-12-15 Skathi was a git pin on master (last `a1706dcf`)
+for the isolates, with its JS packages packed from cargo's checkout by a script that went with it; the
+release is four commits past that pin: Windows tries the software adapter (WARP) when no GPU can make a
+Direct3D 12 device, and says so in a native dialog when nothing can (argon-chat/skathi#476, the player's
+D3D12 requirement); an isolate's message that cannot reserve space is refused as `busy` instead of
+`memory` (the page logs a refused message, `lib/plugins/session.ts`); idle isolates are woken for
+deferred work, and a partition's cache and pending reads are fixed; `skathi-taffy` 0.16.2 is on
+crates.io, so its patch went too. No line of Rust or of the page changed for the release.
 
-What the move from 0.12.0 took: the `native-dx12` feature is gone (Windows always draws with Direct3D 12), and
-with it the second `skathi` line; the `async-task` patch went (Skathi asks for 4.8, which has
-the fix, so the patched 4.7.1 is only an "unused patch" warning); the profile's lines for `skathi-gpui-{refineable,sum-tree,collections,util,scheduler}`
-went with those crates; `skathi-taffy` needs its patch, because master's taffy is past the 0.16.1 on crates.io
-under the same number. No line of Rust or of the page changed. `main` begins with
-`skathi::isolator::run_helper_if_requested()`.
-
-Until 2026-12-09 Skathi was pinned the same way; from then to 2026-12-14 it was 0.12.0 from the registries. The last pin before that was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
+Until 2026-12-09 Skathi was pinned the same way; from then to 2026-12-14 it was 0.12.0 from the registries. The last pin before 0.12 was `b2e5f22b`; upstream's master at `6f14643a` (2026-12-05; before it
 `2bd4c632`, `9d8757e3` and `44b05b55` from 2026-12-04, `06671c4e` from 2026-12-03, `fcc2a198` from 2026-12-02, `1b22a3a3` from 2026-12-01
 and `6fad6815` from 2026-11-30; no crate asked newer and `vendor/taffy` unchanged at the last move). Since `fcc2a198` a
 context menu's level takes its look as an object (backdrop, corner, shadow) rather than a backdrop: `host/popup-menu.ts`.
@@ -508,10 +508,8 @@ JavaScriptCore's MAP_JIT alike (the file says how that was measured).
 Compiled and run on Windows for the first time on 2026-11-24 (beta.3). The crate built with no
 error and no warning; `cargo clippy` warns 8 times (KNOWN-ISSUES.md).
 
-1. `node src-skathi/scripts/fetch-skathi.mjs`, then `bun install --frozen-lockfile` in `app/`: the page's
-   packages, Skathi's packed from the pinned commit (KNOWN-ISSUES 5). Then `node
-   src-skathi/scripts/skathi-version.mjs installed`: bun may have put another checkout's copy of them there.
-   When it says so, `node src-skathi/scripts/skathi-version.mjs drop` and the install once more.
+1. `bun install --frozen-lockfile` in `app/`: the page's packages, Skathi's from npm at the crate's
+   version. (While Skathi was a git pin they were packed by a script, KNOWN-ISSUES 5.)
 2. `FP_VERSION=2.0.0-beta.N bun run payload` in `app/` ("The version of a build" above; nothing is
    installed at the repository root for it: the page and its `tsconfig` are the app's own).
 3. `cargo build --release` in `src-skathi/`, with clang-cl on `PATH` for Skathi's C++ parts. The
@@ -596,7 +594,7 @@ Still to check on Windows:
      x86-64 ("Skathi" above); `dumpbin /disasm` or a run on a CPU without AVX2 is the proof nobody
      has yet.
    - The page starts ("Interface: Skathi 0.10.0"). (`bun.lock` against the packed tarballs,
-     KNOWN-ISSUES 5, went with the git pin at 0.12.)
+     KNOWN-ISSUES 5, went with the git pin.)
    - Form controls look as in beta.57. Skathi's default control styles are taken off by
      `Overrides.svelte` (KNOWN-ISSUES 52); with `FPUI_GLASS_SEQ=…,forms@<ms>` the boxes of two
      builds are compared line by line, as on macOS. Look at: the start screen's three buttons

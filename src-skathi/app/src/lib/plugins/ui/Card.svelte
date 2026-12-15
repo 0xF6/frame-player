@@ -4,7 +4,7 @@
   import type { Cells } from './cards';
   import { Glyph } from './glyph';
   import Picture from './Picture.svelte';
-  import type { TagProps } from './schema';
+  import type { TagProps, Tone } from './schema';
   import type { Surface } from './surface.svelte';
   import type { UiNode } from './tree.svelte';
 
@@ -19,17 +19,31 @@
     index: number;
     /// One card of a grid takes the Tab key, and the arrows go on from it.
     tab?: boolean;
+    /// A row of a large list (`size="l"`).
+    large?: boolean;
+    /// A numbered list: the digits of its longest number; its column is as wide as that, two at the least.
+    digits?: number;
   }
 
-  let { node, surface, cells, row = false, x, y, index, tab = true }: Props = $props();
+  let { node, surface, cells, row = false, x, y, index, tab = true, large = false, digits = 0 }: Props = $props();
 
   const p = $derived(node.props as TagProps<'fp-card'>);
   const done = $derived(p.watched ? 1 : (p.progress ?? 0));
+  const marks = $derived(p.marks ?? []);
+  /// A fact's colour is its meaning, in the theme's words for it. Over a picture the plate is dark whatever
+  /// the theme, and the ordinary one is the badge's.
+  const TONE: Record<Tone, string> = { normal: 'var(--fg2)', muted: 'var(--fg3)', accent: 'var(--accent-text)', ok: 'var(--ok)', warn: 'var(--warn)', error: 'var(--error)' };
+  const toneOver = (tone: Tone | undefined) => (tone && tone !== 'normal' ? TONE[tone] : '#d6d6de');
+  /// A large row has room for its facts on a line of their own; elsewhere they open the second line.
+  const ownLine = $derived(row && large && marks.length > 0);
 </script>
+
+{#snippet facts()}{#each marks as mark, i (i)}<span class="pmark" style="color: {TONE[mark.tone]}">{mark.text}</span>{/each}{/snippet}
 
 <div
   class="pcard"
   class:row
+  class:large
   role="listitem"
   data-card
   style="--w: {cells.width}px; width: {cells.width}px; height: {cells.height}px; left: {x}px; top: {y}px"
@@ -39,12 +53,14 @@
     data-at={index}
     tabindex={tab ? 0 : -1}
     disabled={p.disabled}
-    aria-label={[p.title, p.subtitle, p.badge].filter(Boolean).join(', ')}
+    aria-label={[digits ? String(index + 1) : '', p.title, p.subtitle, ...marks.map((m) => m.text), p.badge, p.corner].filter(Boolean).join(', ')}
     onclick={() => surface.fire(node, 'press')}
   >
+    {#if digits}<span class="pcard-place" style="min-width: {Math.max(2, digits)}ch" aria-hidden="true">{index + 1}</span>{/if}
     <span class="pcard-pic" style="width: {cells.picture.width}px; height: {cells.picture.height}px">
       <Picture src={surface.pictureAt(p.image)} width={cells.picture.width} height={cells.picture.height} name={row ? '' : p.title} />
       {#if p.badge}<span class="pcard-badge">{p.badge}</span>{/if}
+      {#if p.corner}<span class="pcard-corner" style="color: {toneOver(p.cornertone)}">{p.corner}</span>{/if}
       {#if p.watched}<span class="pcard-seen"><Glyph name="check" size={13} /></span>{/if}
       {#if done > 0 && !p.watched}
         <span class="pcard-bar"><span style="width: {Math.max(2, done * 100)}%"></span></span>
@@ -52,7 +68,10 @@
     </span>
     <span class="pcard-text">
       <span class="pcard-title">{p.title ?? ''}</span>
-      {#if p.subtitle}<span class="pcard-sub">{p.subtitle}</span>{/if}
+      {#if ownLine}<span class="pcard-marks">{@render facts()}</span>{/if}
+      {#if p.subtitle || (marks.length && !ownLine)}
+        <span class="pcard-sub">{#if !ownLine}{@render facts()}{/if}{p.subtitle ?? ''}</span>
+      {/if}
       {#if row && p.text}<span class="pcard-more">{p.text}</span>{/if}
     </span>
   </button>
@@ -128,10 +147,26 @@
     line-height: 14px;
   }
 
-  .pcard-seen {
+  /* One thing to a corner: the badge top left, `corner` top right, the tick bottom right, where a
+     progress bar would be and a film seen to the end has none. On a poster of 80 the three did not fit
+     two to the top. */
+  .pcard-corner {
     position: absolute;
     right: 6px;
     top: 6px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: rgba(0, 0, 0, 0.72);
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .pcard-seen {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
     display: grid;
     place-items: center;
     width: 20px;
@@ -188,7 +223,35 @@
     width: auto;
   }
 
+  .pmark {
+    margin-right: 8px;
+    font-weight: 500;
+  }
+
+  .pcard-marks {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin-top: 2px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+
+  /* Two digits wide at the least, so that a list of nine has the column of a list of ninety, and held
+     close to its picture: the number is the row's, not a column of its own. */
+  .pcard-place {
+    flex: none;
+    margin-right: -4px;
+    color: var(--fg3);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+    text-align: center;
+  }
+
   .pcard-more {
+    white-space: pre-line;
     display: -webkit-box;
     max-height: 34px;
     margin-top: 1px;
@@ -199,5 +262,33 @@
     color: var(--fg2);
     font-size: 12.5px;
     line-height: 17px;
+  }
+
+  /* A large row: a poster of 104 and the words of a page rather than of a list beside a film. */
+  .pcard.row.large .pcard-open {
+    gap: 18px;
+  }
+
+  .pcard.large .pcard-title {
+    font-size: 16px;
+    line-height: 22px;
+  }
+
+  .pcard.large .pcard-sub {
+    font-size: 13.5px;
+    line-height: 19px;
+  }
+
+  .pcard.large .pcard-more {
+    max-height: 40px;
+    margin-top: 6px;
+    font-size: 13.5px;
+    line-height: 20px;
+  }
+
+  .pcard.large .pcard-place {
+    margin-right: -8px;
+    font-size: 18px;
+    line-height: 24px;
   }
 </style>

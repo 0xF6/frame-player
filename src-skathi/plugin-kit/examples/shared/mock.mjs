@@ -61,7 +61,14 @@ function send(req, res, file) {
 
 /** `answer(request)` gives `{ status?, json?, png?, file?, headers? }` or `null` for 404. `delay`: milliseconds before each. */
 export function serve(port, answer, { delay = 0 } = {}) {
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error(`mock server: ${req.method} ${req.url}: ${e?.message ?? e}`);
+      if (res.headersSent) res.destroy();
+      else res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'the mock server failed' }));
+    });
+  });
+  const handle = async (req, res) => {
     let body = '';
     for await (const part of req) if ((body += part).length > 65_536) return void req.destroy();
     const url = new URL(req.url, 'http://localhost');
@@ -76,6 +83,6 @@ export function serve(port, answer, { delay = 0 } = {}) {
     if (a.file) return send(req, res, a.file);
     res.writeHead(a.status ?? 200, { 'content-type': a.png ? 'image/png' : 'application/json', ...(a.png ? { 'cache-control': 'max-age=3600' } : {}), ...a.headers });
     res.end(a.png ?? JSON.stringify(a.json ?? {}));
-  });
+  };
   return new Promise((done) => server.listen(port, '127.0.0.1', () => done(server)));
 }

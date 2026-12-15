@@ -219,7 +219,7 @@ export function manifestProblems(entry, manifest, files = {}) {
   if (!same(manifest.hosts ?? [], entry.hosts)) out.push(`the package's hosts are ${JSON.stringify(manifest.hosts ?? [])}, the entry's ${JSON.stringify(entry.hosts)}`);
   if (!!manifest.userHosts !== entry.userHosts) out.push(`the package's userHosts is ${!!manifest.userHosts}, the entry's ${entry.userHosts}`);
   if (!same(permissions, entry.permissions)) out.push(`the package asks for ${JSON.stringify(permissions)}, the entry lists ${JSON.stringify(entry.permissions)}`);
-  if (typeof manifest.glyph === 'string' && manifest.glyph !== '' && !GLYPH.test(manifest.glyph)) out.push('the player refuses the package: its glyph is not path data from a moveto with plain spaces');
+  if (typeof manifest.glyph === 'string' && manifest.glyph !== '' && !validGlyph(manifest.glyph)) out.push('the player refuses the package: its glyph is not path data from a moveto with plain spaces, up to 2048 characters');
   // The card the player shows before anything is downloaded is these fields: they are the package's own.
   const card = cardOf(manifest, files);
   for (const key of CARD) {
@@ -233,8 +233,9 @@ export function manifestProblems(entry, manifest, files = {}) {
 /** The fields of an entry taken from its package's words, which the first question of a link shows. */
 export const CARD = ['name', 'names', 'description', 'author', 'glyph'];
 
-/** A manifest's glyph as the player takes it: path data from a moveto, plain spaces only (`manifest.rs` `valid_glyph`). */
+/** A manifest's glyph as the player takes it: path data from a moveto, plain spaces only, up to 2048 characters (`manifest.rs` `valid_glyph`). */
 const GLYPH = /^ *[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE., +-]*$/;
+const validGlyph = (d) => typeof d === 'string' && d.length <= 2048 && GLYPH.test(d);
 /** `film.ts` `cleanLine`, character for character: what the player shows of one line, cut by code point. */
 const UNSEEN = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
 const line = (v, max) => {
@@ -291,7 +292,7 @@ export function cardOf(manifest, files = {}) {
   const names = byLanguage('manifest.name', manifest.name, 60);
   const description = byLanguage('manifest.description', manifest.description, 300);
   const author = line(manifest.author, 80) || undefined;
-  const glyph = typeof manifest.glyph === 'string' && manifest.glyph.length <= 2000 && GLYPH.test(manifest.glyph) ? manifest.glyph : undefined;
+  const glyph = validGlyph(manifest.glyph) ? manifest.glyph : undefined;
   return {
     name: names?.en || manifest.id,
     names: names && Object.keys(names).length > 1 ? names : undefined,
@@ -306,15 +307,15 @@ export function cardOf(manifest, files = {}) {
 /** The consent sheet's lines in English, for a pull request's comment (`permissions.ts` says them in the player). */
 export const PERMISSION_WORDS = {
   net: 'Connects to the servers listed under hosts',
-  storage: 'Keeps its own settings',
+  storage: 'Keeps its own settings on this computer',
   'storage.synced': 'Marks some settings as shared between the viewer’s devices (for now they stay on this computer)',
   secrets: 'Keeps a password or a sign-in token in the system’s keychain',
   'player.open': 'Starts playback when the viewer presses its buttons',
   playback: 'Knows which of its own films the viewer watches and how far',
   'catalog.open': 'Opens titles in the player’s catalog when the viewer presses its buttons',
   toast: 'Shows short notices',
-  image: 'Decodes pictures',
-  browser: 'Opens pages in the viewer’s browser when the viewer presses its buttons',
+  image: 'Works on pictures it has loaded',
+  browser: 'Opens web pages in the viewer’s browser when the viewer presses its buttons',
 };
 
 /** Contributor text as a code span on one line: nothing in it is the comment's own markup. */

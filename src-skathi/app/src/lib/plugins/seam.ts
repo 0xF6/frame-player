@@ -149,6 +149,8 @@ export interface SurfaceOptions {
   pictureAt(url: string): string | null;
   /** Its stream was broken or over a limit: nothing more is drawn or sent. */
   onstop?(fault: string, detail: string): void;
+  /** What is drawn came to need the catalog's width, or no longer does. */
+  onwidth?(wide: boolean): void;
 }
 
 export type MountSurface = (target: HTMLElement, surface: number, options: SurfaceOptions) => SurfaceView;

@@ -14,6 +14,10 @@
 
   const p = $derived(node.props as TagProps<'fp-grid'>);
   const row = $derived(node.tag === 'fp-list');
+  const list = $derived(row ? (node.props as TagProps<'fp-list'>) : null);
+  const large = $derived(list?.size === 'l');
+  /// A numbered list's column is as wide as its longest number.
+  const digits = $derived(list?.numbered ? String(Math.max(1, node.kids.length)).length : 0);
   const cards = $derived(node.kids);
 
   let el = $state<HTMLElement | undefined>();
@@ -25,7 +29,7 @@
   /// A number of its own: from `seen` itself the cells would be new ones at every step of a scroll, and every
   /// card with them.
   const width = $derived(seen.width);
-  const cells = $derived(row ? listCells(width, asShape(p.shape, 'wide')) : gridCells(width, asShape(p.shape, 'poster')));
+  const cells = $derived(row ? listCells(width, asShape(p.shape, 'wide'), large) : gridCells(width, asShape(p.shape, 'poster')));
   /// Placeholders: to the end of the last line and one line more, or two lines where there is nothing yet.
   const ghosts = $derived(p.busy ? (cells.columns - (cards.length % cells.columns)) % cells.columns + cells.columns * (cards.length ? 1 : 2) : 0);
   /// Two numbers and not the pair: a scroll that leaves the same cards in view goes no further than here.
@@ -120,6 +124,8 @@
       {surface}
       {cells}
       {row}
+      {large}
+      {digits}
       index={i}
       tab={i === entry}
       x={(i % cells.columns) * cells.stepX}
