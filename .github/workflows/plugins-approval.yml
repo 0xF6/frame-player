@@ -1,0 +1,36 @@
+# When a "List a plugin" issue gains or loses `plugin-approved`, the catalog check of every open pull
+# request that names it (`Listing: #N`) runs again, so taking the label off blocks the merge and putting
+# it on clears it. The check itself reads the label (plugins/tools/check.mjs); this only re-runs it.
+# Nothing from a pull request is checked out or run here.
+name: Plugin catalog approval
+
+on:
+  issues:
+    types: [labeled, unlabeled]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  rerun:
+    if: github.event.label.name == 'plugin-approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the checks that name this issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+            --jq ".[] | select((.body // \"\") | test(\"(^|\\\\n)Listing: #${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | .head.sha" |
+          while read -r sha; do
+            run=$(gh run list -R "$REPO" --workflow plugins.yml --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
+            if [ -n "$run" ]; then
+              echo "re-running $run for $sha"
+              gh run rerun -R "$REPO" "$run" || echo "could not re-run $run"
+            fi
+          done

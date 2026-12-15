@@ -1,0 +1,50 @@
+# Posts the catalog check's comment (plugins.yml) on its pull request, or updates the one it posted
+# before. This runs with a token that can comment, so it runs nothing from the pull request: it reads
+# the artifact as text, takes the number only if it is a number and only if that pull request's head
+# is the commit the check ran on.
+name: Plugin catalog comment
+
+on:
+  workflow_run:
+    workflows: ['Plugin catalog']
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-catalog-comment
+          path: ${{ runner.temp }}/in
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RAN_ON: ${{ github.event.workflow_run.head_sha }}
+          IN: ${{ runner.temp }}/in
+        run: |
+          set -euo pipefail
+          number=$(head -c 16 "$IN/number" | tr -d '\n')
+          [[ "$number" =~ ^[0-9]{1,9}$ ]] || { echo "not a pull request number"; exit 1; }
+          head=$(gh api "repos/$REPO/pulls/$number" --jq .head.sha)
+          [ "$head" = "$RAN_ON" ] || { echo "pull request $number has moved on from $RAN_ON"; exit 0; }
+          [ -f "$IN/comment.md" ] || printf '<!-- plugin-catalog-check -->\nThe check stopped before it could say anything: see the run.\n' > "$IN/comment.md"
+          head -c 60000 "$IN/comment.md" > "$RUNNER_TEMP/body.md"
+          grep -q '^<!-- plugin-catalog-check -->' "$RUNNER_TEMP/body.md" || { echo "not the check's comment"; exit 1; }
+          id=$(gh api --paginate "repos/$REPO/issues/$number/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- plugin-catalog-check -->"))) | .id' | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$number/comments" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          fi
