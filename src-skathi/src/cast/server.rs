@@ -1007,6 +1007,8 @@ pub(super) fn release_registration(service: &Arc<CastService>, token: &str) {
 pub(crate) fn release_server(service: &Arc<CastService>) {
     let server = {
         let mut inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // A disconnect: a torrent still being registered for this transport registers nothing.
+        service.begin_load();
         inner.server.take()
     };
     stop_server(server);
