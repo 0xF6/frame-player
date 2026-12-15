@@ -30,6 +30,9 @@ class LinkInstall {
   fetching = $state<string | null>(null);
   /// While a catalog link's card is read from the signed index, before its question.
   reading = $state(false);
+  /// From a link's first question to the end of its installation: a package file that arrives meanwhile
+  /// waits, or it could reach its own sheet between "Look at it" and the download and take the link's.
+  linking = $state(false);
   /// A `.fpplugin` the system handed the player (a double-click, Open With, a drop), waiting for the
   /// page: at a cold start it arrives before plugins are read.
   file = $state<string | null>(null);
@@ -50,9 +53,10 @@ export function hostOf(url: string): string {
 
 /** Puts a link's questions, or drops the link (see the top of this file). */
 export async function offerPluginLink(link: PluginLink): Promise<void> {
-  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
+  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading || linkInstall.linking) return;
   if (!limit.take()) return;
   let declined = true;
+  linkInstall.linking = true;
   try {
     let card: PluginCard | null = null;
     if (link.kind === 'catalog') {
@@ -84,6 +88,7 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
     afterwards(ended);
   } finally {
     linkInstall.fetching = null;
+    linkInstall.linking = false;
     limit.done(declined);
   }
 }
@@ -119,7 +124,7 @@ export function takePluginFile(): void {
   const path = linkInstall.file;
   // Kept while something else is asked or under way: the file was the system's only delivery of it,
   // and this effect runs again when they end.
-  if (!path || !plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
+  if (!path || !plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading || linkInstall.linking) return;
   linkInstall.file = null;
   void installPlugin(path).then(async (ended) => {
     if (ended === 'failed' && plugins.error) await tellAboutLink(plugins.error);

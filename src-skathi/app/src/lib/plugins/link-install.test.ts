@@ -1,0 +1,59 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The runtime as far as a link and a package file need it: one question at a time, answered here.
+const state = vi.hoisted(() => ({
+  plugins: { available: true, ask: null as null | object, busy: false, error: null as string | null },
+  answer: null as null | ((yes: boolean) => void),
+  installed: [] as string[],
+}));
+
+vi.mock('$lib/overlays.svelte', () => ({ openSettingsAt: vi.fn() }));
+vi.mock('$lib/sync/link.svelte', () => ({ invite: { plugin: null } }));
+vi.mock('./runtime.svelte', () => ({
+  plugins: state.plugins,
+  catalogCardOf: vi.fn(),
+  tellAboutLink: vi.fn(),
+  askAboutLink: () =>
+    new Promise<boolean>((resolve) => {
+      state.plugins.ask = {};
+      state.answer = (yes) => {
+        state.plugins.ask = null;
+        resolve(yes);
+      };
+    }),
+  installFromLink: async () => {
+    state.installed.push('link');
+    return 'installed';
+  },
+  installPlugin: async (path: string) => {
+    state.installed.push(path);
+    return 'installed';
+  },
+}));
+
+const { linkInstall, offerPluginLink, takePluginFile } = await import('./link-install.svelte');
+
+describe('a package file and a link', () => {
+  beforeEach(() => {
+    state.installed = [];
+    linkInstall.file = null;
+  });
+
+  it('a file that arrives during a link waits until the link is installed', async () => {
+    const offered = offerPluginLink({ kind: 'url', url: 'https://plugins.example.com/a.fpplugin', hash: `sha256:${'a'.repeat(64)}` });
+    await Promise.resolve();
+    linkInstall.file = '/films/b.fpplugin';
+    takePluginFile();
+    expect(linkInstall.file).toBe('/films/b.fpplugin');
+    // "Look at it": the question is gone, the link's download not yet started; the file still waits.
+    state.answer?.(true);
+    takePluginFile();
+    expect(linkInstall.file).toBe('/films/b.fpplugin');
+    await offered;
+    expect(state.installed).toEqual(['link']);
+    takePluginFile();
+    expect(linkInstall.file).toBeNull();
+    await Promise.resolve();
+    expect(state.installed).toEqual(['link', '/films/b.fpplugin']);
+  });
+});
