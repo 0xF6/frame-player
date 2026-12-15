@@ -133,9 +133,12 @@ fn labels_of(locales: &BTreeMap<String, Texts>, manifest: &Manifest) -> BTreeMap
     locales
         .iter()
         .map(|(lang, texts)| {
-            let sections = manifest.sections.iter().filter_map(|s| Some((s.id.clone(), texts.get(&format!("section.{}", s.id))?.clone()))).collect();
+            // A text of the manifest may itself be a key of the locales (`words.ts`): its words come under the usual key.
+            let either = |canonical: &str, text: Option<&String>| texts.get(canonical).or_else(|| texts.get(text?)).cloned();
+            let sections = manifest.sections.iter().filter_map(|s| Some((s.id.clone(), either(&format!("section.{}", s.id), Some(&s.title))?))).collect();
             let reasons = manifest.permissions.iter().filter_map(|p| p.reason.as_ref()).filter_map(|key| Some((key.clone(), texts.get(key)?.clone()))).collect();
-            (lang.clone(), Labels { name: texts.get("manifest.name").cloned(), description: texts.get("manifest.description").cloned(), sections, reasons })
+            let (name, description) = (either("manifest.name", Some(&manifest.name)), either("manifest.description", Some(&manifest.description)));
+            (lang.clone(), Labels { name, description, sections, reasons })
         })
         .collect()
 }
@@ -307,7 +310,8 @@ impl Store {
     /// neither stores nor a partition, also where the state that knew of the old one was lost.
     fn make_room(&self, id: &str) -> Result<(), String> {
         self.clean(id)?;
-        if self.state()?.plugins.contains_key(id) || self.dir_of(id)?.exists() {
+        // A record owns what is kept under the id; a folder without one owns nothing of it.
+        if self.state()?.plugins.contains_key(id) {
             return Ok(());
         }
         disk::set_aside(&self.data.join(id)).map_err(|e| format!("what an earlier plugin {id} kept is not deleted yet: {e}"))?;
@@ -864,6 +868,16 @@ mod tests {
     }
 
     #[test]
+    fn a_text_of_the_manifest_that_is_a_key_brings_its_words() {
+        let m: Manifest = serde_json::from_str(r#"{"id":"org.example.keys","name":"app.title","description":"app.about","version":"1.0.0","api":1,"permissions":[],"sections":[{"id":"library","title":"nav.library"}]}"#).unwrap();
+        let ru: Texts = [("app.title", "Polka"), ("app.about", "O polke"), ("nav.library", "Biblioteka")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let en: Texts = [("manifest.name", "Shelf"), ("app.title", "not this")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let labels = labels_of(&[("ru".to_string(), ru), ("en".to_string(), en)].into(), &m);
+        assert_eq!((labels["ru"].name.as_deref(), labels["ru"].description.as_deref(), labels["ru"].sections["library"].as_str()), (Some("Polka"), Some("O polke"), "Biblioteka"));
+        assert_eq!((labels["en"].name.as_deref(), labels["en"].description.as_deref()), (Some("Shelf"), None), "the usual key first");
+    }
+
+    #[test]
     fn a_package_is_installed_off_and_runs_only_once_switched_on() {
         let (store, dir) = store("install");
         let id = "org.example.install";
@@ -1291,6 +1305,20 @@ mod tests {
         // A developer's: its files are elsewhere, and only its values are left here.
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         std::fs::remove_file(store.state_file()).unwrap();
+        store.install(&dir.join(format!("{id}.fpplugin")), &hash).unwrap();
+        store.set_enabled(id, true, &hash).unwrap();
+        assert!(store.store_all(id, false).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_plugin_finds_no_values_of_one_a_broken_state_knew_of_whose_folder_is_still_here() {
+        let (store, dir) = store("broken");
+        let id = "org.example.broken";
+        let hash = running(&store, &dir, id, true, ALL);
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        std::fs::write(store.state_file(), "{ not json").unwrap();
+        assert!(store.root.join(id).exists());
         store.install(&dir.join(format!("{id}.fpplugin")), &hash).unwrap();
         store.set_enabled(id, true, &hash).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());

@@ -252,7 +252,7 @@ impl PluginsModule {
     #[task]
     pub fn film_proxy(&self, caller: skathi::Caller, id: String) -> Result<String, String> {
         let store = page_only(&caller)?;
-        crate::logs::plugin_film_opens();
+        crate::logs::plugin_film_opens()?;
         plugins::gate::film(&store, &id)
     }
 

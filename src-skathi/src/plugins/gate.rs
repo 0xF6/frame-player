@@ -168,9 +168,19 @@ struct Tickets {
     /// A film, by ticket: whose it is, and where that plugin's record is asked at each connection
     /// ([`Store::film_access`]). An address the viewer took back is refused from then on, the others are
     /// not, and a film goes on when its plugin is switched off under it.
-    films: VecDeque<(String, String, Store)>,
+    films: VecDeque<Film>,
     /// What was refused, by plugin, for its author: hosts and reasons, no whole address.
     notes: HashMap<String, VecDeque<String>>,
+}
+
+/// One opening's ticket.
+struct Film {
+    ticket: String,
+    plugin: String,
+    store: Store,
+    /// The `https` origins whose certificate the viewer had accepted when the film was opened: the page
+    /// wrote them as `http:` for the hop to the gate, and they are never fetched in plain text, pinned or not.
+    pinned: Vec<String>,
 }
 
 static TICKETS: OnceLock<Mutex<Tickets>> = OnceLock::new();
@@ -223,13 +233,14 @@ pub fn film(store: &Store, id: &str) -> Result<String, String> {
         return Err("the player was started with NO_PROXY set: a plugin's film cannot be held to its addresses".into());
     }
     store.allowed(id, Permission::Net)?;
+    let pinned = store.film_access(id)?.pins.into_keys().collect();
     let port = port()?;
     let ticket = word();
     let mut all = tickets();
     if all.films.len() >= FILMS {
         all.films.pop_front();
     }
-    all.films.push_back((ticket.clone(), id.to_string(), store.clone()));
+    all.films.push_back(Film { ticket: ticket.clone(), plugin: id.to_string(), store: store.clone(), pinned });
     Ok(format!("http://film:{ticket}@127.0.0.1:{port}"))
 }
 
@@ -237,7 +248,7 @@ pub fn film(store: &Store, id: &str) -> Result<String, String> {
 pub fn forget(id: &str) {
     let mut all = tickets();
     all.pictures.retain(|_, of| of != id);
-    all.films.retain(|(_, of, _)| of != id);
+    all.films.retain(|film| film.plugin != id);
     all.notes.remove(id);
     drop(all);
     kept().drop_of(id);
@@ -334,15 +345,15 @@ async fn serve(mut stream: TcpStream) {
 
 // ---- Films: the proxy ----
 
-fn film_ticket(head: &Head) -> Option<(String, Store)> {
+fn film_ticket(head: &Head) -> Option<(String, Store, Vec<String>)> {
     let given = head.value("proxy-authorization")?.strip_prefix("Basic ")?.trim();
     let pair = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(given).ok()?).ok()?;
     let ticket = pair.strip_prefix("film:")?;
-    tickets().films.iter().find(|(t, ..)| t == ticket).map(|(_, id, store)| (id.clone(), store.clone()))
+    tickets().films.iter().find(|film| film.ticket == ticket).map(|film| (film.plugin.clone(), film.store.clone(), film.pinned.clone()))
 }
 
 async fn serve_film(mut stream: TcpStream, head: &Head) {
-    let Some((id, store)) = film_ticket(head) else {
+    let Some((id, store, was_pinned)) = film_ticket(head) else {
         // FFmpeg sends the ticket only once it is asked for it.
         return say(&mut stream, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"film\"\r\n").await;
     };
@@ -363,6 +374,10 @@ async fn serve_film(mut stream: TcpStream, head: &Head) {
     let pins = if tunnel { None } else { pinned_twin(&access, &url) };
     if let Some((twin, _)) = &pins {
         url = twin.clone();
+    } else if !tunnel && lost_pin(&was_pinned, &url) {
+        // Its `http:` was the hop to the gate only: the certificate taken back, it is not fetched in plain text instead.
+        note(&id, format!("a film was not opened: the certificate of {} was taken back", host_of(&url)));
+        return say(&mut stream, "403 Forbidden", "").await;
     }
     if tunnel && access.pins_of(&url).is_some() {
         // Its certificate is checked here or nowhere: FFmpeg would hold it to the system's trust and fail.
@@ -438,6 +453,16 @@ fn pinned_twin(access: &Access, url: &Url) -> Option<(Url, Vec<String>)> {
     Some((twin, pins))
 }
 
+/// Whether a plain `http:` request is for an `https` origin that was pinned when its film was opened.
+fn lost_pin(was_pinned: &[String], url: &Url) -> bool {
+    let mut twin = url.clone();
+    let Some(port) = url.port_or_known_default() else { return false };
+    if twin.set_scheme("https").is_err() || twin.set_port(Some(port)).is_err() {
+        return false;
+    }
+    super::state::normal_origin(twin.as_str()).is_ok_and(|origin| was_pinned.contains(&origin))
+}
+
 /// TLS over `tcp` to the server of `url`, held to the accepted certificates.
 async fn pinned(tcp: TcpStream, url: &Url, fingerprints: &[String]) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
     let config = super::pin::config(fingerprints)?;
@@ -495,8 +520,10 @@ fn redirected(line: &str, secure: &str, twin: &str) -> String {
     }
     let value = value.trim();
     let bare = secure.strip_suffix(":443").unwrap_or(secure);
+    // A scheme and a host are the same in any case.
+    let strip = |prefix: &str| value.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix)).map(|_| &value[prefix.len()..]);
     for prefix in [secure, bare] {
-        if let Some(rest) = value.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+        if let Some(rest) = strip(prefix).filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
             return format!("{name}: {twin}{rest}");
         }
     }
@@ -539,6 +566,8 @@ impl Picture {
 struct Kept {
     /// The oldest first.
     pictures: VecDeque<(String, String, Picture, Instant)>,
+    /// How many times each plugin was removed: a picture asked for before a removal is not kept after it.
+    removals: HashMap<String, u64>,
 }
 
 impl Kept {
@@ -553,7 +582,15 @@ impl Kept {
         Some(found)
     }
 
-    fn put(&mut self, id: &str, address: &str, picture: Picture) {
+    fn removals_of(&self, id: &str) -> u64 {
+        self.removals.get(id).copied().unwrap_or(0)
+    }
+
+    /// Kept only while the plugin is the installation it was asked for by (`removals`, read before the fetch).
+    fn put(&mut self, id: &str, address: &str, picture: Picture, removals: u64) {
+        if self.removals_of(id) != removals {
+            return;
+        }
         // Two cards of one picture were fetched at once, or the one kept is no longer the plugin's to see.
         self.pictures.retain(|(of, a, _, at)| !(of == id && a == address) && at.elapsed() <= KEPT_FOR);
         self.pictures.push_back((id.to_string(), address.to_string(), picture, Instant::now()));
@@ -570,6 +607,7 @@ impl Kept {
 
     fn drop_of(&mut self, id: &str) {
         self.pictures.retain(|(of, ..)| of != id);
+        *self.removals.entry(id.to_string()).or_default() += 1;
     }
 }
 
@@ -793,7 +831,10 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
 /// would be fetched by now: every address still the plugin's, with the same cookies. A sign-out, another
 /// account or an address taken back asks the server anew.
 async fn picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
-    let found = kept().get(id, address);
+    let (found, removals) = {
+        let mut kept = kept();
+        (kept.get(id, address), kept.removals_of(id))
+    };
     if let Some(found) = found {
         let access = now(grants).await?;
         let mut same = true;
@@ -805,7 +846,7 @@ async fn picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<P
         }
     }
     let found = fetch_picture(grants, id, address, jar).await?;
-    kept().put(id, address, found.clone());
+    kept().put(id, address, found.clone(), removals);
     Ok(found)
 }
 
@@ -891,6 +932,14 @@ mod tests {
     }
 
     #[test]
+    fn a_film_opened_by_a_pinned_certificate_is_not_fetched_in_plain_text_once_it_is_taken_back() {
+        let pinned = vec!["https://192.168.1.20:8920".to_string()];
+        assert!(lost_pin(&pinned, &Url::parse("http://192.168.1.20:8920/film.mkv").unwrap()));
+        assert!(!lost_pin(&pinned, &Url::parse("http://192.168.1.20:8096/film.mkv").unwrap()), "another port");
+        assert!(!lost_pin(&[], &Url::parse("http://192.168.1.20:8920/film.mkv").unwrap()), "opened over http");
+    }
+
+    #[test]
     fn a_redirect_to_the_pinned_server_comes_back_by_its_plain_address() {
         let (secure, twin) = ("https://192.168.1.20:8920", "http://192.168.1.20:8920");
         assert_eq!(redirected("Location: https://192.168.1.20:8920/a?b", secure, twin), "Location: http://192.168.1.20:8920/a?b");
@@ -899,6 +948,7 @@ mod tests {
         assert_eq!(redirected("Location: https://other.example/a", secure, twin), "Location: https://other.example/a");
         assert_eq!(redirected("Location: https://media.example.net/a", "https://media.example.net:443", "http://media.example.net:443"), "Location: http://media.example.net:443/a");
         assert_eq!(redirected("X-Location: https://192.168.1.20:8920/", secure, twin), "X-Location: https://192.168.1.20:8920/");
+        assert_eq!(redirected("Location: HTTPS://MEDIA.EXAMPLE.NET/Next", "https://media.example.net:443", "http://media.example.net:443"), "Location: http://media.example.net:443/Next");
     }
 
     #[tokio::test]
@@ -1006,20 +1056,24 @@ mod tests {
     fn what_is_kept_has_an_end() {
         let mut kept = Kept::default();
         for n in 0..20 {
-            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into(), way: [].into() });
+            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: vec![0; KEPT_BYTES / 8].into(), way: [].into() }, 0);
         }
         assert_eq!(kept.pictures.len(), 7, "the addresses take their part");
         kept.drop_of("a");
         assert_eq!((kept.pictures.len(), kept.size()), (0, 0));
+        // Asked for before the removal, fetched after it.
+        kept.put("a", "late", Picture { kind: "image/png", bytes: [0].into(), way: [].into() }, 0);
+        assert!(kept.pictures.is_empty(), "a picture of the removed plugin is not kept");
+        let removals = kept.removals_of("a");
         // Small pictures by long addresses, and with large cookies.
         let way = |n: usize| -> Arc<[Hop]> { [(Url::parse(&format!("https://example.org/{n}")).unwrap(), Some("c".repeat(KEPT_BYTES / 8)))].into() };
         for n in 0..20 {
-            kept.put("a", &"x".repeat(KEPT_BYTES / 8 + n), Picture { kind: "image/png", bytes: [0].into(), way: way(n) });
+            kept.put("a", &"x".repeat(KEPT_BYTES / 8 + n), Picture { kind: "image/png", bytes: [0].into(), way: way(n) }, removals);
             assert!(kept.size() <= KEPT_BYTES);
         }
         assert_eq!(kept.pictures.len(), 3);
         for n in 0..KEPT_PICTURES + 10 {
-            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: [0].into(), way: [].into() });
+            kept.put("a", &n.to_string(), Picture { kind: "image/png", bytes: [0].into(), way: [].into() }, removals);
         }
         assert_eq!(kept.pictures.len(), KEPT_PICTURES);
     }

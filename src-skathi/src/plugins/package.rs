@@ -162,13 +162,18 @@ impl Package {
         if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_symlink()) {
             return Err(format!("{LOCALES_DIR} is not a plain folder"));
         }
-        if let Ok(entries) = std::fs::read_dir(folder) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if let Some(lang) = locale_of(&format!("{LOCALES_DIR}/{name}")) {
-                    locales.push(lang.to_string());
+        // A folder that cannot be read is not one without translations: the package would be approved without them.
+        match std::fs::read_dir(folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry.map_err(|e| format!("{LOCALES_DIR}: {e}"))?.file_name().to_string_lossy().into_owned();
+                    if let Some(lang) = locale_of(&format!("{LOCALES_DIR}/{name}")) {
+                        locales.push(lang.to_string());
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{LOCALES_DIR}: {e}")),
         }
         locales.sort();
         Self::assemble(
