@@ -64,16 +64,17 @@
 {/snippet}
 
 {#if at && plugin && shown}
-  <Dialog {title} variant="catalog" scrollable onclose={closePluginSection} {bar}>
-    <!-- A floor under the page, so that the sheet does not jump between a short page and a long one. -->
+  <!-- A page without cards or tabs (a sign-in) is a form: a narrow sheet as tall as it is (`needsWidth`). -->
+  <Dialog {title} variant="catalog" compact={!shown.wide} scrollable onclose={closePluginSection} {bar}>
+    <!-- A floor under a wide page, so that the sheet does not jump between a short page and a long one. -->
     {#key shown}
-      <div class="ps-page" {@attach kept(shown)}><SurfaceSlot surface={shown} /></div>
+      <div class="ps-page" class:floor={shown.wide} {@attach kept(shown)}><SurfaceSlot surface={shown} /></div>
     {/key}
   </Dialog>
 {/if}
 
 <style>
-  .ps-page {
+  .ps-page.floor {
     min-height: min(520px, calc(var(--win-h) - 300px));
   }
 

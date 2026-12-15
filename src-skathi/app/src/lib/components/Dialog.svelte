@@ -38,6 +38,9 @@
     /// alone: no head and nothing that scrolls, two columns the caller fills
     /// (the settings).
     variant?: 'settings' | 'link' | 'subs' | 'diag' | 'catalog' | 'split';
+    /// A catalog sheet whose page is a form (a plugin's sign-in): as wide as the diagnosis sheet, and hung
+    /// from the same place, so a page that turns wide grows to the right and left and down, never moves up.
+    compact?: boolean;
     /// Marks a sheet whose content scrolls. Purely documentation — the
     /// scrollbar skin in app.css is universal (see the note there).
     scrollable?: boolean;
@@ -64,6 +67,7 @@
     label,
     variant = 'settings',
     scrollable = false,
+    compact = false,
     closeDisabled = false,
     peek = false,
     onclose,
@@ -149,8 +153,8 @@
     class="settings"
     class:link-dialog={variant === 'link'}
     class:subs-dialog={variant === 'subs'}
-    class:diag-dialog={variant === 'diag'}
-    class:catalog-dialog={variant === 'catalog'}
+    class:catalog-dialog={variant === 'catalog' && !compact}
+    class:diag-dialog={variant === 'diag' || (variant === 'catalog' && compact)}
     class:split={variant === 'split'}
     role="dialog"
     aria-label={label ?? title}
