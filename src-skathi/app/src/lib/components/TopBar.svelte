@@ -262,12 +262,12 @@
   {#if updateAvail}
     <button
       class="updbtn"
-      data-tip={updatePct === null ? updateTip : undefined}
+      data-tip={updateTip}
       data-tip-below
       class:progressing={updatePct !== null}
       style="--pct: {updatePct ?? 0}%"
       onclick={onInstallUpdate}
-      disabled={updatePct !== null}
+      aria-disabled={updatePct !== null}
     >
       {updatePreparing
         ? t('bar.update_preparing')
@@ -1034,11 +1034,14 @@
     white-space: nowrap;
   }
 
-  .updbtn:hover:not(:disabled) {
+  /* While it downloads the badge is not a button yet, but it stays one the pointer can rest on:
+     `aria-disabled` rather than `disabled`, which would also take the notes' tooltip away (a
+     disabled control gets no pointer events). A press then does nothing (`installUpdate`). */
+  .updbtn:hover:not([aria-disabled='true']) {
     background: var(--accent-hover);
   }
 
-  .updbtn:disabled {
+  .updbtn[aria-disabled='true'] {
     opacity: 0.75;
     cursor: default;
   }

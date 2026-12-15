@@ -448,7 +448,7 @@ export const zh = {
   'bar.fullscreen_exit_esc': '退出全屏（Esc）',
   'bar.fullscreen_exit': '退出全屏',
   'bar.update': '更新到 {version}',
-  'bar.downloading': '正在下载 {percent}%',
+  'bar.downloading': '正在下载更新 {percent}%',
   'bar.update_restart': '重启以完成更新',
   'bar.update_preparing': '正在准备更新…',
   'bar.update_notes': '{version} 更新内容',
