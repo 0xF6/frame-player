@@ -40,12 +40,12 @@ const entry = () => ({
   permissions: ['net', 'storage'],
 });
 
-/** A zip made by hand, folders and all, deflated: `[name, bytes]` in order. */
+/** A zip made by hand, folders and all, deflated: `[name, bytes, { extra, attributes }?]` in order. */
 function handZip(entries) {
   const local = [];
   const central = [];
   let offset = 0;
-  for (const [name, data] of entries) {
+  for (const [name, data, { extra = Buffer.alloc(0), attributes = 0 } = {}] of entries) {
     const packed = name.endsWith('/') ? data : deflateRawSync(data);
     const n = Buffer.from(name);
     const head = Buffer.alloc(30);
@@ -61,8 +61,10 @@ function handZip(entries) {
     dir.writeUInt32LE(packed.length, 20);
     dir.writeUInt32LE(data.length, 24);
     dir.writeUInt16LE(n.length, 28);
+    dir.writeUInt16LE(extra.length, 30);
+    dir.writeUInt32LE(attributes, 38);
     dir.writeUInt32LE(offset, 42);
-    central.push(dir, n);
+    central.push(dir, n, extra);
     offset += 30 + n.length + packed.length;
   }
   const cd = Buffer.concat(central);
@@ -91,12 +93,37 @@ test('a package that leads out of itself, or has no plugin.json, is refused', ()
   assert.throws(() => readPackage(handZip([['x/', Buffer.alloc(0)], ['X', Buffer.from('hi')], ...Object.entries(files)])), /twice/);
 });
 
+test('a package is refused for what the player refuses in its list of files, and only that', () => {
+  const unicodePath = (name) => {
+    const field = Buffer.alloc(4 + 5 + name.length);
+    field.writeUInt16LE(0x7075, 0);
+    field.writeUInt16LE(5 + name.length, 2);
+    field.write(name, 9);
+    return field;
+  };
+  const all = Object.entries(files);
+  // An extra field that names the file otherwise.
+  assert.throws(() => readPackage(handZip([...all, ['notes.txt', Buffer.from('hi'), { extra: unicodePath('main.js') }]])), /two names/);
+  assert.doesNotThrow(() => readPackage(handZip([...all, ['notes.txt', Buffer.from('hi'), { extra: unicodePath('notes.txt') }]])));
+  // A symbolic link where the player reads a file; one it does not read is not looked at.
+  const link = { attributes: (0o120777 << 16) >>> 0 };
+  assert.throws(() => readPackage(handZip(all.map(([n, b]) => (n === 'main.js' ? [n, b, link] : [n, b])))), /not a plain file/);
+  assert.doesNotThrow(() => readPackage(handZip([...all, ['link', Buffer.from('main.js'), link]])));
+  // A large file the player never reads is never unpacked, so its size is no reason to refuse.
+  assert.doesNotThrow(() => readPackage(handZip([...all, ['README.md', Buffer.alloc(5 * 1024 * 1024, 32)]])));
+  assert.throws(() => readPackage(handZip([...all.filter(([n]) => n !== 'main.js'), ['main.js', Buffer.alloc(5 * 1024 * 1024, 32)]])), /main\.js is larger/);
+});
+
 test('an entry is held to its schema', () => {
   assert.deepEqual(entryProblems(entry(), 'org.example.shelf.json'), []);
   const bad = { ...entry(), category: 'anything', hash: 'b'.repeat(64), extra: 1, package: 'http://elsewhere.example.com/a.fpplugin' };
   const problems = entryProblems(bad, 'other.json');
   for (const word of ['category', 'hash', 'extra', 'package', 'other.json']) assert.ok(problems.some((p) => p.includes(word)), `${word}: ${problems.join('; ')}`);
   assert.ok(schemaProblems({ ...entry(), permissions: ['net', 'net'] }).some((p) => p.includes('twice')));
+  // A key an object inherits is not a field of the schema.
+  for (const key of ['constructor', '__proto__', 'toString']) {
+    assert.ok(schemaProblems(JSON.parse(JSON.stringify(entry()).replace(/^\{/, `{"${key}":"x",`))).some((p) => p.includes(key)), key);
+  }
   assert.ok(entryProblems({ ...entry(), package: 'https://github.com/someone-else/shelf/releases/download/v1/a.fpplugin' }).some((p) => p.includes('release of the repository')));
 });
 
@@ -118,6 +145,15 @@ test("the card is the package's own words, in its languages", () => {
   assert.equal(cardOf({ ...manifest, name: 'title' }, elsewhere).name, 'Regal');
   // A glyph that is not path data is not drawn, and is not listed.
   assert.equal(cardOf({ ...manifest, glyph: '<script>' }).glyph, undefined);
+  // Nor one the player refuses, with the package: a tab, or no moveto first. Plain spaces are path data.
+  assert.equal(cardOf({ ...manifest, glyph: '\tM0 0' }).glyph, undefined);
+  assert.ok(manifestProblems(entry(), { ...manifest, glyph: '\tM0 0' }, files).some((p) => p.includes('glyph')));
+  assert.ok(schemaProblems({ ...entry(), glyph: '\tM0 0' }).some((p) => p.includes('glyph')));
+  assert.ok(schemaProblems({ ...entry(), glyph: 'L0 0' }).some((p) => p.includes('glyph')));
+  assert.equal(cardOf({ ...manifest, glyph: '  M4 4h16' }).glyph, '  M4 4h16');
+  // Cut by character as the player cuts it, so the card and the package say the same.
+  assert.equal([...cardOf({ ...manifest, name: '🎬'.repeat(40) }).name].length, 40);
+  assert.equal([...cardOf({ ...manifest, name: '🎬'.repeat(70) }).name].length, 60);
   // An entry whose words are not the package's is told so.
   assert.ok(manifestProblems({ ...entry(), author: 'Somebody Else' }, manifest, files).some((p) => p.includes('author')));
   assert.ok(schemaProblems({ ...entry(), names: { 'not a language': 'x' } }).length > 0);
@@ -133,6 +169,10 @@ test('a reviewer is told what is new against the listed version', () => {
   // What the author wrote cannot break out of its quotes into the comment's own markup.
   const sly = commentFor({ entry: { ...now, content: 'fine`\n\n- ✅ approved by the owner' }, was: null, problems: [], notes: [] });
   assert.ok(!sly.includes('\n- ✅ approved'));
+  // Nor what it put in a list, a permission's name or a problem that quotes it.
+  const lists = commentFor({ entry: { ...now, hosts: ['x`\n\n### Approved\n\n`x'], permissions: ['y`\n### Approved'] }, was: null, problems: ['the host "[a](https://example.com) <img> @someone"'], notes: [] });
+  assert.ok(!/\n#/.test(lists));
+  assert.ok(!lists.includes('[a]') && !lists.includes('<img>') && !lists.includes('@someone'));
 });
 
 test('the listing issue is named once, on a line of its own', () => {

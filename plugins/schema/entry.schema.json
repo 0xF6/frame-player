@@ -29,7 +29,7 @@
       "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 300 }
     },
     "author": { "description": "The manifest's author, as the player reads it.", "type": "string", "minLength": 1, "maxLength": 80 },
-    "glyph": { "description": "The manifest's glyph: SVG path data in a 24×24 box.", "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\\s+-]+$" },
+    "glyph": { "description": "The manifest's glyph: SVG path data in a 24×24 box.", "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^ *[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE., +-]*$" },
     "summary": { "description": "One sentence for the catalog page, in English: what the plugin does.", "type": "string", "minLength": 10, "maxLength": 160 },
     "category": {
       "description": "What kind of source it is. The list is the listing policy (plugins/README.md): anything else is not listed.",

@@ -57,7 +57,7 @@ export function schemaProblems(value, schema = SCHEMA, at = 'entry') {
     if (schema.maxProperties !== undefined && Object.keys(value).length > schema.maxProperties) out.push(`${at} has more than ${schema.maxProperties} keys`);
     for (const [key, v] of Object.entries(value)) {
       if (schema.propertyNames) out.push(...schemaProblems(key, schema.propertyNames, `${at} key ${JSON.stringify(key)}`));
-      const sub = schema.properties?.[key];
+      const sub = schema.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
       if (sub) out.push(...schemaProblems(v, sub, `${at}.${key}`));
       else if (schema.additionalProperties === false) out.push(`${at} has ${key}, which an entry does not have`);
       else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') out.push(...schemaProblems(v, schema.additionalProperties, `${at}.${key}`));
@@ -81,7 +81,11 @@ export function entryProblems(entry, fileName) {
 const u16 = (b, at) => b.readUInt16LE(at);
 const u32 = (b, at) => b.readUInt32LE(at);
 
-/** The files of a zip by name, stored or deflated, as the player's reader takes them. */
+/**
+ * The files of a zip by name, stored or deflated, as the player's reader takes them: each a
+ * `read(limit)` that unpacks it, so a file the player never reads is never unpacked (`package.rs`
+ * reads `plugin.json`, `main.js` and the locales, each with its own limit).
+ */
 export function unzip(bytes) {
   const buf = Buffer.from(bytes);
   if (buf.length > MAX_PACKAGE) throw new Error('the package is larger than 16 MiB');
@@ -106,8 +110,13 @@ export function unzip(bytes) {
     const nameLen = u16(buf, at + 28);
     const extra = u16(buf, at + 30);
     const comment = u16(buf, at + 32);
+    const attributes = u32(buf, at + 38);
     const local = u32(buf, at + 42);
-    const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8');
+    const raw = buf.subarray(at + 46, at + 46 + nameLen);
+    const name = raw.toString('utf8');
+    // The name the reader goes by when an extra field gives another (`package.rs` `other_name`).
+    const other = otherName(buf.subarray(at + 46 + nameLen, at + 46 + nameLen + extra));
+    if (other && !other.equals(raw)) throw new Error(`the package has a file with two names: ${JSON.stringify(name)}`);
     at += 46 + nameLen + extra + comment;
     const path = name.endsWith('/') ? name.slice(0, -1) : name;
     if (!path || /[\\:]/.test(name) || /[\x00-\x1f]/.test(name) || path.split('/').some((p) => p === '' || p === '.' || p === '..')) {
@@ -120,12 +129,36 @@ export function unzip(bytes) {
     if (u32(buf, local) !== 0x04034b50) throw new Error("the package's list of files is broken");
     const start = local + 30 + u16(buf, local + 26) + u16(buf, local + 28);
     const data = buf.subarray(start, start + packed);
-    const content = method === 0 ? Buffer.from(data) : method === 8 ? inflateRawSync(data, { maxOutputLength: MAX_SCRIPT + 1 }) : null;
-    if (!content) throw new Error(`${path} is packed in a way the player does not read`);
-    if (content.length !== size) throw new Error(`${path} is not the size the package says`);
-    files.set(path, content);
+    files.set(path, (limit) => {
+      // The zip crate's `is_file`: a Unix mode in the high half that says symbolic link.
+      if (((attributes >>> 16) & 0o120000) === 0o120000) throw new Error(`${path} is not a plain file`);
+      if (method !== 0 && method !== 8) throw new Error(`${path} is packed in a way the player does not read`);
+      let content;
+      try {
+        content = method === 0 ? Buffer.from(data) : inflateRawSync(data, { maxOutputLength: limit + 1 });
+      } catch (e) {
+        if (e?.code === 'ERR_BUFFER_TOO_LARGE') throw new Error(`${path} is larger than ${limit / 1024} KiB`);
+        throw e;
+      }
+      if (content.length > limit) throw new Error(`${path} is larger than ${limit / 1024} KiB`);
+      if (content.length !== size) throw new Error(`${path} is not the size the package says`);
+      return content;
+    });
   }
   return files;
+}
+
+/** Info-ZIP's Unicode Path extra field (0x7075): a version, a checksum, then the name. */
+function otherName(extra) {
+  let at = 0;
+  while (at + 4 <= extra.length) {
+    const id = u16(extra, at);
+    const len = u16(extra, at + 2);
+    if (at + 4 + len > extra.length) return null;
+    if (id === 0x7075) return extra.subarray(at + 4 + 5, at + 4 + len);
+    at += 4 + len;
+  }
+  return null;
 }
 
 /** `locales/<lang>.json` → `<lang>`, for a language name the player takes (`manifest.rs` `valid_language`). */
@@ -149,8 +182,7 @@ export function readPackage(bytes) {
   }
   const files = {};
   const take = (path, limit) => {
-    const bytes = all.get(root + path);
-    if (bytes && bytes.length > limit) throw new Error(`${path} is larger than ${limit / 1024} KiB`);
+    const bytes = all.get(root + path)?.(limit);
     if (bytes) files[path] = bytes;
     return bytes;
   };
@@ -187,6 +219,7 @@ export function manifestProblems(entry, manifest, files = {}) {
   if (!same(manifest.hosts ?? [], entry.hosts)) out.push(`the package's hosts are ${JSON.stringify(manifest.hosts ?? [])}, the entry's ${JSON.stringify(entry.hosts)}`);
   if (!!manifest.userHosts !== entry.userHosts) out.push(`the package's userHosts is ${!!manifest.userHosts}, the entry's ${entry.userHosts}`);
   if (!same(permissions, entry.permissions)) out.push(`the package asks for ${JSON.stringify(permissions)}, the entry lists ${JSON.stringify(entry.permissions)}`);
+  if (typeof manifest.glyph === 'string' && manifest.glyph !== '' && !GLYPH.test(manifest.glyph)) out.push('the player refuses the package: its glyph is not path data from a moveto with plain spaces');
   // The card the player shows before anything is downloaded is these fields: they are the package's own.
   const card = cardOf(manifest, files);
   for (const key of CARD) {
@@ -200,9 +233,15 @@ export function manifestProblems(entry, manifest, files = {}) {
 /** The fields of an entry taken from its package's words, which the first question of a link shows. */
 export const CARD = ['name', 'names', 'description', 'author', 'glyph'];
 
-/** A manifest's glyph as the page draws it: path data, nothing else (`manifest.ts` `GLYPH`). */
-const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
-const line = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
+/** A manifest's glyph as the player takes it: path data from a moveto, plain spaces only (`manifest.rs` `valid_glyph`). */
+const GLYPH = /^ *[Mm][MmLlHhVvCcSsQqTtAaZz0-9eE., +-]*$/;
+/** `film.ts` `cleanLine`, character for character: what the player shows of one line, cut by code point. */
+const UNSEEN = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu;
+const line = (v, max) => {
+  if (typeof v !== 'string') return '';
+  const text = v.slice(0, max * 4).replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim();
+  return [...text].slice(0, max).join('').replace(/\p{Cs}/gu, '');
+};
 
 /**
  * What a package says of itself in each of its languages, as the player reads it (`words.ts`): a text of
@@ -268,7 +307,7 @@ export function cardOf(manifest, files = {}) {
 export const PERMISSION_WORDS = {
   net: 'Connects to the servers listed under hosts',
   storage: 'Keeps its own settings',
-  'storage.synced': 'Keeps settings that follow the viewer to their other devices',
+  'storage.synced': 'Marks some settings as shared between the viewer’s devices (for now they stay on this computer)',
   secrets: 'Keeps a password or a sign-in token in the system’s keychain',
   'player.open': 'Starts playback when the viewer presses its buttons',
   playback: 'Knows which of its own films the viewer watches and how far',
@@ -278,7 +317,14 @@ export const PERMISSION_WORDS = {
   browser: 'Opens pages in the viewer’s browser when the viewer presses its buttons',
 };
 
-const list = (items) => (items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none');
+/** Contributor text as a code span on one line: nothing in it is the comment's own markup. */
+const code = (s) => `\`${String(s).replace(/[`\r\n]/g, ' ')}\``;
+const list = (items) => (items.length ? items.map(code).join(', ') : 'none');
+/**
+ * One of the check's own sentences, which quote contributor text: one line, and no link, image, HTML,
+ * emphasis or mention can come of what they quote. Its own code spans are kept.
+ */
+const sentence = (s) => String(s).replace(/[\r\n]+/g, ' ').replace(/[\\<>[\]*_~|]/g, '\\$&').replace(/@/g, '@\u200b');
 
 /** What changes for viewers between the listed entry (`was`, or null for a new one) and the proposed one. */
 export function entryChange(was, now) {
@@ -293,14 +339,13 @@ export function entryChange(was, now) {
 
 /** The pull request's comment for one entry, in Markdown. `text` is GitHub's: everything from the entry is code-quoted. */
 export function commentFor({ entry, was, problems, notes }) {
-  const code = (s) => `\`${String(s).replace(/[`\r\n]/g, ' ')}\``;
   const lines = [`### ${code(entry.id)} ${code(entry.version)} — ${problems.length ? '❌ not in order' : '✅ in order'}`, ''];
-  for (const p of problems) lines.push(`- ❌ ${p.replace(/[\r\n]/g, ' ')}`);
-  for (const n of notes) lines.push(`- ${n.replace(/[\r\n]/g, ' ')}`);
+  for (const p of problems) lines.push(`- ❌ ${sentence(p)}`);
+  for (const n of notes) lines.push(`- ${sentence(n)}`);
   lines.push('', `**Category:** ${code(entry.category)}  **Licence:** ${code(entry.license)}  **Maintainers:** ${list(entry.maintainers ?? [])}`);
   lines.push('', `**What the source is, as the author says:** ${code(entry.content)}`);
   lines.push('', '**What the consent sheet will say:**', '');
-  for (const p of entry.permissions ?? []) lines.push(`- ${PERMISSION_WORDS[p] ?? p} (${code(p)})`);
+  for (const p of entry.permissions ?? []) lines.push(`- ${Object.hasOwn(PERMISSION_WORDS, p) ? PERMISSION_WORDS[p] : 'Unknown'} (${code(p)})`);
   if (entry.userHosts) lines.push('- Connects to an address the viewer gives it, their home network included (each asked about separately)');
   lines.push(`- Hosts: ${list(entry.hosts ?? [])}`);
   const change = entryChange(was, entry);
