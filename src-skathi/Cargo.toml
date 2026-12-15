@@ -21,7 +21,7 @@ path = "src/main.rs"
 # A git pin on Skathi's master until 0.13 is released (the plugins' isolates, `skathi:isolator`).
 # scripts/fetch-skathi.mjs reads the rev from this line and packs the JS packages of the same commit:
 # the host refuses a payload another version built.
-skathi = { git = "https://github.com/argon-chat/skathi", rev = "1b8e63080c4ad2785d1c7d52d409166c0c2031b6", default-features = false, features = ["prod", "storages", "clipboard", "tray", "notifications", "dialogs", "share", "webauthn", "media-session", "capture", "network", "power", "battery", "badge"] }
+skathi = { git = "https://github.com/argon-chat/skathi", rev = "a1706dcf22767ed0b2e7083dfdbedfc3b7adbc6b", default-features = false, features = ["prod", "storages", "clipboard", "tray", "notifications", "dialogs", "share", "webauthn", "media-session", "capture", "network", "power", "battery", "badge"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
