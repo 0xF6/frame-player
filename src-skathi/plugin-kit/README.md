@@ -12,7 +12,7 @@ cd plugin-kit && bun install          # once: the kit needs its own node_modules
 cd ../my-plugin && bun add -d file:../plugin-kit
 ```
 
-It needs Node 22 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
+It needs Node 22.2 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
 checker and the tags' types read the same copy.
 
 The kit is MIT ([LICENSE](LICENSE)): your plugin may have any licence; the player itself is GPL-3.0-or-later.

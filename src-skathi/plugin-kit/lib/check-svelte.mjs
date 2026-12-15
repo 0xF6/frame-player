@@ -76,6 +76,9 @@ function valueProblem(spec, v) {
     case 'strings':
     case 'marks':
       return 'is a list: write {[…]}';
+    case 'any':
+      // A tag that is known only when it runs: a bare name may be any tag's flag, and the player checks the rest.
+      return null;
     case 'glyph':
       return typeof v === 'string' && v.length <= GLYPH.max && new RegExp(GLYPH.pattern).test(v) ? null : 'must be the path data of a line drawing in a 24 by 24 box, beginning with M';
     default:

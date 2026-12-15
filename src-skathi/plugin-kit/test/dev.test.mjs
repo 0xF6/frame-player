@@ -84,3 +84,20 @@ test('dev follows what the code imports from beside the plugin, and not what it 
     dev.kill();
   }
 });
+
+test('dev hears an imported file mended when no build has ended well yet', async () => {
+  const beside = folder({ 'words.js': 'export const word = ;' });
+  const dir = folder({ 'src/Section.svelte': `<script>import { word } from '../../${beside.split(/[\\/]/).at(-1)}/words.js';</script><fp-text>{word}</fp-text>` });
+  const out = join(dir, 'dist', 'plugin');
+  const script = () => (existsSync(join(out, 'main.js')) ? readFileSync(join(out, 'main.js'), 'utf8') : '');
+  const dev = running(dir);
+  try {
+    await watching(dev);
+    assert.ok(dev.said.includes('words.js'), dev.said);
+    await new Promise((done) => setTimeout(done, 300));
+    writeFileSync(join(beside, 'words.js'), "export const word = 'mended';");
+    await until(() => script().includes("'mended'") || script().includes('"mended"'));
+  } finally {
+    dev.kill();
+  }
+});

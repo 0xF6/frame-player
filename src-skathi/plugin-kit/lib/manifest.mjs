@@ -19,7 +19,9 @@ export const PERMISSIONS = {
 };
 const FIELDS = ['$schema', 'id', 'name', 'version', 'author', 'description', 'api', 'glyph', 'hosts', 'userHosts', 'permissions', 'sections', 'settings'];
 const PRIVATE_TLD = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-.]+)?$/;
+// As `semver::Version::parse`: a numeric pre-release part has no leading zero, and no part is empty.
+const PRE = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
+const SEMVER = new RegExp(`^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-${PRE}(\\.${PRE})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`);
 
 const isText = (v) => typeof v === 'string';
 const isPlain = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -70,7 +72,8 @@ export function checkManifest(m, { dev = false } = {}) {
   if (m.glyph !== undefined && !(isText(m.glyph) && m.glyph.length <= GLYPH.max && new RegExp(GLYPH.pattern).test(m.glyph))) {
     bad('"glyph" must be the path data of a line drawing in a 24 by 24 box, beginning with M');
   }
-  const hosts = m.hosts ?? [];
+  // `null` is not a missing field to the player, which reads the JSON as it is.
+  const hosts = m.hosts === undefined ? [] : m.hosts;
   if (!Array.isArray(hosts)) bad('"hosts" must be a list');
   else {
     if (hosts.length > 16) bad('more than 16 hosts');
@@ -92,7 +95,7 @@ export function checkManifest(m, { dev = false } = {}) {
       }
       if (asked.has(name)) bad(`the permission "${name}" is listed twice`);
       asked.add(name);
-      if (ask.reason !== undefined && !/^[A-Za-z0-9._-]{1,100}$/.test(ask.reason)) bad(`the reason of "${name}" must be the key of a text in locales/`);
+      if (ask.reason != null && !(isText(ask.reason) && /^[A-Za-z0-9._-]{1,100}$/.test(ask.reason))) bad(`the reason of "${name}" must be the key of a text in locales/`);
       if (ask.optional !== undefined && typeof ask.optional !== 'boolean') bad(`"optional" of "${name}" must be true or false`);
       // Its import would not link while the viewer has not allowed it, and the plugin would not start.
       if (name === 'image' && ask.optional === true) bad('"image" cannot be optional: a plugin that imports skathi:image does not start without it');
@@ -107,7 +110,7 @@ export function checkManifest(m, { dev = false } = {}) {
       if (m.sections.length > 4) bad('more than 4 sections');
       const ids = new Set();
       m.sections.forEach((s, i) => {
-        if (!/^[a-z0-9-]{1,32}$/.test(s?.id ?? '')) bad(`section ${i + 1}: "id" must be 1 to 32 lower-case letters, digits and hyphens`);
+        if (!isText(s?.id) || !/^[a-z0-9-]{1,32}$/.test(s.id)) bad(`section ${i + 1}: "id" must be 1 to 32 lower-case letters, digits and hyphens`);
         else if (ids.has(s.id)) bad(`section "${s.id}" is listed twice`);
         ids.add(s?.id);
         text(s?.title, `the title of section ${i + 1}`, 40, true);
@@ -154,7 +157,7 @@ export function readLocales(dir) {
     if (Object.keys(texts).length > 2000) errors.push(`${name}: more than 2000 texts`);
     for (const [key, value] of Object.entries(texts)) {
       if (!isText(value)) errors.push(`${name}: "${key}" is not a text (the file is one flat table)`);
-      else if (key.length > 100 || [...value].length > 2000) errors.push(`${name}: "${key}" is too long`);
+      else if (Buffer.byteLength(key, 'utf8') > 100 || [...value].length > 2000) errors.push(`${name}: "${key}" is too long`);
     }
     locales[lang] = texts;
   }

@@ -97,10 +97,11 @@ const ATTACKS = {
   'ops-too-long': (s) => ops(s, new ArrayBuffer(2 * 1024 * 1024 + 4)),
   'ops-too-deep': (s) => ops(s, batch(1, ['fp-column'], Array.from({ length: 70 }, (_, i) => element(i + 2, 0, i + 1)).flat())),
   'ops-too-many': (s) => ops(s, batch(1, ['fp-text'], Array.from({ length: 10_001 }, (_, i) => element(i + 2)).flat())),
+  // The properties on a tag the player draws, so that they reach its check of a property; the tags it has not, apart.
   'ops-proto': (s) =>
-    ops(s, batch(1, ['fp-field', '__proto__', 'constructor', 'onclick', 'style', 'innerHTML', 'fp-input', 'name', 'script', 'img'], [
+    ops(s, batch(1, ['fp-stack', '__proto__', 'constructor', 'onclick', 'style', 'innerHTML', 'fp-field', 'name', 'script', 'img'], [
       ...element(2), ...title(2, '{"x":1}', 1), ...title(2, 'alert(1)', 3), ...title(2, 'position:fixed;inset:0;background:red', 4), ...title(2, '<b>no</b>', 5), ...title(2, 'x', 2),
-      ...element(3, 8), ...element(4, 9), ...element(5, 1),
+      ...element(3, 8), ...element(4, 9), ...element(5, 1), ...element(6, 6),
     ])),
   // Allowed, and as heavy as it may be: the page has to stay answering.
   'ops-most-nodes': (s) => {

@@ -41,6 +41,8 @@ class Server {
   token = $state('');
   ready = $state(false);
   hideWatched = $state(false);
+  /** Moves on when the server has a new place of a film: the pages shown read their films again. */
+  progress = $state(0);
 
   async load(): Promise<void> {
     const address = (await storage.get('address')) ?? '';
@@ -86,19 +88,26 @@ class Server {
    */
   async connect(address: string): Promise<void> {
     const { origin } = new URL(address);
-    this.#session++;
+    const mine = ++this.#session;
     // The token is one server's, and is not shown to another.
     if (origin !== (await storage.get('address'))) {
       this.address = '';
       this.id = '';
-      await this.signOut();
+      this.token = '';
+      await secrets.remove('token');
       await storage.remove('id');
     }
+    // They asked for another server meanwhile: that one's address is not touched.
+    if (mine !== this.#session) return;
     await storage.set('address', origin);
+    let granted = false;
     try {
-      if (await requestOrigin(origin)) this.address = origin;
+      granted = await requestOrigin(origin);
     } finally {
-      if (!this.address) await storage.remove('address');
+      if (mine === this.#session) {
+        if (granted) this.address = origin;
+        if (!this.address) await storage.remove('address');
+      }
     }
   }
 

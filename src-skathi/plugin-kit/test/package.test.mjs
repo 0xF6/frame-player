@@ -38,7 +38,20 @@ test('a manifest that is not right is refused with what is wrong', async () => {
 test('what the player would refuse at the install is refused here', async () => {
   for (const id of ['state.json', 'state.json.backup']) await refused(Section, { id }, /"id"/);
   await build(folder(Section, { id: 'state.jsonx' }));
+  // The glyph as the player reads it (`valid_glyph`): spaces before the first move and nothing else, 2048 characters.
+  for (const glyph of ['\tM0 0', '\nM0 0', 'M0\t0', 'L0 0', 'M' + '0'.repeat(2048)]) await refused(Section, { glyph }, /"glyph"/);
+  await build(folder(Section, { glyph: '  M0 0L24 24' }));
+  await build(folder(Section, { glyph: 'M' + '0'.repeat(2047) }));
   await refused(Section, { permissions: [{ name: 'image', optional: true }] }, /"image" cannot be optional/);
+  // The JSON as the player's parser reads it: a type that is not the field's is no default.
+  await refused(Section, { hosts: null }, /"hosts" must be a list/);
+  await refused(Section, { sections: [{ id: 7, title: 'x' }] }, /section 1: "id"/);
+  await refused({ ...Section, 'locales/en.json': '{"7":"why"}' }, { permissions: [{ name: 'toast', reason: 7 }] }, /reason of "toast"/);
+  for (const version of ['1.0.0-01', '1.0.0+.', '1.0.0+a..b', '1.0.0-']) await refused(Section, { version }, /"version"/);
+  for (const version of ['1.0.0-beta.1', '1.0.0-0.3.7', '1.0.0-x-1', '1.0.0+001.sha-5']) await build(folder(Section, { version }));
+  // A key is held to 100 bytes, as the player counts it.
+  const key = 'ключ'.repeat(13);
+  await refused({ ...Section, 'locales/en.json': JSON.stringify({ [key]: 'a' }) }, {}, /is too long/);
   const langs = (n) => Object.fromEntries(['en', ...Array.from({ length: n - 1 }, (_, i) => `x${String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26))}`)].map((l) => [`locales/${l}.json`, '{}']));
   await build(folder({ ...Section, ...langs(32) }));
   await refused({ ...Section, ...langs(33) }, {}, /more than 32 languages/);

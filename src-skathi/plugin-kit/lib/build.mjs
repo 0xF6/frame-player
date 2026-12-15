@@ -45,12 +45,13 @@ function notices(dir, inputs) {
 
 const posix = (path) => path.split(sep).join('/');
 
-/** What stops a build: `problems` are lines for the author, each with its place. */
+/** What stops a build: `problems` are lines for the author, each with its place; `files`, the files they are in. */
 export class BuildError extends Error {
-  constructor(problems) {
+  constructor(problems, files = []) {
     super(problems.join('\n'));
     this.name = 'BuildError';
     this.problems = problems;
+    this.files = files;
   }
 }
 
@@ -246,7 +247,8 @@ export async function build(dir, { dev = false, minify = false } = {}) {
     });
   } catch (error) {
     if (!error.errors) throw error;
-    throw new BuildError([...new Set(error.errors.map(line))]);
+    const files = error.errors.map((e) => e.location?.file).filter(Boolean).map((file) => resolve(dir, file));
+    throw new BuildError([...new Set(error.errors.map(line))], [...new Set(files)]);
   }
   warnings.push(...result.warnings.map(line));
   const script = result.outputFiles.find((f) => f.path.endsWith('main.js'));
