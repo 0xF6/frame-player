@@ -5,12 +5,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTextSub } from '../airplay-choice';
 import { t } from '../i18n.svelte';
 import { showOsd } from '../osd.svelte';
-import { player, type Track } from '../player.svelte';
+import { player, soundOnly, type Track } from '../player.svelte';
 import { airplaySwitch, forgetRendition, reloadCurrent, reloadOfSession } from './airplay';
 import { endCast } from './handback';
 import { CAST_AUDIO_COPY } from './ladder';
-import { prepareForCast, prepareHls } from './prepare';
-import { cast, discardPrepared, session } from './state.svelte';
+import { prepareForCast, prepareHls, prepareSound } from './prepare';
+import { soundCopy } from './sound';
+import { cast, copyIsPrivate, discardPrepared, recordPrepared, session } from './state.svelte';
 
 /**
  * Switch the TV to another audio track mid-session.
@@ -41,40 +42,53 @@ export async function castSwitchAudio(track: Track): Promise<void> {
   const a = reloadOfSession();
   if (!a) return;
   const codec = track.codec?.toLowerCase() ?? null;
-  const transcode = !(codec && CAST_AUDIO_COPY.includes(codec));
+  // A sound file's track is cut out into a copy of its own, whatever the file is in (`sound.ts`).
+  const sound = soundOnly(player) ? soundCopy(codec ?? '', 'cast', track.sampleRate ?? 0) : undefined;
+  const transcode = sound ? sound.codec !== 'copy' : !(codec && CAST_AUDIO_COPY.includes(codec));
   const audioIndex = Math.max(0, player.audioTracks.indexOf(track));
   const channels = track.channels ?? 6;
   const hidden = a.hidden;
-  const previous = session.preparedPath;
   try {
     // The switch follows the session's transport: an HLS session gets a fresh
     // rendition (the displaced session dir is cleaned by cast_load Rust-side),
     // a progressive one re-prepares the MP4 (cached per track).
+    // The mode this copy is made in, not the one a newer load may have installed by the time it is done.
+    const progressive = !session.sessionHls;
     const prepared = session.sessionHls
       ? await prepareHls(src, transcode, audioIndex, channels, session.sessionHls === 'fmp4')
-      : await prepareForCast(src, transcode, audioIndex, channels);
+      : sound
+        ? await prepareSound(src, sound, track)
+        : await prepareForCast(src, transcode, audioIndex, channels);
     if (!cast.active || !reloadCurrent(a)) {
       // A rendition is cut fresh each time and nothing serves it; a copy is
       // cached per track and may be the one the newer reload loads.
-      if (session.sessionHls) forgetRendition(prepared);
+      if (!progressive) forgetRendition(prepared);
       else discardPrepared(prepared, hidden);
       return;
     }
-    await invoke('cast_load', {
-      path: prepared,
-      position: cast.time,
-      title: a.title,
-      hidden,
-      hls: session.sessionHls,
-    });
-    if (!session.sessionHls) {
-      session.preparedPath = prepared;
-      session.preparedHidden = hidden;
-      // The variant just replaced must not linger for a private file; a public
-      // one stays cached for switching back.
-      if (hidden && previous && previous !== prepared) {
-        void invoke('cast_forget_prepared', { path: previous }).catch(() => {});
+    const secret = copyIsPrivate(prepared, hidden);
+    try {
+      await invoke('cast_load', {
+        path: prepared,
+        position: cast.time,
+        title: a.title,
+        hidden: secret,
+        hls: session.sessionHls,
+      });
+    } catch (e) {
+      // Refused or cut off: the copy is nobody's yet, so it is let go here or it outlives the session.
+      if (progressive && prepared !== session.preparedPath) discardPrepared(prepared, hidden);
+      throw e;
+    }
+    if (progressive) {
+      // The session ended while the copy was loaded: it is nobody's, and is let go.
+      if (!cast.active) {
+        discardPrepared(prepared, hidden);
+        return;
       }
+      // The predecessor is read now, at the commit, not before the waits: a switch that overlapped
+      // this one may have recorded its own copy since. A private one it replaces is let go.
+      recordPrepared(prepared, hidden);
     }
     showOsd(track.label);
   } catch (e) {

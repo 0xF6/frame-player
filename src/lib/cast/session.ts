@@ -20,7 +20,7 @@ import {
 import { isPrivatePath } from '../history.svelte';
 import { t } from '../i18n.svelte';
 import { osd, showOsd } from '../osd.svelte';
-import { isNetworkSource, player } from '../player.svelte';
+import { isNetworkSource, player, soundOnly } from '../player.svelte';
 import { suspendThumbs } from '../thumbs.svelte';
 import { IS_MAC } from '../platform';
 import { neighbour, playEntry, playlist, type PlaylistEntry } from '../playlist.svelte';
@@ -38,13 +38,16 @@ import { deviceKind, dlnaRefused, extensionOf, mimeAdvertised, refusedKey, trans
 import { endCast, stopPoll } from './handback';
 import { airplayVerdict, castVerdict, resolveCastSource } from './ladder';
 import { castMode } from './prefs';
-import { dlnaSubtitle, hlsVariant, prepareForCast, prepareHls, selectedAudioParams } from './prepare';
+import { dlnaSubtitle, hlsVariant, prepareForCast, prepareHls, prepareSound, selectedAudioParams } from './prepare';
 import { noteSession } from './record';
 import {
   AIRPLAY_DEVICE,
   cast,
   holdLoad,
   nextLoad,
+  copyIsPrivate,
+  discardPrepared,
+  recordPrepared,
   session,
   type AirPlayHlsIds,
   type Anchor,
@@ -193,26 +196,43 @@ export async function castCurrentFile(
   session.sessionHls = mode === 'hls' ? await hlsVariant() : null;
   if (!current(a)) return abandon(a);
   let castPath = src;
-  if (session.sessionHls || verdict.kind === 'prepare') {
+  // A sound file's plan is read again for the track that goes now: the viewer may have picked
+  // another while the connection was being made, and the copy has to be of the track it describes.
+  const plan = soundOnly(player) ? await castVerdict(src) : verdict;
+  if (!current(a)) return abandon(a);
+  const sound = plan.kind === 'prepare' ? plan.sound : undefined;
+  // The mode the copy is made in, not one a newer load may install while it is made.
+  const progressive = !session.sessionHls;
+  if (session.sessionHls || plan.kind === 'prepare') {
     cast.state = 'preparing';
     try {
-      const { audioIndex, channels } = await selectedAudioParams();
-      if (!current(a)) return abandon(a);
-      castPath = session.sessionHls
-        ? await prepareHls(src, verdict.transcodeAudio, audioIndex, channels, session.sessionHls === 'fmp4')
-        : await prepareForCast(src, verdict.transcodeAudio, audioIndex, channels);
+      // A sound copy is of the track its plan was made for, with nothing awaited in between.
+      if (sound && !session.sessionHls) castPath = await prepareSound(src, sound, plan.kind === 'prepare' ? plan.track : undefined);
+      else {
+        const { audioIndex, channels } = await selectedAudioParams();
+        if (!current(a)) return abandon(a);
+        castPath = session.sessionHls
+          ? await prepareHls(src, verdict.transcodeAudio, audioIndex, channels, session.sessionHls === 'fmp4')
+          : await prepareForCast(src, verdict.transcodeAudio, audioIndex, channels);
+      }
     } catch (e) {
       console.warn('cast prepare failed:', e);
-      // Canceled by an endCast from elsewhere — that path already spoke.
-      if (cast.active) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
+      // Canceled by an endCast from elsewhere — that path already spoke; and a load the queue has
+      // moved past does not end the one that replaced it.
+      if (cast.active && current(a)) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
       return false;
     }
-    if (!cast.active) return false;
-    if (!session.sessionHls) {
-      session.preparedPath = castPath;
-      session.preparedHidden = hidden;
+    if (!cast.active) {
+      // The session ended while the copy was being made: nothing will forget it but this.
+      if (progressive && castPath !== src) discardPrepared(castPath, hidden);
+      return false;
     }
-    if (!current(a)) return abandon(a);
+    if (!current(a)) {
+      // A newer load owns the session's record now: this copy is let go, not recorded over it.
+      if (progressive && castPath !== src) discardPrepared(castPath, hidden);
+      return abandon(a);
+    }
+    if (progressive) recordPrepared(castPath, hidden);
   }
 
   // The remote takes over: local playback stands down but keeps the file, so
@@ -229,7 +249,7 @@ export async function castCurrentFile(
       path: castPath,
       position: player.timePos,
       title: a.title,
-      hidden,
+      hidden: copyIsPrivate(castPath, hidden),
       hls: session.sessionHls,
     });
   } catch (e) {
@@ -537,8 +557,10 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
   session.airplayKind = pictureKind(player.videoW, player.videoH, player.sourceTransfer);
   // HLS where it buys tracks or subtitles and the receiver is not known to
   // refuse this kind of picture; the copy otherwise (see airplay-choice.ts).
-  const worth = hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
-  const hls = wantsHls(airplayMode(), worth, airplayRefusals(), session.airplayReceiver, session.airplayKind);
+  // A sound file goes as its own copy or as it is: a rendition is cut against a picture.
+  const worth = !soundOnly(player) && hlsWorthIt(tracksPlan(player.audioTracks, player.subTracks));
+  // Not even when the viewer asked for tracks: the rendition maps a picture a sound file does not have.
+  const hls = !soundOnly(player) && wantsHls(airplayMode(), worth, airplayRefusals(), session.airplayReceiver, session.airplayKind);
   // Going to the copy because this receiver refused this kind before is the
   // same loss as the fallback, and is said the same way.
   cast.notice = !hls && worth && airplayMode() === 'auto' ? t('cast.airplay_original_note') : null;
@@ -555,17 +577,16 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
       }
     } catch (e) {
       console.warn('airplay prepare failed:', e);
-      if (cast.active) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
+      if (cast.active && current(a)) await endCast({ osd: t('cast.prepare_failed'), resumeLocal: false });
       return false;
     }
     if (!cast.active) {
       if (hlsIds) forgetRendition(castPath);
+      // The session ended while the copy was being made: nothing will forget it but this.
+      else if (castPath !== src) discardPrepared(castPath, hidden);
       return false;
     }
-    if (!hls) {
-      session.preparedPath = castPath;
-      session.preparedHidden = hidden;
-    }
+    if (!hls) recordPrepared(castPath, hidden);
     if (!keep) cast.state = 'connecting';
   }
   if (!current(a)) {
@@ -575,13 +596,13 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
 
   try {
     if (keep) {
-      await invoke('airplay_replace', { path: castPath, position: player.timePos, hidden });
+      await invoke('airplay_replace', { path: castPath, position: player.timePos, hidden: copyIsPrivate(castPath, hidden) });
       session.loadStartedAt = Date.now();
     } else {
       // Up until the television takes over — replaced by "playing on" from
       // the poll, or by whatever ends the session.
       showOsd(t('cast.airplay_pick'), { sticky: true });
-      await invoke('airplay_open', { path: castPath, position: player.timePos, hidden, anchor });
+      await invoke('airplay_open', { path: castPath, position: player.timePos, hidden: copyIsPrivate(castPath, hidden), anchor });
     }
     if (!current(a)) return abandon(a);
     if (hlsIds) {

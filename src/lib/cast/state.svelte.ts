@@ -5,8 +5,11 @@
  * this one writes.
  */
 
+import { invoke } from '@tauri-apps/api/core';
 import type { PictureKind } from '../airplay-choice';
 import type { Admitted } from './admission';
+import type { SoundShape } from './sound';
+import type { Track } from '../player.svelte';
 
 export interface CastDevice {
   id: string;
@@ -91,7 +94,10 @@ export type DeviceKind = 'tv' | 'box' | 'speaker';
 
 export type CastVerdict =
   | { kind: 'direct'; transcodeAudio: boolean }
-  | { kind: 'prepare'; transcodeAudio: boolean }
+  /// `sound`: a sound file, copied or re-encoded into a container of its own (`sound.ts`) rather
+  /// than repacked as a film; `track` is the one that plan was made for, so the copy is of it even
+  /// when the viewer picks another while the copy is being started.
+  | { kind: 'prepare'; transcodeAudio: boolean; sound?: SoundShape; track?: Track }
   | { kind: 'refuse'; reason: string };
 
 class Cast {
@@ -311,7 +317,34 @@ export interface AirPlayHlsIds {
 /// A copy prepared for a reload that went stale before it was loaded: a
 /// private one is remembered for the end of the session (`discarded`).
 export function discardPrepared(path: string, hidden: boolean) {
-  if (hidden && !session.discarded.includes(path)) session.discarded.push(path);
+  // The copy the session serves now (the same track asked for again, one cache path) is not let go.
+  if (!copyIsPrivate(path, hidden) || path === session.preparedPath) return;
+  // A copy that finished after its session ended has no end left to forget it: forgotten now.
+  if (!cast.active) void invoke('cast_forget_prepared', { path }).catch(() => {});
+  else if (!session.discarded.includes(path)) session.discarded.push(path);
+}
+
+/// Copies made of a private file that the load itself did not mark private: a public sound file's
+/// external track from a private root (`prepareSound`). The copy is as private as what it was made
+/// of, whatever the item it plays for.
+const privateCopies = new Set<string>();
+export function markPrivateCopy(path: string) {
+  privateCopies.add(path);
+}
+export function copyIsPrivate(path: string, hidden: boolean): boolean {
+  return hidden || privateCopies.has(path);
+}
+
+/// A prepared copy is the session's now. The one it replaces, when it was a private file's, joins
+/// `discarded`, which the end of the session forgets: the queue moving through private files must
+/// not leave a copy of each behind (only the last was forgotten before).
+export function recordPrepared(path: string, hidden: boolean) {
+  const previous = session.preparedPath;
+  const previousHidden = session.preparedHidden;
+  session.preparedPath = path;
+  session.preparedHidden = copyIsPrivate(path, hidden);
+  // After the new one is recorded: `discardPrepared` keeps whatever the session serves.
+  if (previous && previous !== path && previousHidden) discardPrepared(previous, true);
 }
 
 /// The load the television now plays — what a reload mid-session sends from,
