@@ -22,7 +22,7 @@ import { invite, type PluginLink } from '$lib/sync/link.svelte';
 
 import { LinkLimit } from './link-limit';
 import type { PluginCard } from './card';
-import { askAboutLink, catalogCardOf, installFromLink, installPlugin, plugins, refreshPlugins, tellAboutLink, type Installed } from './runtime.svelte';
+import { askAboutLink, catalogCardOf, installFromLink, installPlugin, plugins, tellAboutLink, type Installed } from './runtime.svelte';
 
 class LinkInstall {
   /// While a link's package is being downloaded: the host it comes from ('' for the catalog). The
@@ -72,7 +72,6 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
       }
     }
     if (!(await askAboutLink(link, card))) return;
-    if (!plugins.loaded) await refreshPlugins();
     linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
     const ended = await installFromLink(link, card);
     linkInstall.fetching = null;
@@ -118,9 +117,10 @@ export function setAsidePackages(paths: readonly string[]): string[] {
 /** The page's standing effect: a package from the system gets the sheet, once. */
 export function takePluginFile(): void {
   const path = linkInstall.file;
-  if (!path) return;
+  // Kept while something else is asked or under way: the file was the system's only delivery of it,
+  // and this effect runs again when they end.
+  if (!path || !plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
   linkInstall.file = null;
-  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
   void installPlugin(path).then(async (ended) => {
     if (ended === 'failed' && plugins.error) await tellAboutLink(plugins.error);
     afterwards(ended);

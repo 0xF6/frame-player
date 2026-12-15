@@ -211,16 +211,11 @@ pub fn fetch(store: &Store, ask: Ask) -> Result<Fetched, String> {
 }
 
 async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
-    let (url, hash, size, catalog_id) = match &ask {
-        Ask::Link { url, hash } => (url.clone(), parse_hash(hash).ok_or("the link carries no hash of the plugin, or not one this player reads")?, None, None),
-        Ask::Catalog { id } => {
-            let entry = index::entry(id).await?.ok_or_else(|| format!("the plugin catalog does not list {id}"))?;
-            let hash = parse_hash(&entry.hash).ok_or("the catalog's entry has no hash this player reads")?;
-            (entry.package.clone(), hash, Some(entry.size), Some(entry.id.clone()))
-        }
-    };
-    let address = Url::parse(&url).map_err(|e| format!("not an address: {e}"))?;
-    let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await?;
+    // One deadline for all of it, the viewer waiting on a sheet they cannot close: the index, the
+    // download, and the index again for a link's attribution, which gets only what time is left.
+    let deadline = tokio::time::Instant::now() + TIME;
+    let late = || "the plugin took too long to download".to_string();
+    let (url, hash, size, catalog_id, bytes) = tokio::time::timeout_at(deadline, download(&ask)).await.map_err(|_| late())??;
     if size.is_some_and(|size| size != bytes.len() as u64) {
         return Err("the file is not the one the catalog lists: its size is another".into());
     }
@@ -232,8 +227,15 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
         return Err("the file is not the one the catalog lists: it is another plugin".into());
     }
     // A link's package is the catalog's when the signed index names these very files for its id.
+    // Not said where the index does not answer in the time left: the install itself does not need it.
     let catalog = catalog_id.is_some()
-        || index::entry(&package.manifest.id).await.ok().flatten().and_then(|e| parse_hash(&e.hash)).is_some_and(|listed| listed == hash);
+        || tokio::time::timeout_at(deadline, index::entry(&package.manifest.id))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|e| parse_hash(&e.hash))
+            .is_some_and(|listed| listed == hash);
     let ticket = format!("{:032x}", rand::rng().random::<u128>());
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -254,6 +256,21 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     let source = if catalog { Source::Catalog { url: url.clone() } } else { Source::Link { url: url.clone() } };
     *waiting() = Some(Waiting { ticket: ticket.clone(), file, source });
     Ok(Fetched { ticket, plugin: inspection.plugin, installed: inspection.installed, catalog, url })
+}
+
+/// What `ask` names, and its bytes: the address, the hash and, from the catalog, the size and the id.
+async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<String>, Vec<u8>), String> {
+    let (url, hash, size, catalog_id) = match ask {
+        Ask::Link { url, hash } => (url.clone(), parse_hash(hash).ok_or("the link carries no hash of the plugin, or not one this player reads")?, None, None),
+        Ask::Catalog { id } => {
+            let entry = index::entry(id).await?.ok_or_else(|| format!("the plugin catalog does not list {id}"))?;
+            let hash = parse_hash(&entry.hash).ok_or("the catalog's entry has no hash this player reads")?;
+            (entry.package.clone(), hash, Some(entry.size), Some(entry.id.clone()))
+        }
+    };
+    let address = Url::parse(&url).map_err(|e| format!("not an address: {e}"))?;
+    let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await?;
+    Ok((url, hash, size, catalog_id, bytes))
 }
 
 /// Installs the download `ticket` names, if it is still the package of the sheet (`hash`).

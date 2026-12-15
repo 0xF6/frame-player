@@ -690,14 +690,14 @@ fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Re
     }
 }
 
-/// Nothing a removed plugin of this id kept is still here, for the next one to find.
 /// A package is never installed over a later version of its plugin, by any way in: an older one may
 /// have a hole the later one closed, and a link or a file that puts it back would reopen it. Going back
 /// is removing the plugin and installing the older one, which the viewer does on purpose.
 fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> {
     let Some(installed) = installed else { return Ok(()) };
     let (Ok(have), Ok(new)) = (semver::Version::parse(&installed.version), semver::Version::parse(&package.manifest.version)) else { return Ok(()) };
-    if new < have {
+    // By precedence: build metadata says nothing of which is later (`1.0.0+a` is not older than `1.0.0+z`).
+    if new.cmp_precedence(&have).is_lt() {
         return Err(format!(
             "{} {} is older than the {} installed: remove the plugin first to go back to it",
             package.manifest.id, package.manifest.version, installed.version
@@ -706,6 +706,7 @@ fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> 
     Ok(())
 }
 
+/// Nothing a removed plugin of this id kept is still here, for the next one to find.
 fn nothing_left(state: &State, id: &str) -> Result<(), String> {
     if state.leaving.contains_key(id) { Err(format!("the plugin {id} is being removed")) } else { Ok(()) }
 }
@@ -827,6 +828,21 @@ mod tests {
         let off = store.set_enabled(id, false, "").unwrap();
         assert!(!off.enabled && off.approved);
         assert!(store.source(id).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_is_older_by_precedence_and_build_metadata_is_not_a_version() {
+        let (store, dir) = store("older");
+        let id = "org.example.older";
+        let at = |name: &str, version: &str| package_file(&dir, name, &manifest(id, "[]", false, "[]").replace("1.0.0", version), "1");
+        let first = at("a.fpplugin", "1.0.0-beta.10+z");
+        store.install(&first, &store.inspect(&first).unwrap().plugin.hash).unwrap();
+        assert!(store.inspect(&at("b.fpplugin", "1.0.0-beta.9")).is_err(), "beta.9 comes before beta.10");
+        let same = at("c.fpplugin", "1.0.0-beta.10+a");
+        let hash = store.inspect(&same).expect("the same precedence is not older").plugin.hash;
+        store.install(&same, &hash).unwrap();
+        assert!(store.inspect(&at("d.fpplugin", "1.0.0")).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1704,6 +1704,7 @@ export const zh = {
   'plugin.ask_origin_body': '插件会向该地址发送请求，它显示和播放的内容也来自该地址。',
   'plugin.ask_origin_http': '此连接未加密。对你本地网络中的服务器来说很常见，但通过互联网使用并不安全。',
   'plugin.link_title': '要通过链接安装插件吗？',
+  'plugin.link_catalog_title': '要从插件库安装“{name}”吗？',
   'plugin.link_catalog': '一个链接请求从 {app} 插件库安装插件 {id}。',
   'plugin.link_url': '一个链接请求从 {host} 安装插件。',
   'plugin.link_unreviewed': '它不在插件库中：{app} 没有人审核过它。只安装你信任的插件。',

@@ -390,6 +390,9 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     const host = seam.host;
     if (!host) return;
     await clearedOfRemoved();
+    // What is installed is known before the package is looked at: read against an empty list, an update
+    // would be asked about as a new plugin (a file opened as the player starts).
+    if (!plugins.loaded) await refreshPlugins();
     const offered = await offer(host);
     const { inspection, downloaded } = offered;
     if (!(await askViewer({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) }))) {

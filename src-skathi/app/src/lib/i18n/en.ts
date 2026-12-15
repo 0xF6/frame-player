@@ -1813,6 +1813,7 @@ export const en = {
   'plugin.ask_origin_body': 'The plugin will send requests there, and what it shows and plays will come from there.',
   'plugin.ask_origin_http': 'This connection is not encrypted. That is usual for a server on your home network and not safe over the internet.',
   'plugin.link_title': 'Install a plugin from a link?',
+  'plugin.link_catalog_title': 'Install “{name}” from the catalog?',
   'plugin.link_catalog': 'A link asks to install the plugin {id} from the {app} catalog.',
   'plugin.link_url': 'A link asks to install a plugin from {host}.',
   'plugin.link_unreviewed': 'It is not from the catalog: nobody at {app} has looked at it. Install only what you trust.',

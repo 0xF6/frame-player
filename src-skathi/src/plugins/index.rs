@@ -14,7 +14,7 @@
 //! An index is never older than the newest this copy has seen (`sequence`, kept in the data folder), so an
 //! old index with an entry since withdrawn cannot be served again in its place.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -143,8 +143,20 @@ fn seen_file() -> PathBuf {
     crate::commands::data_dir().join("plugin-index.seq")
 }
 
-fn seen() -> u64 {
-    std::fs::read_to_string(seen_file()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+/// The highest sequence this copy has taken, from `file`: 0 where nothing was ever written down, and an
+/// error where something was and cannot be read now or is not a number. Taken for 0, a file another
+/// program holds would let an index the player already left behind count again.
+fn seen_at(file: &Path) -> Result<u64, String> {
+    let unread = |e: String| format!("the plugin catalog's last sequence cannot be read: {e}");
+    match super::disk::read(file).map_err(|e| unread(e.to_string()))? {
+        None => Ok(0),
+        Some(bytes) => String::from_utf8_lossy(&bytes).trim().parse().map_err(|e: std::num::ParseIntError| unread(e.to_string())),
+    }
+}
+
+/// Writes `sequence` down whole (beside the file, then moved over it), before any index of it is used.
+fn keep_seen(file: &Path, sequence: u64) -> Result<(), String> {
+    super::disk::write(file, sequence.to_string().as_bytes()).map_err(|e| format!("the plugin catalog's sequence cannot be written down: {e}"))
 }
 
 fn cached() -> MutexGuard<'static, Option<(Instant, Index)>> {
@@ -164,10 +176,13 @@ pub async fn current() -> Result<Index, String> {
     let unread = |e: String| format!("the plugin catalog cannot be read: {e}");
     let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread)?;
     let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread)?;
-    let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen())?;
-    if index.sequence > seen() {
-        // Not being able to write it down makes no index acceptable that was not before.
-        let _ = std::fs::write(seen_file(), index.sequence.to_string());
+    let file = seen_file();
+    let seen = seen_at(&file)?;
+    let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen)?;
+    // Written down before it is used: an index taken and not written down would let the one before it
+    // count again once the cache or the player is gone.
+    if index.sequence > seen {
+        keep_seen(&file, index.sequence)?;
     }
     *cached() = Some((Instant::now(), index.clone()));
     Ok(index)
@@ -320,6 +335,18 @@ mod tests {
         let sig = sign(&key, INDEX.as_bytes());
         assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 5).is_ok());
         assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 6).unwrap_err().contains("older"));
+    }
+
+    #[test]
+    fn the_last_sequence_is_never_taken_for_less_than_it_was() {
+        let dir = crate::plugins::package::tests::temp_dir("seq");
+        let file = dir.join("plugin-index.seq");
+        assert_eq!(seen_at(&file), Ok(0), "nothing written down yet");
+        keep_seen(&file, 6).unwrap();
+        assert_eq!(seen_at(&file), Ok(6));
+        std::fs::write(&file, "six").unwrap();
+        assert!(seen_at(&file).is_err(), "a sequence that is not a number is not 0");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

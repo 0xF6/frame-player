@@ -21,13 +21,17 @@
   let { ask, onAnswer }: Props = $props();
 
   const link = $derived(ask.kind === 'link' ? ask.link : null);
+  /// The catalog card scrolls with the body; its name goes in the title, which does not. A `?url=`
+  /// question names no plugin: only its host, inside.
+  const card = $derived(ask.kind === 'link' && ask.link.kind === 'catalog' ? ask.card : null);
+  const title = $derived(card ? t('plugin.link_catalog_title', { name: card.name }) : t('plugin.link_title'));
 </script>
 
 {#if link}
-  <Dialog title={t('plugin.link_title')} variant="link" onclose={() => onAnswer(false)}>
-    {#if link.kind === 'catalog' && ask.kind === 'link' && ask.card}
+  <Dialog {title} variant="link" onclose={() => onAnswer(false)}>
+    {#if card}
       <!-- The signed index's card: the one server asked was the site. -->
-      <PluginCard card={ask.card} badge="listed" />
+      <PluginCard {card} badge="listed" />
     {:else if link.kind === 'catalog'}
       <div class="ask-body">{t('plugin.link_catalog', { id: link.id, app: APP_NAME })}</div>
     {:else}
