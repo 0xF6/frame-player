@@ -135,6 +135,10 @@ struct DlnaState {
     /// Which film the state describes: a load counts it up, and a poll's answer about an earlier
     /// one (asked before the load reset the state) is not applied.
     media: u64,
+    /// The mute this player last set and the renderer accepted. The poll does not read `GetMute`
+    /// (`GetVolume` is all it asks), so this is what the status reports: without it every status
+    /// said "not muted", and the next press muted a muted set again rather than unmuting it.
+    muted: bool,
 }
 
 /// How long an optimistic state outranks the renderer's own report. Long
@@ -666,7 +670,7 @@ pub fn status(service: &Arc<DlnaService>, cast_service: &Arc<crate::cast::CastSe
         time,
         duration: s.duration,
         volume: s.volume,
-        muted: false,
+        muted: s.muted,
         volume_known: s.volume_known,
         // A renderer with no RenderingControl cannot take a volume; one that has
         // it is adjustable, and DLNA has no "fixed" declaration to read.
@@ -787,7 +791,16 @@ pub async fn control(service: &Arc<DlnaService>, action: String, value: Option<f
                 "<Channel>Master</Channel><DesiredMute>{}</DesiredMute>",
                 if on { 1 } else { 0 }
             );
-            soap(client, &rc, RENDERING_CONTROL, "SetMute", &args).await?;
+            // Armed before the round trip, as play and pause are: a poll in the gap would report the
+            // old mute and the button would flip back. A refusal rolls it back.
+            let previous = {
+                let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+                std::mem::replace(&mut s.muted, on)
+            };
+            if let Err(e) = soap(client, &rc, RENDERING_CONTROL, "SetMute", &args).await {
+                set_state(&state, |s| s.muted = previous);
+                return Err(e);
+            }
         }
         _ => return Err(format!("unknown action {action}")),
     }
