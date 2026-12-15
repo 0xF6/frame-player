@@ -376,6 +376,11 @@ pub async fn load(
         return Err(SUPERSEDED.into());
     }
     let (ip, port, shared) = server_for_load(service, device_ip, ticket).await?;
+    // Asked again once the listener is there: an existing one is reused without the `wanted` test,
+    // and a load superseded meanwhile answers so rather than registering and sending.
+    if !service.newest_load(ticket) {
+        return Err(SUPERSEDED.into());
+    }
 
     let basename = file
         .file_name()
