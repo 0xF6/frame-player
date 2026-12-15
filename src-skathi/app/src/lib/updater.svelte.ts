@@ -1,6 +1,8 @@
 /**
- * The update, as the title bar's button shows it: "Update 2.0.0-beta.N", then "Downloading N%" and
- * "Preparing update…", then "Restart to update".
+ * The update, as the title bar's button shows it: "Update 2.0.0-beta.N", then "Downloading update N%"
+ * filling as it lands and "Preparing update…", then "Restart to update". A download the player started
+ * by itself shows the same badge: the viewer sees an update is on its way long before the restart is
+ * offered, instead of a button appearing out of nowhere at the end.
  *
  * The host does the work (`src-skathi/src/update.rs`, through `$host/updater`): an installed copy
  * reads its platform's Velopack feed, checks the feed's ed25519 signature before believing a word of
@@ -95,8 +97,6 @@ function readAuto(): boolean {
 class Updater {
   /// Settings → About: a release found is downloaded without asking. On by default.
   auto = $state(readAuto());
-  /// A background download is under way: the title bar shows nothing until it is ready.
-  quiet = $state(false);
   /// A release is waiting, or null. Shown as the button in the title bar.
   available = $state<Waiting | null>(null);
   /// Download progress, or null when nothing is downloading.
@@ -137,9 +137,9 @@ function take(s: UpdateState) {
   updater.portable = s.portable;
 }
 
-/** The button's release, or null while a background download is still going. */
+/** The button's release, or null: shown from the moment it is found, its download's progress included. */
 export function offered(): Waiting | null {
-  return updater.quiet && !updater.ready ? null : updater.available;
+  return updater.available;
 }
 
 export function setAutoDownload(on: boolean) {
@@ -222,7 +222,6 @@ async function waitChecked(s: UpdateState | null): Promise<UpdateState | null> {
 async function downloadQuietly(s: UpdateState) {
   if (s.phase !== 'available' || updater.percent !== null) return;
   if (!quietDownload({ auto: updater.auto, blocked: !!s.blocked, portable: s.portable, costly: costlyConnection() })) return;
-  updater.quiet = true;
   try {
     const end = await follow(await updateDownload());
     // Failed: the button offers the release, and the next check (or the network coming back) tries
@@ -232,8 +231,6 @@ async function downloadQuietly(s: UpdateState) {
     updater.percent = null;
     updater.preparing = false;
     console.warn('background update download failed:', e);
-  } finally {
-    updater.quiet = false;
   }
 }
 

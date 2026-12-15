@@ -496,7 +496,7 @@ export const en = {
   'bar.fullscreen_exit_esc': 'Exit fullscreen (Esc)',
   'bar.fullscreen_exit': 'Exit fullscreen',
   'bar.update': 'Update {version}',
-  'bar.downloading': 'Downloading {percent}%',
+  'bar.downloading': 'Downloading update {percent}%',
   'bar.update_restart': 'Restart to update',
   'bar.update_preparing': 'Preparing update…',
   'bar.update_notes': 'What’s new in {version}',

@@ -499,7 +499,7 @@ export const ru = {
   'bar.fullscreen_exit_esc': 'Выйти из полноэкранного режима (Esc)',
   'bar.fullscreen_exit': 'Выйти из полноэкранного режима',
   'bar.update': 'Обновление {version}',
-  'bar.downloading': 'Загрузка {percent}%',
+  'bar.downloading': 'Загрузка обновления {percent}%',
   'bar.update_restart': 'Перезапустить и обновить',
   'bar.update_preparing': 'Подготовка обновления…',
   'bar.update_notes': 'Что нового в {version}',
