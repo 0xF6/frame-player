@@ -305,7 +305,7 @@ export const zh: Translation = {
     fallbackDownload: '下载 Frame Player 2',
     package: '安装包',
     packageLink: '下载安装包',
-    packageNote: '也可以在 Frame Player 2 中打开该文件。播放器会核对其文件的哈希值是否为 {hash}。',
+    packageNote: '也可以在 Frame Player 2 中打开该文件。以这种方式打开的文件不会与插件库核对：经过审核的文件哈希值为 {hash}，上方按钮只会安装这些文件。',
     version: '版本',
     licence: '许可证',
     source: '源码',

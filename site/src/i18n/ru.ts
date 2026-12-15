@@ -310,7 +310,7 @@ export const ru: Translation = {
     fallbackDownload: 'Скачать Frame Player 2',
     package: 'Пакет',
     packageLink: 'Скачать пакет',
-    packageNote: 'Или откройте файл в Frame Player 2. Плеер проверит, что хеш его файлов — {hash}.',
+    packageNote: 'Или откройте файл в Frame Player 2. Открытый так файл с каталогом не сверяется: хеш проверенных файлов — {hash}, и кнопка выше устанавливает только их.',
     version: 'Версия',
     licence: 'Лицензия',
     source: 'Исходники',

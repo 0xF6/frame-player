@@ -14,13 +14,17 @@ import { z } from 'astro/zod'
   against the working directory, as release.ts explains: Astro builds with the site as the cwd.
 */
 
+/** A string of `min`–`max` characters, counted as the catalog's check counts them: by code point, not UTF-16 unit. */
+const chars = (min: number, max: number) =>
+  z.string().refine((v) => [...v].length >= min && [...v].length <= max, { message: `${min}–${max} characters` })
+
 const ENTRY = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9.-]{1,62}[a-z0-9]$/),
-    name: z.string().min(1).max(60),
-    summary: z.string().max(160),
+    name: chars(1, 60),
+    summary: chars(0, 160),
     category: z.enum(['own-server', 'official-api', 'public-domain', 'open-licence', 'tool']),
-    content: z.string().max(400),
+    content: chars(0, 400),
     repository: z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/),
     license: z.string(),
     maintainers: z.array(z.string()).min(1),

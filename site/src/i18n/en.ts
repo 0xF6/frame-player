@@ -335,7 +335,7 @@ export const en = {
     fallbackDownload: 'Download Frame Player 2',
     package: 'Package',
     packageLink: 'Download the package',
-    packageNote: 'Or open the file in Frame Player 2. The player checks that its files hash to {hash}.',
+    packageNote: 'Or open the file in Frame Player 2. A file opened that way is not checked against the catalog: the reviewed files hash to {hash}, and the button above installs only those.',
     version: 'Version',
     licence: 'Licence',
     source: 'Source',
