@@ -12,9 +12,8 @@ cd plugin-kit && bun install          # once: the kit needs its own node_modules
 cd ../my-plugin && bun add -d file:../plugin-kit
 ```
 
-It needs Node 22 or later. Do not add `svelte` to your own dependencies: the kit brings the one it compiles with, and
-with a second copy beside it your checker loses the types of the `fp-` tags (a handler's event becomes `any`, an
-unknown prop passes). `fp-plugin build` warns when it finds one.
+It needs Node 22 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
+checker and the tags' types read the same copy.
 
 The kit is MIT ([LICENSE](LICENSE)): your plugin may have any licence; the player itself is GPL-3.0-or-later.
 `fp-plugin build` writes the notices of what it puts into `main.js` (the kit, Svelte) at that file's end: leave them

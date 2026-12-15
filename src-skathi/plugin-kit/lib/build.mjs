@@ -3,7 +3,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import remapping from '@jridgewell/remapping';
 import * as esbuild from 'esbuild';
@@ -214,26 +213,6 @@ function readManifest(dir, dev) {
  * memory, and `inputs` the author's own that are in the script.
  * Throws a `BuildError` with everything that is wrong. `dev`: hosts that only a folder may name (`localhost`).
  */
-/**
- * A second Svelte beside the plugin's sources: its own `svelte` dependency. The build compiles with the kit's, but the
- * author's checker reads the other, which knows nothing of the `fp-` tags: every handler's event is `any` and an
- * unknown prop passes, silently.
- */
-export function secondSvelte(dir) {
-  const where = (from) => {
-    try {
-      return createRequire(join(from, 'x.js')).resolve('svelte/package.json');
-    } catch {
-      return null;
-    }
-  };
-  const theirs = where(dir);
-  const ours = where(fileURLToPath(new URL('.', import.meta.url)));
-  return theirs && ours && theirs !== ours
-    ? `the plugin's folder has a Svelte of its own (${relative(dir, theirs).split(sep).slice(0, -1).join('/')}): its checker does not know the fp- tags. Leave svelte out of your dependencies; the kit brings it`
-    : null;
-}
-
 export async function build(dir, { dev = false, minify = false } = {}) {
   dir = resolve(dir);
   const { manifest, locales, errors, warnings } = readManifest(dir, dev);
@@ -293,8 +272,6 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   });
   if (over.length) throw new BuildError(over);
   const own = [...inputs].map((i) => resolve(dir, i)).filter((i) => existsSync(i) && !i.startsWith(KIT + sep + 'guest') && !i.includes(`${sep}node_modules${sep}`));
-  const second = secondSvelte(dir);
-  if (second) warnings.push(second);
   return { manifest, files, map: Buffer.from(map.contents), warnings, inputs: own };
 }
 

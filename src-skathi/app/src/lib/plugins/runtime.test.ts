@@ -714,10 +714,15 @@ describe('an address the viewer gives', () => {
     noteGesture(ID);
     await settle();
     expect(plugins.ask).toMatchObject({ kind: 'certificate', origin: NAS, fingerprint: print, changed: false });
+    first.onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print });
     answerPluginAsk(true);
     await settle();
     expect(find(ID).pins).toEqual({ [NAS]: [print] });
     expect(first.dead).toBe(true);
+    // Heard again while the sheet was open: not asked a second time.
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toBeNull();
     expect(now().options.net?.pins).toEqual({ [NAS]: [print] });
     expect(pluginLog(ID)).not.toContain('nas.example.com');
   });
@@ -1006,6 +1011,23 @@ describe('a film of a plugin’s', () => {
     }
     await vi.advanceTimersByTimeAsync(30_000);
     expect(events()).not.toContain('failed 1.5');
+    expect(said).toEqual([]);
+  });
+
+  it('that never loads (a playlist with nothing in it) is said too, while it is still being opened', async () => {
+    await start();
+    // As the bridge's load hook has it for a network address, until a load or its failure settles it.
+    opening.busy = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events().at(-1)).toBe('failed 0');
+    expect(said.at(-1)?.[0]).toContain('Shelf');
+    opening.busy = false;
+  });
+
+  it('that failed to load is not said twice', async () => {
+    await start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events().at(-1)).toBe('failed 0');
     expect(said).toEqual([]);
   });
 

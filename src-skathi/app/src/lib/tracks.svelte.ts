@@ -108,7 +108,14 @@ async function addPluginSubtitles(path: string, files: readonly { url: string; t
     if (player.filePath !== path) return;
     await command('sub-add', [file.url, 'auto', file.title, file.lang]).catch((e) => console.warn('[plugins] a subtitle file was not added:', e));
   }
-  if (typeof choice === 'number' && player.filePath === path) await command('set', ['sid', String(choice)]).catch(() => {});
+  if (typeof choice === 'number' && player.filePath === path && (await getProperty('sid', 'string').catch(() => null)) !== String(choice)) {
+    // The film's per-file option already says this number, which named no track when the film opened, and mpv
+    // took another: setting the same value again changes nothing (measured), so the choice is let go of first.
+    await command('set', ['sid', 'no']).catch(() => {});
+    await command('set', ['sid', String(choice)]).catch(() => {});
+  }
+  // The list was read as the files arrived, before the choice: read again, so the menu ticks the track that plays.
+  setTimeout(() => void loadTracks(), 200);
 }
 
 /// Arm the restore for the file that has just loaded.

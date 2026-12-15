@@ -12,6 +12,7 @@
     "allowJs": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "paths": { "svelte": ["${configDir}/node_modules/svelte"], "svelte/*": ["${configDir}/node_modules/svelte/*"] }
   }
 }

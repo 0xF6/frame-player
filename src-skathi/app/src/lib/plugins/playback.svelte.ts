@@ -157,9 +157,12 @@ function watchStart(source: PluginSource): void {
     if (runs.get(source)?.stale) return;
     const record = pluginById(source.plugin);
     logLine(source.plugin, 'warn', `its film did not start within ${STREAM_START_MS / 1000} s`);
-    // On screen only over the film itself: one that failed to open at all has said so already (`loadFailed`).
-    if (record && player.filePath === source.url) showOsd(t('plugin.stream_failed', { name: pluginName(record, locale()) }));
-    void send(source, 'failed');
+    // Over the film itself, or while it is still being opened (a playlist with nothing in it never loads): one
+    // that failed to open at all has said so already (`sayLoadFailure`, which ends `opening.busy`).
+    const waited = player.hasFile ? player.filePath === source.url : opening.busy;
+    if (record && waited) showOsd(t('plugin.stream_failed', { name: pluginName(record, locale()) }));
+    // A film mpv never loaded has no place of its own: the last one's is not lent to it.
+    void send(source, 'failed', undefined, playing === source ? {} : { position: 0, duration: 0 });
   }, STREAM_START_MS);
   startWatch = { source, timer, first: null };
 }

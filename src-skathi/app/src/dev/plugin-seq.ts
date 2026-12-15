@@ -6,9 +6,12 @@
 //   open=<id>/<section>  close  find=<words in the section's search>
 //   press=<text>                      the control on a plugin's surface (or in a dialog) that says this
 //   type=<n>|<text>                   the n-th field of the surface; enter=<n>
+//   choose=<label>|<text>             a folded fp-select unfolded by its label, and its option that says this
 //   card=<reference>                  a film's card pressed
+//   track=<audio|sub>/<id|no>          a track picked as the player's menu picks it
 //   start                             back to the start screen, as its hotkey goes
 //   quit                              the window's close button
+//   sid                               mpv's own `sid`, not the page's mirror of it
 //   log                               the list, what runs, the section, the film, the stores
 //   plog=<id>                         the plugin's own log
 //   gap                               the longest the page's thread and its frames stood still since the last `gap`
@@ -25,6 +28,11 @@ import { closeWindow } from '$lib/chrome.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
 import { player } from '$lib/player.svelte';
 import { buildReport, setDebugLog } from '$lib/report.svelte';
+import { selectTrack } from '$lib/tracks.svelte';
+import { getProperty } from '$host/mpv';
+import { endOfFile } from '$lib/endscreen.svelte';
+import { opening } from '$lib/open.svelte';
+import { osd } from '$lib/osd.svelte';
 
 const fields = () => [...document.querySelectorAll<HTMLInputElement>('.plugin-surface input')];
 
@@ -94,8 +102,23 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         field?.dispatchEvent(new Event('input', { bubbles: true }));
         break;
       }
+      case 'choose': {
+        const [label, option] = value.split('|');
+        document.querySelector<HTMLElement>(`.plugin-surface .choose-open[aria-label^="${label}"]`)?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const found = [...document.querySelectorAll<HTMLElement>('.plugin-surface [role="radio"]')].find((b) => b.textContent?.includes(option));
+        found?.click();
+        if (!found) say(`choose ${value}: not there`);
+        break;
+      }
       case 'enter': fields()[Number(value)]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); break;
       case 'card': await openPluginRef(value); break;
+      case 'track': {
+        const [kind, id] = value.split('/');
+        const list = kind === 'audio' ? player.audioTracks : player.subTracks;
+        selectTrack(kind === 'audio' ? 'audio' : 'sub', id === 'no' ? null : (list.find((t) => String(t.id) === id) ?? null));
+        break;
+      }
       case 'plog': await logRefusals(value); for (const line of pluginLog(value).split('\n')) say(`plog ${line}`); return;
       case 'start': await backToStart(); break;
       case 'quit': say('quit'); void closeWindow(); return;
@@ -150,6 +173,7 @@ export async function pluginStep(step: string, at: string): Promise<void> {
         return;
       }
       case 'reload': say('reload'); location.reload(); return;
+      case 'sid': say(`mpv sid ${await getProperty('sid', 'string').catch((e) => `failed ${e}`)}`); return;
       case 'log': break;
       default: say(`unknown step ${what}`); return;
     }
@@ -167,6 +191,7 @@ export async function pluginStep(step: string, at: string): Promise<void> {
   const kept = Array.from({ length: localStorage.length }, (_, i) => store(localStorage.key(i) as string)).join();
   say(
     `${what} | list ${list.join(' ') || '-'} | ask ${plugins.ask?.kind ?? '-'} | section ${open ? `${open.plugin}/${open.section}` : '-'} title ${JSON.stringify(shown?.title ?? '')} drawn ${shown?.drawn ? 1 : 0} error ${JSON.stringify(shown?.error ?? '')} nodes ${shown?.el.querySelectorAll('*').length ?? 0} text ${JSON.stringify((shown?.el.textContent ?? '').replace(/\s+/g, ' ').slice(0, 200))}` +
-      ` | film ${film ? `${film.key} start ${film.start.pos}` : '-'} at ${player.timePos.toFixed(1)}/${player.duration.toFixed(1)} title ${JSON.stringify(player.mediaTitle ?? '')} | positions ${store('frameplayer.positions').slice(0, 300)} | address kept ${film && kept.includes(film.url) ? 'YES' : 'no'}`,
+      ` | film ${film ? `${film.key} start ${film.start.pos}` : '-'} at ${player.timePos.toFixed(1)}/${player.duration.toFixed(1)} title ${JSON.stringify(player.mediaTitle ?? '')} | positions ${store('frameplayer.positions').slice(0, 300)} | address kept ${film && kept.includes(film.url) ? 'YES' : 'no'}` +
+      ` | chapters ${player.chapters.length}${player.chaptersFromService ? ' (service)' : ''} | subs ${player.subTracks.map((t) => `${t.id}${t.selected ? '*' : ''}:${t.lang ?? ''}:${t.external ? 'ext' : 'own'}`).join(' ') || '-'} | skip ${endOfFile.hint ? `${endOfFile.hint.kind} ${endOfFile.hint.start.toFixed(0)}-${endOfFile.hint.end.toFixed(0)}` : '-'} | opening ${opening.busy ? 'busy' : 'idle'} file ${player.hasFile ? 'yes' : 'no'} | osd ${JSON.stringify(osd()?.text ?? '')}`,
   );
 }

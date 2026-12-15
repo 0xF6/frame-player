@@ -643,12 +643,16 @@ async function askCertificate(id: string): Promise<void> {
   certificates.delete(id);
   const record = pluginById(id);
   if (!record || !mayRun(record)) return;
+  // Heard again while the viewer was answering about the same certificate: answered already.
+  if (record.pins?.[asked.origin]?.includes(asked.fingerprint) || !accessOf(record).origins.includes(asked.origin)) return;
   const changed = !!record.pins?.[asked.origin]?.length;
   if (!(await askViewer({ kind: 'certificate', plugin: record, ...asked, changed }))) return;
   await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
   const now = pluginById(id);
   if (!now || !mayRun(now)) return;
   put({ ...now, pins: { ...now.pins, [asked.origin]: [asked.fingerprint] } });
+  const queued = certificates.get(id);
+  if (queued?.origin === asked.origin && queued.fingerprint === asked.fingerprint) certificates.delete(id);
   // Grants are fixed for an isolate's life: the next one has the pin, and is told which address it was for.
   granted.set(id, asked.origin);
   void manager.restart(id, false).catch(() => {});
