@@ -91,7 +91,7 @@
       "description": "The permissions its plugin.json asks for, by name; the check compares them with the package.",
       "type": "array",
       "maxItems": 32,
-      "items": { "enum": ["net", "storage", "storage.synced", "secrets", "player.open", "playback", "catalog.open", "toast", "image"] }
+      "items": { "enum": ["net", "storage", "storage.synced", "secrets", "player.open", "playback", "catalog.open", "toast", "image", "browser"] }
     }
   }
 }

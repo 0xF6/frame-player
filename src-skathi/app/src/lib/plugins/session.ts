@@ -11,14 +11,14 @@
  * process crashed, the player stopped it), `ended` is told once, every call waiting is rejected, and
  * nothing the isolate still sends is listened to. `stop` works at any moment of the start, and its
  * promise is the isolate's actual end: the same plugin is not started again before that, or two
- * isolates would write one partition. An end stopped code does not honour (argon-chat/skathi#443:
- * at `vm` a loop over host constructors runs on after `terminate`) is waited for `GONE_MS` and no
+ * isolates would write one partition. An end stopped code does not honour (as a loop over host
+ * constructors at `vm` did before argon-chat/skathi#443 was fixed) is waited for `GONE_MS` and no
  * longer; `stuck` then says so: it still holds the plugin's partition, so `manager.ts` starts the plugin no more until it goes.
  *
  * No runes and no host: `seam.ts` hands it the isolator, the tests a pretended one.
  */
 import { asObject, cleanLine } from './film';
-import type { CreateOptions, IsolateExit, IsolateLike, IsolatorLike, ModuleLike } from './seam';
+import type { CreateOptions, IsolateExit, IsolateLike, IsolatorLike, ModuleLike, NetworkEvent } from './seam';
 
 /** To be created, loaded and through its own start. */
 export const START_MS = 20_000;
@@ -71,6 +71,8 @@ export interface SessionHooks {
   /** A message of the isolate's, unread. */
   message(data: unknown): void;
   log(level: 'info' | 'warn' | 'error', text: string): void;
+  /** What the host refused of its connections: told to the player and never to the plugin. */
+  network?(event: NetworkEvent): void;
   /** Something of the player's uses it now. */
   held(): boolean;
   /** The end, whoever made it. */
@@ -151,6 +153,7 @@ export class Session {
         isolate.onerror = (event) => {
           if (!this.end) this.hooks.log('error', cleanLine(event.message, 2000));
         };
+        if ('onnetwork' in isolate) isolate.onnetwork = (event) => void (!this.end && this.hooks.network?.(readNetwork(event)));
         void isolate.exited.then(
           (exit) => this.#finish({ reason: exit.reason, detail: exitDetail(exit) }),
           (e) => this.#finish({ reason: 'crashed', detail: text(e) }),
@@ -293,8 +296,11 @@ export class Session {
     return this.#module?.exports.includes(name) ?? false;
   }
 
-  /** Calls the plugin, after its start. Rejects when it refuses, is late, or ends. */
-  async call(name: string, args: readonly unknown[], ms = CALL_MS): Promise<unknown> {
+  /**
+   * Calls the plugin, after its start. Rejects when it refuses, is late, or ends. `counted`: whether being late
+   * counts towards `SILENT_AFTER`; not for a call the player cuts short by its own choice.
+   */
+  async call(name: string, args: readonly unknown[], ms = CALL_MS, counted = true): Promise<unknown> {
     await this.ready;
     this.#check();
     const module = this.#module as ModuleLike;
@@ -308,7 +314,7 @@ export class Session {
       if (!(e instanceof LateError)) {
         // A refusal is an answer.
         if (!(e instanceof PluginEndedError)) this.#unanswered = 0;
-      } else if (++this.#unanswered >= SILENT_AFTER) {
+      } else if (counted && ++this.#unanswered >= SILENT_AFTER) {
         void this.#kill({ reason: 'silent', detail: `${SILENT_AFTER} calls in a row were not answered` });
       }
       throw e;
@@ -333,6 +339,15 @@ export class Session {
 }
 
 class LateError extends Error {}
+
+/** The event's own fields, read as what they are: it is the host's, and still not taken as it came. */
+function readNetwork(event: unknown): NetworkEvent {
+  const e = asObject(event);
+  const word = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  if (e.kind === 'certificate-refused') return { kind: 'certificate-refused', origin: word(e.origin, 300), fingerprint: word(e.fingerprint, 100) };
+  if (e.kind === 'address-refused') return { kind: 'address-refused', host: word(e.host, 300), address: word(e.address, 100), port: Number(e.port) || 0 };
+  return { kind: 'reports-dropped', count: Number(e.count) || 0 };
+}
 
 function exitDetail(exit: IsolateExit): string {
   const code = exit.exitCode === undefined ? '' : `exit code ${exit.exitCode}`;

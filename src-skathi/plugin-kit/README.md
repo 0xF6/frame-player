@@ -4,7 +4,16 @@ A plugin is a few Svelte 5 components and a `plugin.json`. It runs in an isolate
 it draws crosses to the player as data, and the player draws it with its own components. So a plugin has no
 HTML and no styles, and looks like the player under every theme.
 
-The kit is not published to a registry yet: the examples use it from this folder.
+The kit is not published to a registry yet: the examples use it from this folder. A plugin of your own, in a folder
+of its own, uses it as a `file:` dependency:
+
+```bash
+cd plugin-kit && bun install          # once: the kit needs its own node_modules, which a file: link does not bring
+cd ../my-plugin && bun add -d file:../plugin-kit
+```
+
+It needs Node 22 or later. Svelte comes with the kit; your `tsconfig.json` extending the kit's (below) makes your
+checker and the tags' types read the same copy.
 
 The kit is MIT ([LICENSE](LICENSE)): your plugin may have any licence; the player itself is GPL-3.0-or-later.
 `fp-plugin build` writes the notices of what it puts into `main.js` (the kit, Svelte) at that file's end: leave them
@@ -46,6 +55,9 @@ src/sections/<id>.svelte   one for each section, when there is no plugin.ts
 {/await}
 ```
 
+`glyph`, optional, is the plugin's mark beside its name: the path data (`d`) of a line drawing in a 24 by 24 box,
+beginning with `M`, up to 2048 characters, drawn with the player's stroke and no fill.
+
 `hosts` are public names, `*.` before one for what is under it; a name under `.example`, `.local` and the like is
 refused, as `http://` is outside `fp-plugin dev`. The manifest above and this component are built by `test/guide.test.mjs`.
 
@@ -59,15 +71,35 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
 
 - **The network.** `fetch` reaches the manifest's `hosts` and the addresses the viewer allowed (`requestOrigin`, with
   `"userHosts": true`), redirects included. A plugin that may reach nothing has no `fetch` at all: look at `app.origins` before
-  you call a server of the viewer's, they can take the address back in the settings. A server at home is reached by its
-  digits (`http://192.168.1.20:8420`); a *name* that leads to a private address does not resolve.
+  you call a server of the viewer's, they can take the address back in the settings.
+- **A server at home** is reached by its digits (`http://192.168.1.20:8420`) or by a name a DNS server answers for. When
+  the viewer allows a name, they see the addresses of their network it leads to, and it may lead there alone: if it leads
+  to another one later, its requests fail (the log says so) until `requestOrigin` is called again from a press and the
+  viewer agrees to the new address. A name only the home network answers for (`.local`, `.lan`, a bare name) is refused.
+- **`requestOrigin` starts the plugin again** when the viewer agrees, and never answers in the old one. Keep what you were
+  about to do in `storage` before you ask, and do it in `start()` when `app.granted` is the address: a sign-in form that
+  waits for the call to answer waits forever.
+- **A certificate of the viewer's own server.** An `https` server they allowed whose certificate the system does not trust
+  (one they made themselves) fails as any refused connection; the player asks the viewer at their next press in the plugin
+  whether to accept that certificate. When they do, the plugin starts again and the server is held to that certificate
+  alone, its films and pictures too; a different one is asked about again. A server named in `hosts` is always held to
+  the system's trust.
+- **A page in the browser** (`app.openExternal`, permission `browser`): a sign-in, a code to enter on a site. `https`
+  only, in answer to the viewer's press, at most 3 a minute; the player says which server it opened.
 - **Every answer is read or let go of**: `await answer.body?.cancel()` when its status was enough. The ones left unread are
   kept and count against the plugin's memory.
 - **Pictures** are fetched by the player, from the same addresses, with the cookies of the plugin's own `fetch` and with no
   header of yours: a key goes into the query or a cookie. PNG, JPEG, GIF, WebP, AVIF; no SVG; up to 8 MiB, 8192 px a side and
   33 megapixels.
 - **A film** plays from an address the plugin may reach, and so does everything its playlist names. `headers` go with
-  each request. A value cannot end in a backslash, nor hold a control character.
+  each request. A value cannot end in a backslash, nor hold a control character. `subtitles` (files your server keeps
+  beside it), `chapters` (for a stream without its own) and `skip` (the opening and the credits) feed the player's
+  subtitle menu, chapter list and Skip button. A film from a server with an accepted certificate gets no cookie marked
+  `Secure`: send a key in `headers` or the address.
+- **What the plugin hears of it** (`playback`): `started`, `progress`, `paused`, `resumed`, `track` when the viewer
+  picks one, `ended` when it played to its end, and `stopped` once for every opening, after `ended` too. `failed` when the
+  stream did not begin within 30 seconds. An answer is waited for as any call; `stopped` for 1.5 seconds when the player
+  is quitting, and a late one does not count against the plugin.
 - **The address of a film is never kept.** The history has `key` and `source`; when the viewer chooses the film there, `open`
   is called and the film it *returns* is played. It may return nothing, and the player says the film could not be opened.
 - **An optional permission starts off**, and the viewer may take it back at any time. Until they allow it, a call of `storage`,

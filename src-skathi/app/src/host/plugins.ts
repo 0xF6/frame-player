@@ -74,7 +74,11 @@ export const removePlugin = (id: string): Promise<void> => ask('remove', (h) => 
 /** The code and the words of a plugin that is on. */
 export const pluginCode = (id: string): Promise<PluginCode> => ask('source', (h) => h.source(id));
 /** The plugin's addresses with one more. Grants are fixed when an isolate is made: the next one has it. */
-export const grantPluginOrigin = (id: string, address: string): Promise<string[]> => ask('grantOrigin', (h) => h.grantOrigin(id, address));
+export const grantPluginOrigin = (id: string, address: string, addresses: string[]): Promise<string[]> => ask('grantOrigin', (h) => h.grantOrigin(id, address, addresses));
+/** What a name leads to on this network that is a private address, in digits: shown to the viewer before it may. */
+export const privateAddresses = (origin: string): Promise<string[]> => ask('privateAddresses', (h) => h.privateAddresses(origin));
+/** The certificate the viewer accepted for a granted `https` origin. Grants are fixed for an isolate: the next one has it. */
+export const pinPluginOrigin = (id: string, origin: string, fingerprint: string): Promise<void> => ask('pinOrigin', (h) => h.pinOrigin(id, origin, fingerprint));
 export const revokePluginOrigin = (id: string, origin: string): Promise<string[]> => ask('revokeOrigin', (h) => h.revokeOrigin(id, origin));
 /** The plugin's own session as mpv's `cookies-file`, for a film at `url` and for `others` it may be sent on to; null for none. */
 export const pluginFilmCookies = (id: string, url: string, others: string[]): Promise<{ file: string; values: string[] } | null> =>

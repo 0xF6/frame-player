@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addressesOf, cleanLine, headerList, loadOptions, loggedForms, quoted, readOpen } from './film';
+import { addressesOf, cleanLine, headerList, loadOptions, loggedForms, mpvAddress, quoted, readOpen } from './film';
 
 const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8420'] };
 const open = (over: Record<string, unknown> = {}) => readOpen({ key: 'k', url: 'https://media.example.com/a.mkv', title: 'A film', ...over }, access, 'Plugin');
@@ -10,9 +10,41 @@ describe('a film a plugin opens', () => {
     const r = open({ source: 'home', group: 'season-1', startAt: 12.5, audio: 2, subtitle: false, options: 'script=x', vo: 'null' });
     expect(r).toEqual({
       key: 'k', source: 'home', group: 'season-1', url: 'https://media.example.com/a.mkv', title: 'A film', headers: {},
-      startAt: 12.5, resume: null, audio: 2, subtitle: false,
+      startAt: 12.5, resume: null, audio: 2, subtitle: false, subtitles: [], chapters: [], skip: {},
     });
     expect(open({ title: ' \n ' }).title).toBe('Plugin');
+  });
+
+  it('carries the subtitle files, chapters and credits a server lists beside the film', () => {
+    const r = open({
+      subtitles: [{ url: 'http://192.168.1.20:8420/s/1.srt', title: 'English\u202e', lang: 'en' }],
+      chapters: [{ start: 600, title: 'Two' }, { start: 0, title: 'One' }, { start: 600, title: 'Again' }, { start: 1200 }],
+      skip: { intro: { start: 30, end: 95 }, credits: { start: 3000, end: 2900 } },
+    });
+    expect(r.subtitles).toEqual([{ url: 'http://192.168.1.20:8420/s/1.srt', title: 'English', lang: 'en' }]);
+    expect(r.chapters).toEqual([{ start: 0, title: 'One' }, { start: 600, title: 'Two' }, { start: 1200, title: '' }]);
+    // A span that ends before it starts is no span.
+    expect(r.skip).toEqual({ intro: { start: 30, end: 95 } });
+  });
+
+  it.each([
+    ['a subtitle file on another server', { subtitles: [{ url: 'https://other.example.com/s.srt' }] }],
+    ['a subtitle file without an address', { subtitles: [{ title: 'x' }] }],
+    ['subtitles that are not a list', { subtitles: 'a.srt' }],
+    ['thirty-three subtitle files', { subtitles: Array.from({ length: 33 }, () => ({ url: 'https://media.example.com/s.srt' })) }],
+    ['a chapter without a start', { chapters: [{ title: 'x' }] }],
+    ['five hundred and one chapters', { chapters: Array.from({ length: 501 }, (_, i) => ({ start: i })) }],
+  ])('is refused with %s', (_, over) => {
+    expect(() => open(over)).toThrow(/player\.open/);
+  });
+
+  it('gives mpv a pinned server over the loopback in plain http, the gate holding the server to its pin', () => {
+    const pins = { 'https://nas.example.com:8920': ['ab'.repeat(32)], 'https://media.example.com:443': ['cd'.repeat(32)] };
+    expect(mpvAddress('https://nas.example.com:8920/v.mkv?t=1', pins)).toBe('http://nas.example.com:8920/v.mkv?t=1');
+    expect(mpvAddress('https://media.example.com/v.mkv', pins)).toBe('http://media.example.com:443/v.mkv');
+    expect(mpvAddress('https://other.example.com/v.mkv', pins)).toBe('https://other.example.com/v.mkv');
+    expect(mpvAddress('http://nas.example.com:8920/v.mkv', pins)).toBe('http://nas.example.com:8920/v.mkv');
+    expect(mpvAddress('https://nas.example.com:8920/v.mkv', undefined)).toBe('https://nas.example.com:8920/v.mkv');
   });
 
   it.each([

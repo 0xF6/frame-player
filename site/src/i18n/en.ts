@@ -357,6 +357,7 @@ export const en = {
       'catalog.open': 'Open titles in the player’s catalog when you press its buttons',
       toast: 'Show short notices',
       image: 'Decode pictures',
+      browser: 'Open pages in your browser when you press its buttons',
     },
     back: 'All plugins',
   },

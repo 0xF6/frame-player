@@ -20,6 +20,8 @@ vi.mock('$lib/player.svelte', async (orig) => ({
   }),
 }));
 vi.mock('$lib/osd.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/osd.svelte')>()), showOsd: vi.fn((...args: unknown[]) => void said.push(args)) }));
+const browsed: string[] = [];
+vi.mock('$host/app', async (orig) => ({ ...(await orig<typeof import('$host/app')>()), openUrl: vi.fn(async (url: string) => void browsed.push(url)) }));
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
 // It imports a component of Skathi's, which Node does not have.
 vi.mock('$lib/overlays.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/overlays.svelte')>()), openSettingsAt: vi.fn() }));
@@ -48,7 +50,7 @@ import { initPluginPlayback, pluginFileLoaded, pluginPropertyChanged } from './p
 import { answerPluginAsk, forgetGestures, initPlugins, installPluginFromFile, loadDevPlugin, manager, noteGesture, pluginById, plugins, refreshPlugins, removePlugin, revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission } from './runtime.svelte';
 import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions } from './seam';
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
-import { noteGone, openPluginRef, optionsFor, pluginSourceOf, refOf } from './sources';
+import { noteGone, openPluginRef, optionsFor, pluginSourceOf, pluginTrackPicked, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import { linkInstall, offerPluginLink } from './link-install.svelte';
 import type { Manifest, PluginRecord } from './types';
@@ -68,6 +70,8 @@ const record = (over: Partial<PluginRecord> = {}): PluginRecord => ({
 let disk: PluginRecord[];
 let next: PluginRecord;
 let cookies: FilmCookies | null;
+/** What each name leads to on the network, as the host would resolve it. */
+let addressesOf: Record<string, string[]> = {};
 let isolator: FakeIsolator;
 let views: { options: SurfaceOptions; applied: unknown[]; destroyed: boolean }[];
 const find = (id: string) => disk.find((r) => r.manifest.id === id) as PluginRecord;
@@ -108,6 +112,8 @@ const host: PluginHost = {
   }),
   installFetched: (_, hash) => host.install('', hash),
   forgetFetched: async (ticket) => void forgotten.push(ticket),
+  privateAddresses: async (origin) => addressesOf[origin] ?? [],
+  pinOrigin: async (id, origin, fingerprint) => void (find(id).pins = { ...find(id).pins, [origin]: [fingerprint] }),
 };
 const forgotten: string[] = [];
 
@@ -146,7 +152,8 @@ try {
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
-  commands.length = opened.length = full.length = said.length = raised.length = 0;
+  commands.length = opened.length = full.length = said.length = raised.length = browsed.length = 0;
+  addressesOf = {};
   views = [];
   cookies = null;
   isolator = new FakeIsolator(() => guest());
@@ -703,6 +710,30 @@ describe('what a plugin may call', () => {
     expect(pluginLog(ID).length).toBeLessThan(1000);
   });
 
+  it('opens an https page in the browser at a press, a few a minute, and says which server', async () => {
+    disk = [record({ manifest: manifest({ permissions: [...manifest().permissions, { name: 'browser' }] }) })];
+    await refreshPlugins();
+    await manager.ensure(ID);
+    const { openExternal } = playerOf(now());
+    await expect(openExternal('https://sign-in.example.com/pin?code=1234')).rejects.toThrow('press');
+    noteGesture(ID);
+    await expect(openExternal('http://sign-in.example.com/')).rejects.toThrow('https');
+    await expect(openExternal('javascript:alert(1)')).rejects.toThrow('https');
+    await openExternal('https://sign-in.example.com/pin?code=1234');
+    expect(browsed).toEqual(['https://sign-in.example.com/pin?code=1234']);
+    expect(pluginLog(ID)).toContain('sign-in.example.com');
+    expect(pluginLog(ID)).not.toContain('1234');
+    await openExternal('https://sign-in.example.com/2');
+    await openExternal('https://sign-in.example.com/3');
+    await expect(openExternal('https://sign-in.example.com/4')).rejects.toThrow('a minute');
+    expect(browsed).toHaveLength(3);
+  });
+
+  it('cannot open a page without asking for the browser', async () => {
+    await manager.ensure(ID);
+    expect(playerOf(now()).openExternal).toBeUndefined();
+  });
+
   it('goes no further than the host for a call named after an object’s own', async () => {
     await manager.ensure(ID);
     expect(playerOf(now()).constructor).toBe(Object);
@@ -742,6 +773,67 @@ describe('an address the viewer gives', () => {
     }
     await expect(requestOrigin('ftp://media.example.org')).rejects.toThrow();
     expect(plugins.ask).toBeNull();
+  });
+
+  it('by name is granted with the addresses of this network it leads to, and asked about again when it leads elsewhere', async () => {
+    const NAS = 'http://nas.example.com:8420';
+    addressesOf[NAS] = ['192.168.1.20'];
+    await manager.ensure(ID);
+    noteGesture(ID);
+    const answer = playerOf(now()).requestOrigin(`${NAS}/web/`);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'origin', origin: NAS, addresses: ['192.168.1.20'] });
+    answerPluginAsk(true);
+    await answer;
+    await settle();
+    expect(pluginById(ID)?.addresses?.[NAS]).toEqual(['http://192.168.1.20:8420']);
+    expect(now().options.net?.fetch).toEqual(expect.arrayContaining([`${NAS}/*`, 'http://192.168.1.20:8420/*']));
+    expect(await playerOf(now()).requestOrigin(NAS)).toBe(true);
+    // The name moved: nothing without a press, the viewer asked about the new address with one.
+    addressesOf[NAS] = ['192.168.1.30'];
+    forgetGestures();
+    expect(await playerOf(now()).requestOrigin(NAS)).toBe(false);
+    noteGesture(ID);
+    void playerOf(now()).requestOrigin(NAS);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'origin', origin: NAS, addresses: ['192.168.1.30'] });
+  });
+
+  it('whose certificate the system does not trust is pinned once the viewer accepts it, and a named server never is', async () => {
+    const NAS = 'https://nas.example.com:8920';
+    const print = 'ab'.repeat(32);
+    disk = [record({ origins: [NAS] })];
+    await refreshPlugins();
+    await manager.ensure(ID);
+    const first = now() as FakeIsolate & { onnetwork?: (e: unknown) => void };
+    first.onnetwork?.({ kind: 'certificate-refused', origin: 'https://media.example.org', fingerprint: print });
+    expect(plugins.ask).toBeNull();
+    first.onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print.toUpperCase().replace(/(..)(?!$)/g, '$1:') });
+    await settle();
+    // Asked at the viewer's next press in the plugin, not out of nowhere.
+    expect(plugins.ask).toBeNull();
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'certificate', origin: NAS, fingerprint: print, changed: false });
+    first.onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print });
+    answerPluginAsk(true);
+    await settle();
+    expect(find(ID).pins).toEqual({ [NAS]: [print] });
+    expect(first.dead).toBe(true);
+    // Heard again while the sheet was open: not asked a second time.
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toBeNull();
+    expect(now().options.net?.pins).toEqual({ [NAS]: [print] });
+    expect(pluginLog(ID)).not.toContain('nas.example.com');
+  });
+
+  it('is not written to the log when a connection to it is refused', async () => {
+    await manager.ensure(ID);
+    const isolate = now() as FakeIsolate & { onnetwork?: (e: unknown) => void };
+    isolate.onnetwork?.({ kind: 'address-refused', host: 'nas.example.com', address: '192.168.1.40', port: 8420 });
+    expect(pluginLog(ID)).toContain('requestOrigin');
+    expect(pluginLog(ID)).not.toMatch(/nas\.example|192\.168/);
   });
 
   it('is in no start from the moment it is taken back, and stays when the host could not', async () => {
@@ -1002,6 +1094,64 @@ describe('a film of a plugin’s', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(quit).toBe(true);
     expect(events().at(-1)).toBe('stopped 12');
+  });
+
+  it('that never begins is said to the viewer and to the plugin, and one that moves is not', async () => {
+    await start();
+    playing(latest(), 0, 0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events().at(-1)).toBe('failed 0');
+    expect(said.at(-1)?.[0]).toContain('Shelf');
+    said.length = 0;
+    noteGesture(ID);
+    await playerOf(now()).open({ key: '2', source: 's', group: 'g', url: FILM, title: 'B' });
+    playing(latest(), 0, 100);
+    for (const at of [0.5, 1.5]) {
+      player.timePos = at;
+      pluginPropertyChanged('time-pos');
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events()).not.toContain('failed 1.5');
+    expect(said).toEqual([]);
+  });
+
+  it('that never loads (a playlist with nothing in it) is said too, while it is still being opened', async () => {
+    await start();
+    // As the bridge's load hook has it for a network address, until a load or its failure settles it.
+    opening.busy = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events().at(-1)).toBe('failed 0');
+    expect(said.at(-1)?.[0]).toContain('Shelf');
+    opening.busy = false;
+  });
+
+  it('that failed to load is not said twice', async () => {
+    await start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(events().at(-1)).toBe('failed 0');
+    expect(said).toEqual([]);
+  });
+
+  it('says to its plugin which track the viewer picked', async () => {
+    await start();
+    playing(latest(), 12, 100);
+    pluginTrackPicked({ kind: 'subtitle', place: 2, lang: 'en', title: 'English', external: false });
+    await settle();
+    expect(callsOf(now(), 'fpPlayback').at(-1)).toMatchObject({ type: 'track', track: { kind: 'subtitle', place: 2, lang: 'en' } });
+  });
+
+  it('left while the player stays is waited for as any call, and a late goodbye costs the plugin nothing', async () => {
+    let calls = 0;
+    isolator.plugin = () => guest({ fpPlayback: (e: { type: string }) => (e.type === 'stopped' ? (calls++, new Promise(() => {})) : undefined) });
+    await start();
+    playing(latest(), 12, 100);
+    const first = now();
+    playing('/films/mine.mkv', 5, 50);
+    await vi.advanceTimersByTimeAsync(1600);
+    // Not cut at the closing time: the plugin still has its goodbye.
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(first.dead).toBe(false);
   });
 
   it('is waited for no longer by a plugin that is starting again', async () => {

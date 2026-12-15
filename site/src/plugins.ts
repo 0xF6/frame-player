@@ -41,7 +41,7 @@ const ENTRY = z
     description: z.record(z.string()).optional(),
     author: z.string().optional(),
     glyph: z.string().optional(),
-    permissions: z.array(z.enum(['net', 'storage', 'storage.synced', 'secrets', 'player.open', 'playback', 'catalog.open', 'toast', 'image'])),
+    permissions: z.array(z.enum(['net', 'storage', 'storage.synced', 'secrets', 'player.open', 'playback', 'catalog.open', 'toast', 'image', 'browser'])),
   })
   .passthrough()
 
@@ -86,4 +86,4 @@ export const LIST_ISSUE = `${REPO}/issues/new?template=list-a-plugin.yml`
 export const COMPLAINTS = 'plugins@frameplayer.app'
 
 /** A permission's name in the index, as the dictionary's key. */
-export const PERMISSIONS = ['net', 'storage', 'storage.synced', 'secrets', 'player.open', 'playback', 'catalog.open', 'toast', 'image'] as const
+export const PERMISSIONS = ['net', 'storage', 'storage.synced', 'secrets', 'player.open', 'playback', 'catalog.open', 'toast', 'image', 'browser'] as const

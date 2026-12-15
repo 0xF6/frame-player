@@ -16,6 +16,9 @@ use super::access::Access;
 use super::disk;
 
 pub const MAX_ORIGINS: usize = 8;
+/// The addresses of the viewer's network one granted name may lead to: a server with an IPv4 and an IPv6
+/// address, and the one it had before the router gave it another.
+pub const MAX_ADDRESSES: usize = 4;
 pub const MAX_SECRETS: usize = 16;
 
 /// The isolate a plugin runs in, in Skathi's names: a VM of its own in the player's process, or a
@@ -62,6 +65,13 @@ pub struct Record {
     pub source: Option<Source>,
     /// Addresses the viewer granted: `scheme://host:port`, as [`normal_origin`] writes them.
     pub origins: Vec<String>,
+    /// For a granted name, the addresses of the viewer's own network it led to when they agreed, each as an
+    /// origin of the same scheme and port in digits (`http://192.168.1.20:8096`). A name reaches a private
+    /// address only so (Skathi's rule for an isolate, and the gate's): the viewer saw these digits.
+    pub addresses: BTreeMap<String, Vec<String>>,
+    /// The certificates the viewer accepted for a granted `https` origin that the system does not trust (a
+    /// server of their own with a certificate it made itself): the SHA-256 of the leaf, 64 small hex digits.
+    pub pins: BTreeMap<String, Vec<String>>,
     /// The names of the secrets kept for the plugin: neither system store lists its items, and
     /// removing a plugin has to remove them.
     pub secrets: Vec<String>,
@@ -86,13 +96,26 @@ impl Record {
             return Access::default();
         }
         let dev = self.dev().is_some();
-        Access { hosts: self.hosts.iter().filter_map(|h| parse_host_rule(h, dev).ok()).collect(), origins: self.origins.clone() }
+        let origins: Vec<String> = self
+            .origins
+            .iter()
+            .flat_map(|o| std::iter::once(o.clone()).chain(self.addresses.get(o).into_iter().flatten().cloned()))
+            .collect();
+        // A pin counts for what may be reached and is `https` alone.
+        let pins = self.pins.iter().filter(|(o, _)| o.starts_with("https://") && origins.contains(o)).map(|(o, f)| (o.clone(), f.clone())).collect();
+        Access { hosts: self.hosts.iter().filter_map(|h| parse_host_rule(h, dev).ok()).collect(), origins, pins }
     }
 }
+
+/// What `state.json` is written as by this build. A later one may write what this one cannot read (another
+/// kind of source, a permission it does not know): it raises this when nothing older may write over it.
+pub const FORMAT: u32 = 1;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// The [`FORMAT`] of the build that wrote it; 0 for one written before there was one.
+    pub format: u32,
     pub plugins: BTreeMap<String, Record>,
     /// Plugins removed whose stores and secrets (by name) are not known to be deleted yet. Nothing new
     /// is installed under such an id.
@@ -101,22 +124,39 @@ pub struct State {
 
 impl State {
     /// The record as it is on disk. No file is a state with no plugin approved, and so is one that is
-    /// not a record, once it is kept beside it. A file that is there and cannot be read now (another
+    /// not JSON at all, once it is kept beside it. A file that is there and cannot be read now (another
     /// program holds it) is an error: taken for an empty state, the next change would write that over
     /// what the viewer decided about every plugin.
+    ///
+    /// So is a JSON document this build does not understand: a later version wrote it (a newer
+    /// [`FORMAT`], a kind of source or a permission this one does not know) and the viewer went back to
+    /// this one. It stays where it is, as it is, and every call that needs the state fails with the
+    /// reason: nothing runs, and nothing is tidied, swept or removed on the word of an empty state.
     pub fn load(file: &Path) -> Result<State, String> {
         let Some(bytes) = disk::read(file).map_err(|e| format!("reading the plugins' state: {e}"))? else {
             return Ok(State::default());
         };
-        serde_json::from_slice(&bytes).or_else(|e| {
-            eprintln!("[plugins] the state was not readable and begins empty: {e}");
-            disk::keep_broken(file).map_err(|e| format!("the plugins' state is broken and could not be put aside: {e}"))?;
-            Ok(State::default())
-        })
+        let later = "the plugins' state was written by a later version of the player; plugins stay off in this one, and nothing of theirs is changed";
+        match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(document) => {
+                if document.get("format").and_then(serde_json::Value::as_u64).is_some_and(|f| f > u64::from(FORMAT)) {
+                    return Err(later.into());
+                }
+                serde_json::from_value(document).map_err(|e| {
+                    eprintln!("[plugins] the state is not one this version reads, and is left as it is: {e}");
+                    later.to_string()
+                })
+            }
+            Err(e) => {
+                eprintln!("[plugins] the state was not readable and begins empty: {e}");
+                disk::keep_broken(file).map_err(|e| format!("the plugins' state is broken and could not be put aside: {e}"))?;
+                Ok(State::default())
+            }
+        }
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&State { format: FORMAT, ..self.clone() }).map_err(|e| e.to_string())?;
         disk::write(file, &bytes).map_err(|e| format!("saving the plugins' state: {e}"))
     }
 
@@ -136,6 +176,8 @@ impl State {
         record.permissions = manifest.permissions.iter().filter(|p| !p.optional || record.permissions.contains(&p.name)).map(|p| p.name).collect();
         if !manifest.user_hosts {
             record.origins.clear();
+            record.addresses.clear();
+            record.pins.clear();
         }
     }
 }
@@ -153,6 +195,31 @@ pub fn normal_origin(input: &str) -> Result<String, String> {
     let host = url.host_str().filter(|h| !h.is_empty()).ok_or("an address without a host")?;
     let port = url.port_or_known_default().ok_or("an address without a port")?;
     Ok(format!("{}://{}:{}", url.scheme(), host.to_ascii_lowercase(), port))
+}
+
+/// An address in digits of the viewer's own network, as an origin of `origin`'s scheme and port: what a granted
+/// name is allowed to lead to. Refused for a public address, which a name reaches without being granted it.
+pub fn private_origin(origin: &str, address: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(origin).map_err(|e| format!("not an address: {e}"))?;
+    let ip: std::net::IpAddr = address.trim().trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("{address} is not an address in digits"))?;
+    if super::gate::public_address(ip) {
+        return Err(format!("{address} is a public address"));
+    }
+    let port = url.port_or_known_default().ok_or("an address without a port")?;
+    let host = match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Ok(format!("{}://{host}:{port}", url.scheme()))
+}
+
+/// A certificate's fingerprint in one spelling: 64 small hex digits, the colons of `openssl`'s spelling taken out.
+pub fn normal_fingerprint(input: &str) -> Result<String, String> {
+    let hex: String = input.trim().chars().filter(|c| *c != ':').collect::<String>().to_ascii_lowercase();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("a certificate's fingerprint is 64 hex digits (SHA-256)".into());
+    }
+    Ok(hex)
 }
 
 /// A secret's name: what a key of the system's store can carry on both systems.
@@ -234,7 +301,7 @@ mod tests {
         state.save(&file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains(r#""level": "process""#) && text.contains(r#""kind": "file""#), "{text}");
-        assert_eq!(State::load(&file).unwrap(), state);
+        assert_eq!(State::load(&file).unwrap(), State { format: FORMAT, ..state.clone() });
         std::fs::write(&file, "{ not json").unwrap();
         assert_eq!(State::load(&file).unwrap(), State::default());
         assert_eq!(std::fs::read_to_string(dir.join("state.json.broken")).unwrap(), "{ not json");
@@ -247,6 +314,27 @@ mod tests {
         // There and not readable: a folder stands for a file another program holds.
         std::fs::create_dir(dir.join("held.json")).unwrap();
         assert!(State::load(&dir.join("held.json")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_state_a_later_version_wrote_is_left_as_it_is_and_read_as_an_error() {
+        let dir = super::super::package::tests::temp_dir("later-state");
+        let file = dir.join("state.json");
+        for text in [
+            r#"{"plugins":{"org.example.shelf":{"enabled":true,"approved":"abc","source":{"kind":"later"}}}}"#,
+            r#"{"format":99,"plugins":{}}"#,
+            r#"{"plugins":{"org.example.shelf":{"permissions":["teleport"]}}}"#,
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert!(State::load(&file).unwrap_err().contains("later version"), "{text}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "kept as it was");
+            assert!(!dir.join("state.json.broken").exists());
+        }
+        // One written before there was a format is read, and is saved with this one's.
+        std::fs::write(&file, r#"{"plugins":{}}"#).unwrap();
+        State::load(&file).unwrap().save(&file).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&format!(r#""format": {FORMAT}"#)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

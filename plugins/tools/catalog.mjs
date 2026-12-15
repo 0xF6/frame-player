@@ -275,6 +275,7 @@ export const PERMISSION_WORDS = {
   'catalog.open': 'Opens titles in the player’s catalog when the viewer presses its buttons',
   toast: 'Shows short notices',
   image: 'Decodes pictures',
+  browser: 'Opens pages in the viewer’s browser when the viewer presses its buttons',
 };
 
 const list = (items) => (items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none');

@@ -79,7 +79,7 @@ export interface TagSpec {
 
 const GAP = ['none', 's', 'm', 'l'] as const;
 const label = { type: 'string', max: 200 } as const;
-const busy = { type: 'bool', doc: 'More is on its way: placeholders after the last card.' } as const;
+const busy = { type: 'bool', doc: 'More is on its way: placeholders after the last card. `onend` comes all the same.' } as const;
 const PRESS = { doc: 'It was pressed, by the pointer or the keyboard.', fields: {} } as const;
 const END = {
   doc: 'The viewer is near the last card. Comes once for each length, so load the next page here.',

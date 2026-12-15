@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import VECTORS from './access-vectors.txt?raw';
 
-import { accessOf, grantsOf, hostPattern, originPattern, PURE_MODULES } from './grants';
+import { accessOf, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES } from './grants';
 import { sameFile } from './permissions';
 import { readHost, readManifest, ManifestError } from './manifest';
 import { reach } from './origin';
@@ -42,12 +42,34 @@ describe('the options an isolate is created with', () => {
     expect(of('player.open').player).toEqual(['open', 'log']);
     expect(of('toast').player).toEqual(['toast', 'log']);
     expect(of('catalog.open').player).toEqual(['catalogOpen', 'log']);
+    expect(of('browser').player).toEqual(['openExternal', 'log']);
     for (const name of ['storage', 'storage.synced', 'secrets']) {
       expect(of(name).modules).toContain('native:pluginapi');
       expect(of(name).player).toEqual(['log']);
     }
     expect(of('image').modules).toEqual([...PURE_MODULES, 'skathi:image']);
     for (const name of ['net', 'playback']) expect(of(name)).toEqual(grantsOf(record()));
+  });
+
+  it('let a granted name lead to the addresses of the viewer’s network it was shown to, and pin what they accepted', () => {
+    const name = 'https://media.example.net:8920';
+    const fp = 'ab'.repeat(32);
+    const r = record(
+      { userHosts: true, permissions: perms('net') },
+      { origins: [name], addresses: { [name]: ['https://192.168.1.20:8920', 'https://[fd00::20]:8920'] }, pins: { [name]: [fp], 'https://other.example:443': [fp], 'https://192.168.1.20:8920': ['short'] } },
+    );
+    expect(grantsOf(r).net).toEqual({
+      fetch: ['https://media.example.net:8920/*', 'https://192.168.1.20:8920/*', 'https://[fd00\\:\\:20]:8920/*'],
+      cookies: 'own',
+      cache: true,
+      // Of what may be reached, and well formed: the other two are no pins.
+      pins: { [name]: [fp] },
+    });
+    expect(pinsOf({ ...r, origins: ['https://media.example.net:443'], pins: { 'https://media.example.net:443': [fp] } })).toEqual({ 'https://media.example.net': [fp] });
+    // A version that no longer asks for the viewer's addresses has none of them, nor their pins.
+    const without = record({ permissions: perms('net') }, { origins: [name], addresses: r.addresses, pins: r.pins });
+    expect(accessOf(without).origins).toEqual([]);
+    expect(grantsOf(without)).not.toHaveProperty('net');
   });
 
   it('keep the module of the values where the viewer withholds it, for the host to refuse the calls', () => {
@@ -97,8 +119,9 @@ describe('the options an isolate is created with', () => {
   });
 
   it('are a process only when the viewer said so', () => {
-    expect(grantsOf(record({}, { level: 'process' }))).toMatchObject({ level: 'process', limits: { memory: 192 * 1024 * 1024 }, jit: true });
-    expect(grantsOf(record())).not.toHaveProperty('jit');
+    // The helper's JIT stays off (Skathi's default): argon-chat/skathi#450, which needed it, is fixed in the pin.
+    expect(grantsOf(record({}, { level: 'process' }))).toMatchObject({ level: 'process', limits: { memory: 192 * 1024 * 1024 } });
+    expect(grantsOf(record({}, { level: 'process' }))).not.toHaveProperty('jit');
     expect(grantsOf(record({}, { level: 'realm' as never })).level).toBe('vm');
   });
 });

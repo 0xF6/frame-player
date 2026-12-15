@@ -327,6 +327,7 @@ export const zh: Translation = {
       'catalog.open': '在你按下它的按钮时，在播放器的片库中打开影片',
       toast: '显示简短通知',
       image: '解码图片',
+      browser: '在你按下它的按钮时，在浏览器中打开网页',
     },
     back: '所有插件',
   },

@@ -27,6 +27,7 @@ export type LineId =
   | 'storage'
   | 'synced'
   | 'toast'
+  | 'browser'
   | 'sections'
   | 'image';
 
@@ -64,6 +65,7 @@ export function consentLines(manifest: Manifest): ConsentLine[] {
   if (has(manifest, 'storage')) add('storage', 'info', 'data', 'storage');
   if (has(manifest, 'storage.synced')) add('synced', 'info', 'data', 'storage.synced');
   if (manifest.sections?.length) add('sections', 'info', 'player', null);
+  if (has(manifest, 'browser')) add('browser', 'ordinary', 'player', 'browser');
   if (has(manifest, 'toast')) add('toast', 'info', 'player', 'toast');
   if (has(manifest, 'image')) add('image', 'info', 'player', 'image');
   return lines.sort((a, b) => ORDER[a.tier] - ORDER[b.tier]);

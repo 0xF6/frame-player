@@ -169,7 +169,7 @@ A titled row of cards that scrolls sideways. Only the cards in view are drawn. I
 | `title` * | `string` | Above the row. Up to 200 characters. |
 | `shape` | `'poster' \| 'wide' \| 'square'` | The shape of its cards; `poster` unless said. |
 | `more` | `string` | A button at the title’s end with this text; `onmore` hears it. Up to 200 characters. |
-| `busy` | `boolean` | More is on its way: placeholders after the last card. |
+| `busy` | `boolean` | More is on its way: placeholders after the last card. `onend` comes all the same. |
 
 - `onmore`: The button at the title’s end was pressed.
 - `onend`: The viewer is near the last card. Comes once for each length, so load the next page here.
@@ -182,7 +182,7 @@ Cards in as many columns as fit. Only the cards in view are drawn. Inside it: `f
 |---|---|---|
 | `label` * | `string` | What these cards are, for a screen reader. Up to 200 characters. |
 | `shape` | `'poster' \| 'wide' \| 'square'` | The shape of its cards; `poster` unless said. |
-| `busy` | `boolean` | More is on its way: placeholders after the last card. |
+| `busy` | `boolean` | More is on its way: placeholders after the last card. `onend` comes all the same. |
 
 - `onend`: The viewer is near the last card. Comes once for each length, so load the next page here.
 
@@ -194,7 +194,7 @@ Cards as rows, the picture at the left: episodes, files. Only the rows in view a
 |---|---|---|
 | `label` * | `string` | What these rows are, for a screen reader. Up to 200 characters. |
 | `shape` | `'poster' \| 'wide' \| 'square'` | The shape of their pictures; `wide` unless said. |
-| `busy` | `boolean` | More is on its way: placeholders after the last card. |
+| `busy` | `boolean` | More is on its way: placeholders after the last card. `onend` comes all the same. |
 
 - `onend`: The viewer is near the last card. Comes once for each length, so load the next page here.
 

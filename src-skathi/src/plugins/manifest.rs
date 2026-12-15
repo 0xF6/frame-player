@@ -37,6 +37,9 @@ pub enum Permission {
     Toast,
     #[serde(rename = "image")]
     Image,
+    /// Opens an `https` page in the viewer's browser, in answer to their press (`app.openExternal`).
+    #[serde(rename = "browser")]
+    Browser,
 }
 
 /// One entry of `permissions`.

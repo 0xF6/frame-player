@@ -14,6 +14,7 @@ export const PERMISSIONS = {
   'catalog.open': 'catalog.open',
   toast: 'toast',
   image: 'the module skathi:image',
+  browser: 'app.openExternal',
 };
 const FIELDS = ['$schema', 'id', 'name', 'version', 'author', 'description', 'api', 'glyph', 'hosts', 'userHosts', 'permissions', 'sections', 'settings'];
 const PRIVATE_TLD = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);

@@ -15,6 +15,7 @@ export const PERMISSIONS = [
   'catalog.open',
   'toast',
   'image',
+  'browser',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -62,6 +63,10 @@ export interface PluginRecord {
   level: Level;
   /** Addresses the viewer granted, as `originOf` spells them. */
   origins: string[];
+  /** For a granted name, the addresses of the viewer's network it was shown to lead to, as origins in digits. */
+  addresses?: Record<string, string[]>;
+  /** The certificates the viewer accepted for a granted `https` origin the system does not trust: SHA-256, 64 small hex digits. */
+  pins?: Record<string, string[]>;
   /** Optional permissions the viewer has not given: declared, and not had. */
   refused?: Permission[];
   /** Why it cannot run whatever the viewer decides, in words for its author. */

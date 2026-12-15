@@ -30,7 +30,7 @@
   /// The permission a line is about, where there is one: an optional one is said to be.
   const NAMES: Partial<Record<ConsentLine['id'], Permission>> = {
     hosts: 'net', hosts_wide: 'net', user_hosts: 'net', secrets: 'secrets', playback: 'playback', open: 'player.open',
-    catalog: 'catalog.open', storage: 'storage', synced: 'storage.synced', toast: 'toast', image: 'image',
+    catalog: 'catalog.open', storage: 'storage', synced: 'storage.synced', toast: 'toast', image: 'image', browser: 'browser',
   };
 
   const parts = $derived(flat ? [{ id: 'all', label: null, lines }] : GROUPS.map((g) => ({ ...g, lines: lines.filter((l) => l.group === g.id) })).filter((g) => g.lines.length));

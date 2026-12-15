@@ -15,13 +15,13 @@
  * - **No more at once than the engine has room for** (`AT_ONCE`): one more ends the one unheld
  *   longest, rather than failing to start.
  * - **One that ran out of time or memory at `vm` runs in a process of its own from then on**, for as
- *   long as the player runs: there the system ends it. One that outlives its own end at `vm` (a loop over
- *   host constructors, argon-chat/skathi#443) holds its partition, and is not started while it does (`stuck`).
+ *   long as the player runs: there the system ends it. One that outlives its own end at `vm` (as a loop over
+ *   host constructors did before argon-chat/skathi#443 was fixed) holds its partition, and is not started while it does (`stuck`).
  *
  * No runes and no host, like `session.ts`.
  */
 import { PluginEndedError, Session, type EndReason, type Launch, type SessionEnd } from './session';
-import type { IsolatorLike } from './seam';
+import type { IsolatorLike, NetworkEvent } from './seam';
 import type { Level } from './types';
 
 export const IDLE_MS = 5 * 60_000;
@@ -47,6 +47,8 @@ export interface ManagerDeps {
   launch(id: string, apart: boolean): Promise<Launch>;
   message(id: string, data: unknown): void;
   log(id: string, level: 'info' | 'warn' | 'error', text: string): void;
+  /** What the host refused of its connections (`session.ts`). */
+  network?(id: string, event: NetworkEvent): void;
   /** Null: neither running nor failed. */
   changed(id: string, state: State | null): void;
   /** A new isolate is through its start: what was on screen is drawn again. */
@@ -147,6 +149,7 @@ export class PluginManager {
       session = new Session(isolator, launch, {
         message: (data) => this.deps.message(id, data),
         log: (level, text) => this.deps.log(id, level, text),
+        network: (event) => this.deps.network?.(id, event),
         held: () => entry.holds.size > 0,
         ended: (end) => this.#ended(id, entry, session, end),
       });

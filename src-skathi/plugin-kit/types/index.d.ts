@@ -35,11 +35,29 @@ export interface Film {
    */
   resume?: { position: number; updatedAt?: number };
   audio?: Track;
+  /** A number counts the film's own tracks first, then `subtitles` in their order. */
   subtitle?: Track | false;
+  /**
+   * Subtitle files your server keeps beside the film, up to 32, each on an address the plugin may reach. They are
+   * fetched as the film is, with its `headers`.
+   */
+  subtitles?: { url: string; title?: string; lang?: string }[];
+  /**
+   * The film's chapters as your service knows them, up to 500, in seconds. Used only when the stream has none of its
+   * own (a transcode usually has none); they are what the chapter list and the Skip button go by.
+   */
+  chapters?: { start: number; title?: string }[];
+  /** Where the opening and the closing credits are, in seconds: the Skip button offers them over anything else. */
+  skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
 }
 
 export interface PlaybackEvent {
-  type: 'started' | 'progress' | 'paused' | 'resumed' | 'ended' | 'stopped';
+  /**
+   * `ended` when the film played to its end, and `stopped` after it whenever the viewer leaves it: every opening
+   * ends with one `stopped`. `track` when the viewer picks a track in the player. `failed` when the stream did not
+   * begin within 30 seconds (the viewer is told too).
+   */
+  type: 'started' | 'progress' | 'paused' | 'resumed' | 'track' | 'ended' | 'stopped' | 'failed';
   key: string;
   source?: string;
   group?: string;
@@ -49,6 +67,8 @@ export interface PlaybackEvent {
   position: number;
   duration: number;
   paused: boolean;
+  /** With `track`: what was picked. `place` is the track's number, `null` for none. */
+  track?: { kind: 'audio' | 'subtitle'; place: number | null; lang?: string; title?: string; external?: true };
 }
 
 export interface Plugin {
@@ -66,8 +86,9 @@ export interface Plugin {
     resume: { position: number; updatedAt: number; finished: boolean } | null;
   }): Film | void | Promise<Film | void>;
   /**
-   * A film of this plugin is being watched (the permission `playback`). What it returns is waited for, up to
-   * 1.5 seconds when the player is quitting.
+   * A film of this plugin is being watched (the permission `playback`). What it returns is waited for as any call
+   * is (30 seconds); `stopped` only up to 1.5 seconds when the player is quitting. A `stopped` answered late does
+   * not count against the plugin.
    */
   playback?(event: PlaybackEvent): void | Promise<void>;
   /** Before anything is drawn. Short: the first screen waits for it. */
@@ -87,6 +108,11 @@ export const app: {
   readonly origins: readonly string[];
   /** The one they have just allowed, when that is why the plugin started. */
   readonly granted: string | undefined;
+  /**
+   * Opens an `https` page in the viewer's browser (`browser`): a sign-in, a code to enter. Only in answer to a press
+   * of theirs, at most 3 a minute; the player shows which server it opened.
+   */
+  openExternal(url: string): Promise<void>;
 };
 
 export const player: {
@@ -105,7 +131,12 @@ export function toast(text: string): Promise<boolean>;
 /**
  * Asks the viewer to let the plugin reach an address they gave (`net`, and `"userHosts": true`). `true`: it
  * already may. `false`: they refused. When they agree **the plugin starts again** and this never answers: keep
- * what must last before you ask, and read `app.granted` in the new start.
+ * what must last before you ask, and read `app.granted` in the new start, where the follow-up belongs.
+ *
+ * A name that leads to an address of the viewer's network is asked about with that address, and allowed to lead
+ * there alone. When it leads elsewhere later, its requests fail until this is called again from a press. An
+ * `https` server whose certificate the system does not trust is asked about once a request to it fails: when the
+ * viewer accepts it the plugin starts again, held to that certificate.
  */
 export function requestOrigin(url: string): Promise<boolean>;
 

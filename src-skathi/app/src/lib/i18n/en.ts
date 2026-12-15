@@ -1858,6 +1858,7 @@ export const en = {
   'plugin.perm_toast': 'Shows short notices',
   'plugin.perm_sections': 'Sections on the start screen: {n}',
   'plugin.perm_image': 'Works on pictures it has loaded',
+  'plugin.perm_browser': 'Opens web pages in your browser when you press its buttons',
   'plugin.whose': 'A section of the plugin “{name}”',
   'plugin.search': 'Search',
   'plugin.loading': 'Loading…',
@@ -1882,5 +1883,15 @@ export const en = {
   'plugin.film_failed': 'The plugin’s film could not be opened',
   'plugin.film_failed_why': 'The server did not answer, or the link has expired. Open the film from the plugin again',
   'plugin.catalog_off': 'The catalog is off in the settings',
+  'plugin.opened_external': 'Opened in the browser: {host}',
+  'plugin.stream_failed': 'The film from “{name}” does not start: the server sends nothing',
+  'plugin.ask_origin_addresses': 'On your network this name leads to:',
+  'plugin.ask_certificate_title': 'Trust this server’s certificate for “{name}”?',
+  'plugin.ask_certificate_body': 'The server’s certificate is not signed by anyone your computer trusts. That is usual for a server you set up yourself. Allow it only if this fingerprint matches the one your server shows.',
+  'plugin.ask_certificate_changed': 'This server showed a different certificate before. If you did not replace it, somebody may be standing in between.',
+  'plugin.ask_trust': 'Trust',
+  'plugin.fingerprint': 'SHA-256 fingerprint',
+  'plugin.trusted_certificate': 'Its own certificate is trusted',
+  'plugin.unreadable': 'Plugins are off: their settings were saved by a newer version of the player. Nothing of theirs was changed. Update the player to use them again.',
   // end of plugins
 } satisfies Record<MessageKey, string>;

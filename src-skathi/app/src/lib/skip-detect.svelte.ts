@@ -32,6 +32,7 @@ import { latest } from './latest';
 import { player } from './player.svelte';
 import { neighbour, playlist } from './playlist.svelte';
 import { skipLog } from './skip-log';
+import { pluginSourceOf } from './plugins/sources';
 import { isLocalFile, parseTorrentUrl } from './source';
 import { torrent } from './torrent/state.svelte';
 
@@ -72,6 +73,9 @@ export interface FoundSpan {
   /// Where playback was when this was found, when that was already inside it:
   /// the offer is first shown there rather than at `start`, which had passed.
   late?: number;
+  /// Marked by the service a plugin played the film from (`Film.skip`), not
+  /// found by its sound: it outranks the file's chapters for the Skip button.
+  service?: true;
 }
 
 /// A span as the host found it, for the file playing now: marked late when
@@ -113,6 +117,22 @@ export function creditsOf(path: string | null): FoundSpan | null {
 
 function of(span: FoundSpan | null, path: string | null): FoundSpan | null {
   return span && path && span.path === path ? span : null;
+}
+
+/// The Skip button follows the service's marks for this source rather than
+/// the file's chapters.
+export function serviceMarked(path: string | null): boolean {
+  return !!(introOf(path)?.service || creditsOf(path)?.service);
+}
+
+/// The service's marks for a plugin film, when it gave any: put up as found
+/// the moment the film plays, and nothing is searched for it.
+function markedByService(path: string): boolean {
+  const skip = pluginSourceOf(path)?.skip;
+  if (!skip || (!skip.intro && !skip.credits)) return false;
+  if (skip.intro && !introOf(path)?.service) found.intro = { ...arrived(path, skip.intro), service: true };
+  if (skip.credits && !creditsOf(path)?.service) found.credits = { ...arrived(path, skip.credits), service: true };
+  return true;
 }
 
 /// The file a source's bytes are in, when every one of them is there.
@@ -344,6 +364,7 @@ export function initSkipDetect() {
   $effect(() => {
     const path = player.filePath;
     if (!path || !player.hasFile || player.duration <= 0 || found.playing !== path) return;
+    if (untrack(() => markedByService(path))) return sayOnce(path, 'the service marked the opening or the credits: the button follows its marks, nothing is searched');
     if (player.hasChapters) return sayOnce(path, 'the file has chapters: the button follows their names, nothing is searched');
     if (!found.whole) return sayOnce(path, 'nothing is searched yet: the torrent\'s file is not all on disk');
     // Re-read when the queue grows, which it does after a torrent's first

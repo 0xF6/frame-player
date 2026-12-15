@@ -57,7 +57,7 @@
 
   let told = -1;
   $effect(() => {
-    if (cards.length === 0 || p.busy || to < cards.length - 2 || told === cards.length) return;
+    if (cards.length === 0 || to < cards.length - 2 || told === cards.length) return;
     told = cards.length;
     surface.fire(node, 'end');
   });

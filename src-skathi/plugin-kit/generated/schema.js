@@ -489,7 +489,7 @@ export const SCHEMA = {
    },
    "busy": {
     "type": "bool",
-    "doc": "More is on its way: placeholders after the last card."
+    "doc": "More is on its way: placeholders after the last card. `onend` comes all the same."
    }
   },
   "events": {
@@ -526,7 +526,7 @@ export const SCHEMA = {
    },
    "busy": {
     "type": "bool",
-    "doc": "More is on its way: placeholders after the last card."
+    "doc": "More is on its way: placeholders after the last card. `onend` comes all the same."
    }
   },
   "events": {
@@ -559,7 +559,7 @@ export const SCHEMA = {
    },
    "busy": {
     "type": "bool",
-    "doc": "More is on its way: placeholders after the last card."
+    "doc": "More is on its way: placeholders after the last card. `onend` comes all the same."
    }
   },
   "events": {

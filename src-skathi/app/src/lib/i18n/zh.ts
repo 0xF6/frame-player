@@ -1749,6 +1749,7 @@ export const zh = {
   'plugin.perm_toast': '显示简短提示',
   'plugin.perm_sections': '开始界面上的栏目：{n} 个',
   'plugin.perm_image': '处理它已加载的图片',
+  'plugin.perm_browser': '在你按下它的按钮时，在浏览器中打开网页',
   'plugin.whose': '插件“{name}”的栏目',
   'plugin.search': '搜索',
   'plugin.loading': '正在加载…',
@@ -1773,5 +1774,15 @@ export const zh = {
   'plugin.film_failed': '无法打开插件提供的影片',
   'plugin.film_failed_why': '服务器没有响应，或链接已失效。请从插件中重新打开影片',
   'plugin.catalog_off': '片库已在设置中关闭',
+  'plugin.opened_external': '已在浏览器中打开：{host}',
+  'plugin.stream_failed': '来自“{name}”的影片无法开始播放：服务器没有发送任何数据',
+  'plugin.ask_origin_addresses': '在你的网络中，此名称指向：',
+  'plugin.ask_certificate_title': '要为“{name}”信任此服务器的证书吗？',
+  'plugin.ask_certificate_body': '此服务器的证书并非由你的电脑信任的任何机构签发。你自己搭建的服务器通常如此。仅当此指纹与你的服务器显示的一致时才允许。',
+  'plugin.ask_certificate_changed': '此服务器之前出示的是另一个证书。如果你没有更换过，可能有人在中间拦截。',
+  'plugin.ask_trust': '信任',
+  'plugin.fingerprint': 'SHA-256 指纹',
+  'plugin.trusted_certificate': '已信任其自有证书',
+  'plugin.unreadable': '插件已关闭：其设置由更新版本的播放器保存。它们的内容均未改动。请更新播放器后再使用。',
   // end of plugins
 } satisfies Record<MessageKey, string>;

@@ -53,6 +53,12 @@ export interface PluginSource extends FilmId {
   start: FilmStart;
   audio: TrackChoice | null;
   subtitle: TrackChoice | null;
+  /** Subtitle files beside it, at the addresses mpv is given (`mpvAddress`), added once it is loaded (`tracks.svelte.ts`). */
+  subtitles?: { url: string; title: string; lang: string }[];
+  /** The service's chapters, taken when the stream has none of its own (`player/chapters.ts`). */
+  chapters?: { start: number; title: string }[];
+  /** The service's opening and closing credits, for the Skip button (`skip-detect.svelte.ts`). */
+  skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
   /** The plugin that opened it was removed: another one under its id hears nothing of it. */
   orphan?: boolean;
 }
@@ -195,6 +201,27 @@ function known(path: string | null | undefined): Mark | null {
 /** Whether a plugin opened this address, in this page or in the one before a reload. */
 export function isPluginSource(path: string | null | undefined): boolean {
   return known(path) !== null || (!!path && /^https?:/i.test(path) && path.includes(`#${OPENING}`));
+}
+
+/** A track the viewer picked of a plugin's film, as its plugin hears of it (`playback.svelte.ts`). */
+export interface PickedTrack {
+  kind: 'audio' | 'subtitle';
+  place: number | null;
+  lang?: string;
+  title?: string;
+  external?: boolean;
+}
+
+let trackHeard: ((track: PickedTrack) => void) | null = null;
+
+/** Who passes a track the viewer picked on to the film's plugin. Once, at start. */
+export function onPluginTrackPicked(hear: (track: PickedTrack) => void): void {
+  trackHeard = hear;
+}
+
+/** The viewer picked a track in the player (`tracks.svelte.ts`). Nothing when no plugin's film plays. */
+export function pluginTrackPicked(track: PickedTrack): void {
+  trackHeard?.(track);
 }
 
 /** mpv's options for a file a plugin opened; null for any other file. */

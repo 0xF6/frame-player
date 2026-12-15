@@ -18,6 +18,7 @@
   import { consentChange, consentLines, offline, sameFile } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
   import { hostOf } from '$lib/plugins/link-install.svelte';
+  import { spacedFingerprint } from '$lib/plugins/runtime.svelte';
   import { pluginName } from '$lib/plugins/words';
 
   interface Props {
@@ -40,6 +41,7 @@
   const moved = $derived(was?.from && pack.from && !sameFile([was.from, was.manifest.version], [pack.from, pack.manifest.version]) ? pack.from : null);
   const title = $derived(
     ask.kind === 'origin' ? t('plugin.ask_origin_title', { name })
+    : ask.kind === 'certificate' ? t('plugin.ask_certificate_title', { name })
     : ask.kind === 'enable' ? t('plugin.ask_enable_title', { name })
     : was ? t('plugin.ask_update_title', { name })
     : t('plugin.ask_install_title', { name }),
@@ -51,7 +53,7 @@
   /// catalog's category and picture only for the files the signed index names.
   const card = $derived(ask.kind === 'install' ? cardOfPackage(pack, locale(), downloaded?.catalog ? (downloaded.from ?? null) : null) : null);
   const yes = $derived(
-    t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
+    t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'certificate' ? 'plugin.ask_trust' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
   );
 </script>
 
@@ -59,8 +61,20 @@
   {#if ask.kind === 'origin'}
     <div class="ask-address" data-selectable>{ask.origin}</div>
     <div class="ask-body">{t('plugin.ask_origin_body')}</div>
+    {#if ask.addresses.length}
+      <div class="ask-head">{t('plugin.ask_origin_addresses')}</div>
+      <div class="ask-body" data-selectable>{#each ask.addresses as address (address)}<div>{address}</div>{/each}</div>
+    {/if}
     {#if ask.origin.startsWith('http://')}
       <div class="note wait"><Glyph name="warn" />{t('plugin.ask_origin_http')}</div>
+    {/if}
+  {:else if ask.kind === 'certificate'}
+    <div class="ask-address" data-selectable>{ask.origin}</div>
+    <div class="ask-body">{t('plugin.ask_certificate_body')}</div>
+    <div class="ask-head">{t('plugin.fingerprint')}</div>
+    <div class="ask-address ask-print" data-selectable>{spacedFingerprint(ask.fingerprint)}</div>
+    {#if ask.changed}
+      <div class="note wait"><Glyph name="warn" />{t('plugin.ask_certificate_changed')}</div>
     {/if}
   {:else}
     {#if card}
@@ -151,6 +165,11 @@
     color: var(--fg3);
     font-size: 11.5px;
     overflow-wrap: anywhere;
+  }
+
+  .ask-print {
+    font-size: 12.5px;
+    line-height: 1.5;
   }
 
   .ask-more summary {

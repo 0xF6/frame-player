@@ -38,7 +38,7 @@ import {
   trackChoiceFor,
   trackWishFor,
 } from './history.svelte';
-import { pluginSourceOf, type TrackChoice } from './plugins/sources';
+import { pluginSourceOf, pluginTrackPicked, type TrackChoice } from './plugins/sources';
 import { onDeviceOffset, output } from './audio-output.svelte';
 import { locale, t } from './i18n.svelte';
 import { showOsd } from './osd.svelte';
@@ -98,6 +98,26 @@ function wishOfPlugin(choice: TrackChoice): TrackWish | null {
   return { lang: choice.lang ?? null, title: choice.title ?? null, codec: null, forced: null, index: -1 };
 }
 
+/// A plugin's subtitle files (`Film.subtitles`), after the film's own tracks and in its order. `sub-add` opens
+/// them under the film's per-file options: through the gate, with its headers. A per-file option list keeps one
+/// value of a name, so two `sub-files-append` there would leave the last alone (measured): hence `sub-add`, once
+/// the film is loaded. A choice by number past the film's own tracks names one of these, so it is made again
+/// once they are there; by words it is the restore's (`applyPending`), which sees them arrive.
+async function addPluginSubtitles(path: string, files: readonly { url: string; title: string; lang: string }[], choice: TrackChoice | null) {
+  for (const file of files) {
+    if (player.filePath !== path) return;
+    await command('sub-add', [file.url, 'auto', file.title, file.lang]).catch((e) => console.warn('[plugins] a subtitle file was not added:', e));
+  }
+  if (typeof choice === 'number' && player.filePath === path && (await getProperty('sid', 'string').catch(() => null)) !== String(choice)) {
+    // The film's per-file option already says this number, which named no track when the film opened, and mpv
+    // took another: setting the same value again changes nothing (measured), so the choice is let go of first.
+    await command('set', ['sid', 'no']).catch(() => {});
+    await command('set', ['sid', String(choice)]).catch(() => {});
+  }
+  // The list was read as the files arrived, before the choice: read again, so the menu ticks the track that plays.
+  setTimeout(() => void loadTracks(), 200);
+}
+
 /// Arm the restore for the file that has just loaded.
 export function restoreTrackChoice() {
   pending = null;
@@ -112,6 +132,7 @@ export function restoreTrackChoice() {
   // be what the viewer chose on its own page a second ago. Named by its number it is already mpv's
   // option for the file (`plugins/film.ts`), and there is nothing to look for.
   const film = pluginSourceOf(player.filePath);
+  if (film?.subtitles?.length) void addPluginSubtitles(player.filePath, film.subtitles, film.subtitle);
   const audio = film?.audio != null ? wishOfPlugin(film.audio) : trackWishFor(player.filePath, 'audio');
   const sub = film?.subtitle != null ? wishOfPlugin(film.subtitle) : trackWishFor(player.filePath, 'sub');
   const sub2 = trackWishFor(player.filePath, 'sub2');
@@ -131,8 +152,9 @@ export function restoreTrackChoice() {
     audio: audio ?? undefined,
     sub: sub ?? undefined,
     sub2: sub2 ?? undefined,
-    aid: legacy?.aid,
-    sid: legacy?.sid,
+    // A kind the plugin chose for is its own: an id the player kept for the address from before is not put over it.
+    aid: film?.audio != null ? undefined : legacy?.aid,
+    sid: film?.subtitle != null ? undefined : legacy?.sid,
     applied: { audio: 0, sub: 0, sub2: 0 },
     until: Date.now() + RESTORE_WINDOW_MS,
   };
@@ -292,6 +314,16 @@ export function selectTrack(kind: 'audio' | 'sub', track: Track | null) {
       : 'no'
     : null;
   if (player.filePath && wish) rememberTrack(player.filePath, kind, wish);
+  // A plugin's film: its service is told, to remember the choice where the viewer watches it next.
+  if (player.filePath && pluginSourceOf(player.filePath)) {
+    pluginTrackPicked({
+      kind: kind === 'audio' ? 'audio' : 'subtitle',
+      place: track?.id ?? null,
+      ...(track?.lang ? { lang: track.lang } : {}),
+      ...(track?.title ? { title: track.title } : {}),
+      ...(track?.external ? { external: true } : {}),
+    });
+  }
   // Moved from the second slot to the first: the second is empty now, and the
   // next episode should not bring the track back into both.
   if (kind === 'sub' && track?.secondary && player.filePath) rememberTrack(player.filePath, 'sub2', 'no');

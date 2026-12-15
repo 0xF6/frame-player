@@ -31,6 +31,7 @@ pub mod index;
 mod disk;
 pub mod manifest;
 pub mod package;
+mod pin;
 pub mod state;
 pub mod values;
 
@@ -42,7 +43,7 @@ use serde::Serialize;
 
 use manifest::{valid_id, Ask, Manifest, Permission, Section};
 use package::{Package, Texts};
-use state::{normal_origin, valid_secret_key, Level, Record, Source, State, MAX_ORIGINS, MAX_SECRETS};
+use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
 use values::Values;
 
 const MAX_SECRET: usize = 2 * 1024;
@@ -84,6 +85,10 @@ pub struct Info {
     /// changed since; always true in developer mode.
     pub approved: bool,
     pub origins: Vec<String>,
+    /// For a granted name, the addresses of the viewer's network it may lead to, as origins in digits.
+    pub addresses: BTreeMap<String, Vec<String>>,
+    /// The certificates the viewer accepted, by `https` origin: SHA-256 fingerprints, 64 small hex digits.
+    pub pins: BTreeMap<String, Vec<String>>,
     pub level: Level,
     /// Where it was installed from; null for a folder put there by hand and for a package not installed.
     pub source: Option<Source>,
@@ -160,6 +165,8 @@ fn info_of(package: &Package, record: Option<&Record>) -> Info {
         enabled: approved && record.is_some_and(|r| r.enabled),
         approved,
         origins: record.map(|r| r.origins.clone()).unwrap_or_default(),
+        addresses: record.map(|r| r.addresses.clone()).unwrap_or_default(),
+        pins: record.map(|r| r.pins.clone()).unwrap_or_default(),
         level: record.map(|r| r.level).unwrap_or_default(),
         source: record.and_then(|r| r.source.clone()),
         fetch: granted.map(|r| r.access().patterns()).unwrap_or_default(),
@@ -559,8 +566,16 @@ impl Store {
 
     /// Lets a plugin reach an address the viewer gave it. The page asks the viewer first, in the
     /// player's own words; here only a plugin whose approved manifest says `userHosts` is granted any.
-    pub fn grant_origin(&self, id: &str, address: &str) -> Result<Vec<String>, String> {
+    /// `addresses`: for a name, the addresses of the viewer's network they were shown it leads to (each in
+    /// digits, a public one refused), added to those it was allowed before; the newest are kept.
+    pub fn grant_origin(&self, id: &str, address: &str, addresses: &[String]) -> Result<Vec<String>, String> {
         let origin = normal_origin(address)?;
+        let name = reqwest::Url::parse(&origin).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let digits = name.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok();
+        if digits && !addresses.is_empty() {
+            return Err("an address in digits leads to no other".into());
+        }
+        let found = addresses.iter().map(|a| private_origin(&origin, a)).collect::<Result<Vec<_>, _>>()?;
         self.change(|s| {
             allowed(s, id, Some(Permission::Net))?;
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
@@ -571,7 +586,14 @@ impl Store {
                 if record.origins.len() >= MAX_ORIGINS {
                     return Err(format!("no more than {MAX_ORIGINS} addresses for a plugin"));
                 }
-                record.origins.push(origin);
+                record.origins.push(origin.clone());
+            }
+            if !found.is_empty() {
+                let kept = record.addresses.entry(origin.clone()).or_default();
+                kept.retain(|a| !found.contains(a));
+                kept.extend(found.iter().cloned());
+                let over = kept.len().saturating_sub(MAX_ADDRESSES);
+                kept.drain(..over);
             }
             Ok(record.origins.clone())
         })
@@ -581,8 +603,50 @@ impl Store {
         self.change(|s| {
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
             record.origins.retain(|o| o != origin);
+            let led_to = record.addresses.remove(origin).unwrap_or_default();
+            record.pins.retain(|o, _| o != origin && !led_to.contains(o));
             Ok(record.origins.clone())
         })
+    }
+
+    /// The certificate the viewer accepted for an `https` origin they granted, in place of any accepted before.
+    pub fn pin_origin(&self, id: &str, origin: &str, fingerprint: &str) -> Result<(), String> {
+        let origin = normal_origin(origin)?;
+        let fingerprint = normal_fingerprint(fingerprint)?;
+        if !origin.starts_with("https://") {
+            return Err("a certificate is accepted for an https address only".into());
+        }
+        self.change(|s| {
+            allowed(s, id, Some(Permission::Net))?;
+            let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
+            if !record.access().origins.contains(&origin) {
+                return Err("a certificate is accepted only for an address the viewer granted".into());
+            }
+            record.pins.insert(origin, vec![fingerprint]);
+            Ok(())
+        })
+    }
+
+    /// What a name resolves to that is an address of a private network, in digits: what the viewer is shown,
+    /// and asked about, before the name is allowed to lead there. Nothing for an address in digits.
+    pub fn private_addresses(origin: &str) -> Result<Vec<String>, String> {
+        use std::net::ToSocketAddrs;
+        let url = reqwest::Url::parse(&normal_origin(origin)?).map_err(|e| e.to_string())?;
+        let host = url.host_str().unwrap_or_default();
+        if host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok() {
+            return Ok(Vec::new());
+        }
+        let port = url.port_or_known_default().unwrap_or(443);
+        let found = (host, port).to_socket_addrs().map_err(|_| format!("{host} was not found"))?;
+        let mut out: Vec<String> = Vec::new();
+        for a in found.filter(|a| !gate::public_address(a.ip())) {
+            let ip = a.ip().to_canonical().to_string();
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+        out.truncate(MAX_ADDRESSES);
+        Ok(out)
     }
 
     /// Whether the plugin's cookies may go to `address`: one it may reach itself.
@@ -798,6 +862,40 @@ mod tests {
     }
 
     #[test]
+    fn a_state_of_a_later_version_runs_nothing_and_removes_nothing() {
+        static DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let (store, dir) = store("later");
+        let store = Store {
+            drop_partition: |id| {
+                DROPPED.lock().unwrap().push(id.to_string());
+                Ok(())
+            },
+            ..store
+        };
+        let id = "org.example.later";
+        running(&store, &dir, id, false, ALL);
+        store.store_set(id, false, "a", "1".into()).unwrap();
+        let file = store.state_file();
+        // A later version installed one from a kind of source this one does not know, and was removed for this one.
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text = text.replacen(r#""plugins": {"#, r#""plugins": {"org.example.other": {"enabled": true, "approved": "abc", "source": {"kind": "later"}}, "#, 1);
+        text = text.replacen(r#""leaving": {}"#, r#""leaving": {"org.example.gone": ["token"]}"#, 1);
+        std::fs::write(&file, &text).unwrap();
+        std::fs::create_dir_all(store.root.join("org.example.other")).unwrap();
+        // The installation made room for the plugin; only what comes after counts.
+        DROPPED.lock().unwrap().clear();
+        store.tidy();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(store.list().unwrap_err().contains("later version"));
+        assert!(store.ids().is_err() && store.source(id).is_err() && store.store_get(id, false, "a").is_err());
+        assert!(store.set_enabled(id, false, "").is_err() && store.remove(id).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "kept as it was");
+        assert!(store.root.join(id).exists() && store.root.join("org.example.other").exists() && store.data.join(id).exists());
+        assert!(DROPPED.lock().unwrap().is_empty(), "no partition was deleted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_package_is_installed_off_and_runs_only_once_switched_on() {
         let (store, dir) = store("install");
         let id = "org.example.install";
@@ -860,7 +958,7 @@ mod tests {
             store.secret_set(none, "a", "1"),
             store.secret_remove(none, "a"),
             store.may_reach(none, "https://api.example.com/"),
-            store.grant_origin(none, "http://192.168.1.20").map(|_| ()),
+            store.grant_origin(none, "http://192.168.1.20", &[]).map(|_| ()),
         ] {
             assert!(refused.unwrap_err().contains("no permission"));
         }
@@ -943,7 +1041,7 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         store.store_set(id, true, "a", "2".into()).unwrap();
         store.set_level(id, Level::Process).unwrap();
-        assert_eq!(store.grant_origin(id, "http://192.168.1.20:8420/web/").unwrap(), ["http://192.168.1.20:8420"]);
+        assert_eq!(store.grant_origin(id, "http://192.168.1.20:8420/web/", &[]).unwrap(), ["http://192.168.1.20:8420"]);
 
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, r#"["api.example.com","*.example.net"]"#, true, ALL), "2");
         let seen = store.inspect(&v2).unwrap();
@@ -1008,21 +1106,55 @@ mod tests {
         let (store, dir) = store("grant");
         let closed = "org.example.closed";
         running(&store, &dir, closed, false, ALL);
-        assert!(store.grant_origin(closed, "http://192.168.1.20:8420").unwrap_err().contains("did not ask"));
+        assert!(store.grant_origin(closed, "http://192.168.1.20:8420", &[]).unwrap_err().contains("did not ask"));
         let open = "org.example.open";
         let hash = running(&store, &dir, open, true, ALL);
         store.set_enabled(open, false, "").unwrap();
-        assert!(store.grant_origin(open, "http://192.168.1.20:8420").is_err(), "off");
+        assert!(store.grant_origin(open, "http://192.168.1.20:8420", &[]).is_err(), "off");
         store.set_enabled(open, true, &hash).unwrap();
-        assert!(store.grant_origin(open, "ftp://192.168.1.20").is_err());
+        assert!(store.grant_origin(open, "ftp://192.168.1.20", &[]).is_err());
         for n in 0..MAX_ORIGINS {
-            store.grant_origin(open, &format!("http://192.168.1.{n}:8420")).unwrap();
+            store.grant_origin(open, &format!("http://192.168.1.{n}:8420"), &[]).unwrap();
         }
-        assert_eq!(store.grant_origin(open, "http://192.168.1.0:8420").unwrap().len(), MAX_ORIGINS, "granted twice is granted once");
-        assert!(store.grant_origin(open, "http://192.168.1.99:8420").is_err());
+        assert_eq!(store.grant_origin(open, "http://192.168.1.0:8420", &[]).unwrap().len(), MAX_ORIGINS, "granted twice is granted once");
+        assert!(store.grant_origin(open, "http://192.168.1.99:8420", &[]).is_err());
         assert!(store.may_reach(open, "http://192.168.1.0:8420/stream").is_ok());
         assert_eq!(store.revoke_origin(open, "http://192.168.1.0:8420").unwrap().len(), MAX_ORIGINS - 1);
         assert!(store.may_reach(open, "http://192.168.1.0:8420/stream").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_name_brings_the_addresses_it_was_shown_to_lead_to_and_a_pin_stays_with_its_grant() {
+        let (store, dir) = store("names");
+        let id = "org.example.names";
+        running(&store, &dir, id, true, ALL);
+        let name = "https://media.example.net:8920";
+        assert!(store.grant_origin(id, name, &["8.8.8.8".into()]).unwrap_err().contains("public"), "a public address needs no grant");
+        assert!(store.grant_origin(id, "http://192.168.1.20:8096", &["192.168.1.21".into()]).is_err(), "digits lead to no other");
+        store.grant_origin(id, name, &["192.168.1.20".into(), "fd00::20".into()]).unwrap();
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(info.addresses[name], ["https://192.168.1.20:8920", "https://[fd00::20]:8920"]);
+        assert!(info.fetch.contains(&"https://192.168.1.20:8920/*".to_string()), "{:?}", info.fetch);
+        // The router gave it others: the newest are kept, so many and no more.
+        for n in 30..36 {
+            store.grant_origin(id, name, &[format!("192.168.1.{n}")]).unwrap();
+        }
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(info.addresses[name].len(), MAX_ADDRESSES);
+        assert_eq!(info.addresses[name].last().unwrap(), "https://192.168.1.35:8920");
+
+        let fp = "AB:".repeat(31) + "AB";
+        assert!(store.pin_origin(id, "https://other.example.net", &fp).is_err(), "not granted");
+        assert!(store.pin_origin(id, name, "abc").is_err());
+        store.pin_origin(id, name, &fp).unwrap();
+        store.pin_origin(id, "https://192.168.1.35:8920", &"cd".repeat(32)).unwrap();
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(info.pins[name], ["ab".repeat(32)]);
+        // Taken back, the name takes its addresses and their certificates along.
+        store.revoke_origin(id, name).unwrap();
+        let info = store.list().unwrap().into_iter().find(|i| i.id == id).unwrap();
+        assert!(info.addresses.is_empty() && info.pins.is_empty() && info.fetch.iter().all(|p| !p.contains("8920")), "{info:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1257,7 +1389,7 @@ mod tests {
         let (store, dir) = store("gone");
         let id = "org.example.gone";
         running(&store, &dir, id, true, ALL);
-        store.grant_origin(id, "http://192.168.1.20:8420").unwrap();
+        store.grant_origin(id, "http://192.168.1.20:8420", &[]).unwrap();
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
         let hash = store.inspect(&v2).unwrap().plugin.hash;
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
