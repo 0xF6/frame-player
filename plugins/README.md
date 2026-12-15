@@ -78,8 +78,9 @@ player's runs for it. For each entry added or changed it
 - writes one comment on the pull request: the permissions in the words the player will use, the hosts,
   and, for an update, what changed since the listed version with a link to the diff.
 
-Taking `plugin-approved` off the issue before the merge makes the check fail again (`plugins-approval.yml`
-re-runs it).
+Taking `plugin-approved` off the issue before the merge makes the check fail again: `plugins-approval.yml`
+re-runs it, and fails where it cannot. The check is pending until the re-run ends, so the merge waits
+for the new answer; the maintainer who takes the label off is the one who would merge.
 
 ### What a reviewer reads
 

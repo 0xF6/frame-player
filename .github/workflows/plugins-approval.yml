@@ -25,12 +25,20 @@ jobs:
           ISSUE: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
+          # The same lines `listingOf` (check.mjs) reads, or more: any case, spaces around, zeros before.
           gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
-            --jq ".[] | select((.body // \"\") | test(\"(^|\\\\n)Listing: #${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | .head.sha" |
+            --jq ".[] | select((.body // \"\") | ascii_downcase | test(\"(^|\\\\n)\\\\s*listing:\\\\s*#0*${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | .head.sha" > "$RUNNER_TEMP/heads"
+          failed=0
           while read -r sha; do
             run=$(gh run list -R "$REPO" --workflow plugins.yml --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
-            if [ -n "$run" ]; then
+            if [ -z "$run" ]; then
+              echo "::warning::no catalog check has run for $sha: nothing to re-run"
+            elif gh run rerun -R "$REPO" "$run"; then
               echo "re-running $run for $sha"
-              gh run rerun -R "$REPO" "$run" || echo "could not re-run $run"
+            else
+              # A check that predates the label's change must not stand unseen.
+              echo "::error::could not re-run $run for $sha: its result predates the label's change"
+              failed=1
             fi
-          done
+          done < "$RUNNER_TEMP/heads"
+          exit "$failed"

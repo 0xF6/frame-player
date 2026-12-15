@@ -97,6 +97,7 @@ export function unzip(bytes) {
   if (count > MAX_ENTRIES) throw new Error(`the package has more than ${MAX_ENTRIES} files`);
   let at = u32(buf, end + 16);
   const files = new Map();
+  const seen = new Set();
   for (let i = 0; i < count; i++) {
     if (u32(buf, at) !== 0x02014b50) throw new Error("the package's list of files is broken");
     const method = u16(buf, at + 10);
@@ -112,7 +113,9 @@ export function unzip(bytes) {
     if (!path || /[\\:]/.test(name) || /[\x00-\x1f]/.test(name) || path.split('/').some((p) => p === '' || p === '.' || p === '..')) {
       throw new Error(`the package has a file with an unsafe name: ${JSON.stringify(name)}`);
     }
-    if ([...files.keys()].some((k) => k.toLowerCase() === path.toLowerCase())) throw new Error(`the package has the file ${path} twice`);
+    // Every name, a folder's too, the way the player counts them (`package.rs` `check_names`).
+    if (seen.has(path.toLowerCase())) throw new Error(`the package has the file ${path} twice`);
+    seen.add(path.toLowerCase());
     if (name.endsWith('/')) continue;
     if (u32(buf, local) !== 0x04034b50) throw new Error("the package's list of files is broken");
     const start = local + 30 + u16(buf, local + 26) + u16(buf, local + 28);
@@ -220,9 +223,22 @@ export function cardOf(manifest, files = {}) {
     }
   }
   const own = (o, k) => (o && typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === 'string' ? o[k] : undefined);
+  // `words.ts`: `manifest.name` is looked up in the language and English only; a key the manifest
+  // names is looked up there, then in whatever language has it (`stringsOf`).
+  const merged = (order) => {
+    const out = {};
+    for (const l of order) {
+      if (!Object.hasOwn(locales, l)) continue;
+      // Defined, not assigned: a key called `__proto__` is a key like another.
+      for (const [k, v] of Object.entries(locales[l])) Object.defineProperty(out, k, { value: v, enumerable: true, configurable: true, writable: true });
+    }
+    return out;
+  };
+  const others = Object.keys(locales).sort().reverse();
   const word = (lang, key, text, max) => {
-    const strings = { ...(locales.en ?? {}), ...(locales[lang] ?? {}) };
-    return line(own(strings, key) ?? own(strings, text) ?? text ?? '', max);
+    const known = merged(['en', lang]);
+    const strings = merged([...others.filter((l) => l !== 'en' && l !== lang), 'en', lang]);
+    return line(own(known, key) ?? own(strings, text) ?? text ?? '', max);
   };
   const byLanguage = (key, text, max) => {
     const en = word('en', key, text, max);

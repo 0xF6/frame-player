@@ -34,15 +34,36 @@ const { values, positionals } = parseArgs({
 
 const git = (args, opts = {}) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 
-/** semver precedence for MAJOR.MINOR.PATCH[-pre], enough to say which of two versions is later. */
+/** SemVer precedence (semver.org, 11), build metadata ignored: which of two versions is later. */
 export function compareVersions(a, b) {
-  const [ma, pa] = a.split('-', 2);
-  const [mb, pb] = b.split('-', 2);
+  const split = (v) => {
+    const core = v.split('+', 1)[0];
+    const dash = core.indexOf('-');
+    return dash < 0 ? [core, null] : [core.slice(0, dash), core.slice(dash + 1)];
+  };
+  const [ma, pa] = split(a);
+  const [mb, pb] = split(b);
   const na = ma.split('.').map(Number);
   const nb = mb.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (na[i] !== nb[i]) return na[i] - nb[i];
-  if (!pa || !pb) return pa ? -1 : pb ? 1 : 0;
-  return pa < pb ? -1 : pa > pb ? 1 : 0;
+  if (pa === null || pb === null) return pa !== null ? -1 : pb !== null ? 1 : 0;
+  const ia = pa.split('.');
+  const ib = pb.split('.');
+  for (let i = 0; i < Math.max(ia.length, ib.length); i++) {
+    if (ia[i] === undefined) return -1;
+    if (ib[i] === undefined) return 1;
+    const da = /^\d+$/.test(ia[i]);
+    const db = /^\d+$/.test(ib[i]);
+    if (da && db) {
+      const d = BigInt(ia[i]) - BigInt(ib[i]);
+      if (d !== 0n) return d < 0n ? -1 : 1;
+    } else if (da !== db) {
+      return da ? -1 : 1;
+    } else if (ia[i] !== ib[i]) {
+      return ia[i] < ib[i] ? -1 : 1;
+    }
+  }
+  return 0;
 }
 
 /** The bytes at `url`: HTTPS at every hop, at most `cap`. */
@@ -121,6 +142,16 @@ async function approvalProblems(entry, was) {
   return { problems, notes };
 }
 
+/** Whether `commit` is `of` or comes before it. */
+function isAncestor(commit, of) {
+  try {
+    execFileSync('git', ['-C', repo, 'merge-base', '--is-ancestor', commit, of], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The kit at `commit` of this repository, its dependencies installed, in a folder of its own. */
 function kitAt(commit, work) {
   const dir = join(work, `kit-${commit.slice(0, 12)}`);
@@ -150,7 +181,7 @@ function rebuilt(entry, kit, work) {
     execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: folder, stdio: 'inherit' });
   }
   const out = join(work, `out-${entry.id}`);
-  execFileSync('node', [join(kit, 'bin', 'fp-plugin.mjs'), 'pack', folder, '--out', out], { stdio: 'inherit' });
+  execFileSync(process.execPath, [join(kit, 'bin', 'fp-plugin.mjs'), 'pack', folder, '--out', out], { stdio: 'inherit' });
   const file = readdirSync(out).find((f) => f.endsWith('.fpplugin'));
   return readPackage(readFileSync(join(out, file))).hash;
 }
@@ -192,6 +223,9 @@ async function checkEntry(path, base, work) {
   } else {
     try {
       const kitCommit = entry.kit ?? base ?? git(['-C', repo, 'rev-parse', 'HEAD']);
+      // The kit that rebuilds is a merged one: a commit only the pull request has would be its own
+      // judge of what the release is.
+      if (entry.kit && base && !isAncestor(entry.kit, base)) throw new Error(`the kit commit ${entry.kit.slice(0, 12)} is not on the base branch`);
       const hash = rebuilt(entry, kitAt(kitCommit, work), work);
       if (hash === entry.hash) notes.push(`✅ Rebuilt from ${entry.commit.slice(0, 12)} with the kit at ${kitCommit.slice(0, 12)}: the same files.`);
       else problems.push(`rebuilt from ${entry.commit.slice(0, 12)} with the kit at ${kitCommit.slice(0, 12)}, the files hash to ${hash}: the release is not that source`);
@@ -232,7 +266,9 @@ async function main() {
   let paths = positionals;
   const base = values.changed ?? null;
   if (base) {
-    const changed = git(['-C', repo, 'diff', '--name-only', '--diff-filter=AM', `${base}...HEAD`, '--', 'plugins/*.json']).split('\n').filter(Boolean);
+    // Every path that is there after the change, whatever git would call it: with rename detection a
+    // renamed entry is an `R` and a filter of `AM` passes it unchecked. Only a deletion is left out.
+    const changed = git(['-C', repo, 'diff', '--name-only', '--no-renames', '--diff-filter=d', `${base}...HEAD`, '--', 'plugins/*.json']).split('\n').filter(Boolean);
     paths = changed.filter((p) => dirname(p) === 'plugins').map((p) => join(repo, p));
   }
   const work = mkdtempSync(join(tmpdir(), 'fp-catalog-'));

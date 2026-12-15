@@ -40,14 +40,11 @@ const entry = () => ({
   permissions: ['net', 'storage'],
 });
 
-test('a package is hashed as the player and the kit hash it', () => {
-  const kit = pack({ manifest, files });
-  assert.equal(readPackage(kit.bytes).hash, `sha256:${kit.hash}`);
-  // Zipped by hand under one folder, deflated, with a file the player does not keep: the same files.
+/** A zip made by hand, folders and all, deflated: `[name, bytes]` in order. */
+function handZip(entries) {
   const local = [];
   const central = [];
   let offset = 0;
-  const entries = [['shelf/', Buffer.alloc(0)], ...Object.entries(files).map(([n, b]) => [`shelf/${n}`, b]), ['shelf/README.md', Buffer.from('hi')]];
   for (const [name, data] of entries) {
     const packed = name.endsWith('/') ? data : deflateRawSync(data);
     const n = Buffer.from(name);
@@ -75,13 +72,23 @@ test('a package is hashed as the player and the kit hash it', () => {
   end.writeUInt16LE(entries.length, 10);
   end.writeUInt32LE(cd.length, 12);
   end.writeUInt32LE(offset, 16);
-  assert.equal(readPackage(Buffer.concat([...local, cd, end])).hash, `sha256:${kit.hash}`);
+  return Buffer.concat([...local, cd, end]);
+}
+
+test('a package is hashed as the player and the kit hash it', () => {
+  const kit = pack({ manifest, files });
+  assert.equal(readPackage(kit.bytes).hash, `sha256:${kit.hash}`);
+  // Zipped by hand under one folder, deflated, with a file the player does not keep: the same files.
+  const entries = [['shelf/', Buffer.alloc(0)], ...Object.entries(files).map(([n, b]) => [`shelf/${n}`, b]), ['shelf/README.md', Buffer.from('hi')]];
+  assert.equal(readPackage(handZip(entries)).hash, `sha256:${kit.hash}`);
 });
 
 test('a package that leads out of itself, or has no plugin.json, is refused', () => {
   assert.throws(() => readPackage(zip({ '../plugin.json': files['plugin.json'], 'main.js': files['main.js'] })), /unsafe/);
   assert.throws(() => readPackage(zip({ 'main.js': files['main.js'] })), /no plugin.json/);
   assert.throws(() => readPackage(Buffer.from('not a zip')), /zip/);
+  // A folder and a file of one name are one name twice, as the player counts them.
+  assert.throws(() => readPackage(handZip([['x/', Buffer.alloc(0)], ['X', Buffer.from('hi')], ...Object.entries(files)])), /twice/);
 });
 
 test('an entry is held to its schema', () => {
@@ -106,6 +113,9 @@ test("the card is the package's own words, in its languages", () => {
   const keyed = { ...manifest, name: 'title', description: 'about', glyph: 'M4 4h16v16H4z' };
   const words = { 'locales/en.json': Buffer.from('{"title":"Shelf","about":"From home."}'), 'locales/de.json': Buffer.from('{"title":"Shelf","about":"Von zu Hause."}') };
   assert.deepEqual(cardOf(keyed, words), { name: 'Shelf', names: undefined, description: { en: 'From home.', de: 'Von zu Hause.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z' });
+  // A key English lacks is taken from whatever language has it, as the player does (`stringsOf`).
+  const elsewhere = { 'locales/en.json': Buffer.from('{}'), 'locales/de.json': Buffer.from('{"title":"Regal"}') };
+  assert.equal(cardOf({ ...manifest, name: 'title' }, elsewhere).name, 'Regal');
   // A glyph that is not path data is not drawn, and is not listed.
   assert.equal(cardOf({ ...manifest, glyph: '<script>' }).glyph, undefined);
   // An entry whose words are not the package's is told so.
@@ -137,6 +147,12 @@ test('versions are compared as versions', () => {
   assert.ok(compareVersions('1.10.0', '1.9.0') > 0);
   assert.ok(compareVersions('1.0.0', '1.0.0-beta.1') > 0);
   assert.equal(compareVersions('2.0.0', '2.0.0'), 0);
+  assert.ok(compareVersions('1.0.0-beta.10', '1.0.0-beta.9') > 0);
+  assert.ok(compareVersions('1.0.0-beta.9', '1.0.0-beta.10') < 0);
+  assert.ok(compareVersions('1.0.0-beta-b', '1.0.0-beta-a') > 0);
+  assert.ok(compareVersions('1.0.0-alpha.beta', '1.0.0-alpha.1') > 0);
+  assert.ok(compareVersions('1.0.0-alpha.1', '1.0.0-alpha') > 0);
+  assert.equal(compareVersions('1.0.0+a', '1.0.0+b'), 0);
 });
 
 test('the index lists every entry by id and keeps the repository’s own fields to itself', () => {
