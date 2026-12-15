@@ -33,6 +33,12 @@ use super::CastService;
 /// dot name keeps them out of the file-only LRU maths.
 pub(crate) const HLS_DIR: &str = ".hls";
 
+/// Copies made of a private file (`thumbs::is_private`, judged by the host when the copy is asked
+/// for) live under this dot-dir of the cast cache, apart from the others: the folder is the mark.
+/// Nothing in it survives a restart (`cast::sweep_private` at start), and what the page forgets is
+/// deleted from it at once or retried (`cast::forget_prepared`, `cast::retry_forgotten`).
+pub(crate) const PRIVATE_DIR: &str = ".private";
+
 #[cfg(windows)]
 const FFMPEG_BIN: &str = "ffmpeg.exe";
 #[cfg(not(windows))]
@@ -170,16 +176,27 @@ pub(super) fn prepare_key(path: &std::path::Path, meta: &std::fs::Metadata, audi
 /// A partial file written to lately is another run's, still going (one that began as this one
 /// ended): it is not a cache entry, and deleting it fails that run at its rename. One untouched
 /// for `STALE_PART` is what a run that never finished left, and is pruned like the rest.
+///
+/// **One cap over both folders of copies**: `dir` is the one the copy was written to, the cache or
+/// its `.private`, and both are counted and pruned together, or a private copy would leave the
+/// public ones over the cap (and the other way round).
 pub(super) fn prune_cast_cache(dir: &std::path::Path, keep: &std::path::Path, cap: u64) {
     const STALE_PART: std::time::Duration = std::time::Duration::from_secs(3600);
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let root = if dir.file_name().is_some_and(|n| n == PRIVATE_DIR) { dir.parent().unwrap_or(dir) } else { dir };
+    let entries: Vec<std::fs::DirEntry> = [root.to_path_buf(), root.join(PRIVATE_DIR)]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|d| d.flatten())
+        .collect();
+    if entries.is_empty() {
         return;
-    };
+    }
     let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
-        .flatten()
+        .into_iter()
         .filter_map(|e| {
             let p = e.path();
-            if !p.is_file() || p == keep {
+            // A dot-file is the cache's own (the players' `.instance` lock), never a copy.
+            if !p.is_file() || p == keep || e.file_name().to_string_lossy().starts_with('.') {
                 return None;
             }
             let m = e.metadata().ok()?;
@@ -744,6 +761,32 @@ mod tests {
         prune_cast_cache(&dir, &keep, 0);
         assert!(keep.exists() && running.exists());
         assert!(!old.exists() && !left.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cap is one over the cache and its private copies: a copy written to either folder
+    /// prunes the oldest of both.
+    #[test]
+    fn the_prune_counts_both_folders_of_copies() {
+        let dir = std::env::temp_dir().join(format!("fp-prune-both-{}", std::process::id()));
+        let private = dir.join(PRIVATE_DIR);
+        std::fs::create_dir_all(&private).unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let public = dir.join("old.mp4");
+        std::fs::write(&public, vec![0u8; 600]).unwrap();
+        std::fs::File::options().write(true).open(&public).unwrap().set_modified(day_ago).unwrap();
+        let fresh = private.join("new.mp4");
+        std::fs::write(&fresh, vec![0u8; 600]).unwrap();
+        prune_cast_cache(&private, &fresh, 1000);
+        assert!(fresh.exists() && !public.exists());
+
+        let older_private = private.join("older.mp4");
+        std::fs::write(&older_private, vec![0u8; 600]).unwrap();
+        std::fs::File::options().write(true).open(&older_private).unwrap().set_modified(day_ago).unwrap();
+        let next = dir.join("next.mp4");
+        std::fs::write(&next, vec![0u8; 600]).unwrap();
+        prune_cast_cache(&dir, &next, 1300);
+        assert!(next.exists() && !older_private.exists() && fresh.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

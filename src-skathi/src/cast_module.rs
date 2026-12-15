@@ -105,6 +105,7 @@ impl CastModule {
     // ---- Google Cast.
 
     pub fn cast_connect(&self, device: Value) -> Result<(), String> {
+        cast::retry_forgotten(cast::service());
         cast::connect(cast::service(), parse("device", device)?)
     }
 
@@ -143,6 +144,7 @@ impl CastModule {
     // ---- DLNA.
 
     pub fn dlna_connect(&self, device: Value) -> Result<(), String> {
+        cast::retry_forgotten(cast::service());
         dlna::connect(dlna::service(), parse("device", device)?)
     }
 
@@ -205,6 +207,8 @@ impl CastModule {
     /// `anchor`: `{x, y, w, h}` of the cast button in the page's CSS px, or null.
     pub fn airplay_open(&self, id: f64, path: String, position: f64, hidden: bool, anchor: Value) {
         job(id, async move {
+            // Off the page's thread: an owed delete may be an AirPlay rendition's whole folder.
+            cast::retry_forgotten(cast::service());
             let anchor = if anchor.is_null() { None } else { Some(parse("anchor", anchor)?) };
             crate::airplay::api::open(path, position, hidden, anchor).await
         });
