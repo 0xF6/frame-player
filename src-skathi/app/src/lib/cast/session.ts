@@ -323,7 +323,14 @@ export async function castCurrentFile(
       });
     } catch (e) {
       console.warn('cast_load failed:', e);
-      if (live(mine) && !loadSuperseded(String(e))) await endCast({ osd: t('cast.err_load'), resumeLocal: true });
+      if (!live(mine)) return false;
+      // A track picked while this load was on its way took the receiver over (`castSwitchAudio`
+      // loads inside the same start): the session goes on with that load, and is polled.
+      if (loadSuperseded(String(e))) {
+        startPoll();
+        return true;
+      }
+      await endCast({ osd: t('cast.err_load'), resumeLocal: true });
       return false;
     }
     if (!live(mine)) return false;

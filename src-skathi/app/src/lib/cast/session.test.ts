@@ -1616,3 +1616,14 @@ describe('a file’s extension', () => {
     expect(extensionOf('http://127.0.0.1:1/t/film.mkv?x=1#t=3')).toBe('mkv');
   });
 });
+
+describe('a first Cast load overtaken by a track pick', () => {
+  it('goes on with the pick’s load and is polled, rather than stalling at loading', async () => {
+    player.filePath = '/f/film.mp4';
+    props['video-format'] = 'h264';
+    vi.mocked(hostCast.castLoad).mockRejectedValueOnce('superseded');
+    expect(await castCurrentFile(chromecast)).toBe(true);
+    expect(cast.active).toBe(true);
+    expect(session.pollTimer).not.toBeNull();
+  });
+});
