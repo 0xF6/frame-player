@@ -70,9 +70,10 @@ import { formatTime } from './format';
 import { nextSpeed } from './speed';
 import { t } from './i18n.svelte';
 import type { ActionId } from './keys.svelte';
-import { showOsd } from './osd.svelte';
+import { dismissOsd, osdSeq, showOsd } from './osd.svelte';
 import {
   type Chapter,
+  applySpeed,
   setSpeed as mpvSetSpeed,
   chapterAt,
   chapterTitle,
@@ -574,7 +575,50 @@ export function toggleMute() {
  */
 export function setSpeed(value: number) {
   if (refusedByRoom()) return;
+  // A speed asked for while one is held is the viewer's new one: the release has nothing to undo.
+  held = null;
+  released = null;
   share({ speed: mpvSetSpeed(value) });
+}
+
+/// What a held key or a held press on the picture plays at.
+const HOLD_SPEED = 2;
+
+/// The speed to go back to when the hold ends, and the popup that says it is on.
+export type SpeedHold = { base: number; fast: number; osd: number };
+let held: SpeedHold | null = null;
+
+/// The last hold, for as long as mpv's report of the speed it went back to may still be on its way:
+/// a second hold right after it would take the mirror's old 2× for the viewer's own speed.
+let released: { base: number; fast: number; at: number } | null = null;
+const REPORT_MS = 1000;
+
+/**
+ * Play faster until `releaseSpeed`. Already at 2× or above it, one rung more, or holding would slow
+ * the film down. Answers the hold, which is what `releaseSpeed` ends, or null: not while paused (there is nothing to skim), casting, or in
+ * a room, whose speed is everybody's.
+ */
+export function holdSpeed(): SpeedHold | null {
+  if (held || !player.hasFile || playback.paused || !playback.can.speed || wire.shared) return null;
+  const late = released && player.speed === released.fast && performance.now() - released.at < REPORT_MS;
+  const base = late ? released!.base : player.speed || 1;
+  const fast = base < HOLD_SPEED ? HOLD_SPEED : nextSpeed(base, 1);
+  if (fast <= base) return null;
+  applySpeed(fast);
+  showOsd(t('osd.speed', { value: fast }), { sticky: true });
+  held = { base, fast, osd: osdSeq() };
+  return held;
+}
+
+/// Back to the speed from before the hold; a room joined meanwhile has its own. A hold that a chosen
+/// speed has ended already is nothing to end, whoever holds it now.
+export function releaseSpeed(hold: SpeedHold | null) {
+  if (!hold || hold !== held) return;
+  const { base, fast, osd } = hold;
+  held = null;
+  released = { base, fast, at: performance.now() };
+  applySpeed(wire.shared ? wire.timeline.speed || 1 : base);
+  dismissOsd(osd);
 }
 
 /// The position, the length and what is left — the last in real time, so at
@@ -642,6 +686,7 @@ const CAST_BEHAVIOR: Record<ActionId, 'local' | Feature> = {
   speed_down: 'speed',
   speed_up: 'speed',
   speed_reset: 'speed',
+  speed_hold: 'speed',
   loop: 'loop',
   ab_loop: 'loop',
   ab_clear: 'loop',
@@ -744,6 +789,8 @@ const SYNC_BEHAVIOR: Record<ActionId, 'shared' | 'personal' | 'solo'> = {
   speed_down: 'shared',
   speed_up: 'shared',
   speed_reset: 'shared',
+  // Two changes of everybody's speed for one viewer's skim, and the second lost with a connection.
+  speed_hold: 'solo',
   ab_loop: 'solo',
   ab_clear: 'solo',
   frame_prev: 'shared',

@@ -35,7 +35,7 @@ import { backToStart } from './start-screen.svelte';
 import { copiesSelection, dropStraySelection, inTextField } from './dom';
 import { endOfFile, openFromEnd, refuseAutoSkip, takeSkip } from './endscreen.svelte';
 import { menuTakesSettings } from './app-menu';
-import { actionFor, chordOf, isDigitJump, type ActionId } from './keys.svelte';
+import { actionFor, chordOf, codeOf, isDigitJump, type ActionId } from './keys.svelte';
 import { toggleLeveling } from './leveling.svelte';
 import { openFileDialog, openLinkDialog } from './open.svelte';
 import { closeContextMenu, closeTopmost, dismissTopmostOnClick, openSettings, overlays, toggleInfo } from './overlays.svelte';
@@ -43,9 +43,12 @@ import { settingsHaveKey } from './settings-place.svelte';
 import { menuLog } from './menu-log';
 import {
   advance,
+  holdSpeed,
+  releaseSpeed,
   setSpeed,
   showTime,
   stepSpeed,
+  type SpeedHold,
   nudgeVolume,
   playback,
   refusedBySession,
@@ -125,10 +128,19 @@ export function initInput(): () => void {
     if (e.button === 0) pressTarget = e.target;
     dropStraySelection(e.target, window.getSelection?.());
   };
+  // A key or a button let go in another window is never heard of here.
+  const onBlur = () => {
+    endHold();
+    endKeyHold();
+  };
   window.addEventListener('focus', onFocus);
+  window.addEventListener('blur', onBlur);
+  window.addEventListener('keyup', onKeyup);
   window.addEventListener('pointerdown', onPress, true);
   return () => {
     window.removeEventListener('focus', onFocus);
+    window.removeEventListener('blur', onBlur);
+    window.removeEventListener('keyup', onKeyup);
     window.removeEventListener('pointerdown', onPress, true);
   };
 }
@@ -167,6 +179,68 @@ let panning = false;
 let panMoved = false;
 let panLast: { x: number; y: number } | null = null;
 
+/// A press held on the picture without moving plays faster until it ends (`holdSpeed`). Shorter
+/// than this it is a click, and moved further than a click may be it is a drag or a pan.
+const HOLD_MS = 500;
+let hold: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | null = null;
+let pressHold: SpeedHold | null = null;
+
+function armHold(e: PointerEvent) {
+  endHold();
+  // Not a press that brings the window forward, nor one that has just put a menu away: boot.ts closes
+  // it in the capture phase, before this, and leaves the flag.
+  if (suppressNextClick || clickActivatesWindow()) return;
+  const surface = e.currentTarget as HTMLElement;
+  const { pointerId, clientX: x, clientY: y } = e;
+  const timer = setTimeout(() => {
+    hold = null;
+    pressHold = holdSpeed();
+    if (!pressHold) return;
+    suppressNextClick = true;
+    // From here the hand may shake: neither the window nor a zoomed picture moves with it.
+    videoDragStart = null;
+    panning = false;
+    panLast = null;
+    // The release counts wherever it happens, outside the window too.
+    surface.setPointerCapture(pointerId);
+  }, HOLD_MS);
+  hold = { x, y, timer };
+}
+
+function disarmHold() {
+  if (hold) clearTimeout(hold.timer);
+  hold = null;
+}
+
+/// The press is over: let go, taken away by the system, or the window lost the keyboard.
+export function endHold() {
+  disarmHold();
+  releaseSpeed(pressHold);
+  pressHold = null;
+}
+
+/// The chord that holds the speed, until it comes up. Only one that took it: a key pressed while the
+/// picture holds it must not end that by coming up.
+let heldChord: string | null = null;
+let keyHold: SpeedHold | null = null;
+
+function endKeyHold() {
+  heldChord = null;
+  releaseSpeed(keyHold);
+  keyHold = null;
+}
+
+const MODIFIERS: Record<string, string> = { Control: 'ctrl+', Alt: 'alt+', Shift: 'shift+', Meta: 'meta+' };
+
+/// Any part of the chord coming up ends it. macOS sends no keyup for a letter while ⌘ is down, so the
+/// modifier's own has to do.
+export function onKeyup(e: KeyboardEvent) {
+  if (heldChord === null) return;
+  const modifier = MODIFIERS[e.code.replace(/(Left|Right)$/, '')];
+  if (e.code !== codeOf(heldChord) && !(modifier && heldChord.includes(modifier))) return;
+  endKeyHold();
+}
+
 /// The pending single-click toggle while casting, if any.
 let castClickTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -194,6 +268,7 @@ export function onVideoPointerDown(e: PointerEvent) {
   // without it the window could not be moved once a file had ended).
   const target = e.target as HTMLElement | null;
   if (target !== e.currentTarget && target?.dataset.dragSurface === undefined) return;
+  armHold(e);
   // While a television plays, the picture under the casting screen is a paused one nobody sees: a zoom
   // left from before the cast does not make the press a pan of it, and the window is dragged instead.
   if (isZoomed() && !playback.remote) {
@@ -208,6 +283,7 @@ export function onVideoPointerDown(e: PointerEvent) {
 }
 
 export function onVideoPointerMove(e: PointerEvent) {
+  if (hold && (e.clientX - hold.x) ** 2 + (e.clientY - hold.y) ** 2 > 25) disarmHold();
   if (panning && panLast) {
     const mx = e.clientX - panLast.x;
     const my = e.clientY - panLast.y;
@@ -232,6 +308,7 @@ export function onVideoPointerMove(e: PointerEvent) {
 }
 
 export function onVideoPointerUp(e: PointerEvent) {
+  endHold();
   if (panning) {
     panning = false;
     panLast = null;
@@ -612,6 +689,7 @@ export function runAction(id: ActionId) {
     case 'speed_down': stepSpeed(-1); break;
     case 'speed_up': stepSpeed(1); break;
     case 'speed_reset': setSpeed(1); break;
+    case 'speed_hold': keyHold = holdSpeed() ?? keyHold; break;
     case 'loop': cycleLoop(); break;
     case 'ab_loop': cycleAbLoop(); break;
     case 'ab_clear': clearAbLoop(); break;
@@ -770,7 +848,9 @@ export function onKeydown(e: KeyboardEvent) {
     // moment keys became movable: Ctrl+= is the webview's zoom whichever
     // action a viewer puts on it, and Space scrolls whatever it lands on.
     e.preventDefault();
+    const before = keyHold;
     runAction(action.id);
+    if (keyHold !== before) heldChord = chordOf(e);
     // `quiet` rides on the action rather than on the key, because "already
     // has a popup of its own" is a fact about what happens, not about which
     // button was pressed.
