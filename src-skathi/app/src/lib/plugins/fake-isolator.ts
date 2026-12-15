@@ -75,6 +75,8 @@ export class FakeIsolator implements IsolatorLike {
   exitDelay = 0;
   refuse: Error | null = null;
   available = true;
+  /** The most that ran at once, counted as each is made. */
+  most = 0;
 
   constructor(public plugin: () => FakePlugin = () => ({ fpStart: () => ({}) })) {}
 
@@ -87,6 +89,7 @@ export class FakeIsolator implements IsolatorLike {
     if (this.refuse) throw this.refuse;
     const isolate = new FakeIsolate(options, this.plugin(), this.exitDelay);
     this.made.push(isolate);
+    this.most = Math.max(this.most, this.alive.length);
     return isolate;
   }
 

@@ -209,7 +209,6 @@ export class PluginManager {
     this.deps.changed(id, { phase: 'failed', end, again });
     if (!again) return;
     const delay = RESTART_DELAY_MS[entry.restarts.length];
-    entry.restarts.push(now);
     const turn = entry.turn;
     entry.again = setTimeout(() => {
       entry.again = undefined;
@@ -219,6 +218,8 @@ export class PluginManager {
         this.deps.changed(id, { phase: 'failed', end, again: false });
         return;
       }
+      // Counted as it starts: one that was let go of before its time is no start.
+      entry.restarts.push(now);
       this.ensure(id).catch(() => {});
     }, delay);
   }
@@ -269,6 +270,11 @@ export class PluginManager {
     if (left > 0) entry.holds.set(what, left);
     else entry.holds.delete(what);
     this.#touch(id, entry);
+  }
+
+  /** Its last isolate was ended and did not go (`Session.stuck`): its files may still be read by it. */
+  stuck(id: string): boolean {
+    return this.#entries.get(id)?.last?.stuck ?? false;
   }
 
   held(id: string): boolean {

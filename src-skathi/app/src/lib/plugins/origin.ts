@@ -4,7 +4,8 @@
  *
  * The isolate's own requests are held by its grants (`grants.ts`). This check exists because an
  * `<img>` and mpv fetch by themselves: without it a plugin could name any address in a card's
- * picture or as a film, and the player would call it. Both are held to `access-vectors.txt`.
+ * picture or as a film, and the player would call it. Both are held to the host's own cases,
+ * `src/plugins/access-vectors.txt`.
  *
  * Pure.
  */

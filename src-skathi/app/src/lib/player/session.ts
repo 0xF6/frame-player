@@ -38,7 +38,7 @@ import { applyProperty, OBSERVED, resyncState, type ObservedName } from './mirro
 import { player } from './state.svelte';
 import { attachTrack, loadTracks } from './tracks';
 import { ensureYtdlpPath } from './ytdlp.svelte';
-import { isPluginSource, optionsFor } from '$lib/plugins/sources';
+import { isPluginOpening, isPluginSource, optionsFor } from '$lib/plugins/sources';
 
 export type PlayerHooks = {
   /// Runs for every observed property, after the mirror has been updated —
@@ -559,6 +559,10 @@ export async function loadFiles(paths: string[], claim?: Attempt): Promise<boole
     await ensureYtdlpPath();
     if (mine.stale) return false;
   }
+  // A plugin's film goes only with its options, the gate's proxy among them: one whose options were let go of
+  // (many openings since) is not fetched by mpv on its own.
+  const own = optionsFor(videos[0]);
+  if (own === null && isPluginOpening(videos[0])) throw new Error('a plugin’s film is opened only through the player’s gate');
   loads = [
     ...loads,
     {
@@ -574,7 +578,6 @@ export async function loadFiles(paths: string[], claim?: Attempt): Promise<boole
   // A plugin's film carries its own options for the one file: the headers its server wants, its
   // title, where to start (plugins/sources.ts). Any other file has none. A `referrer` of the viewer's
   // mpv.conf is not for a plugin's server.
-  const own = optionsFor(videos[0]);
   await command('loadfile', own === null ? [videos[0]] : [videos[0], 'replace', '-1', isUserConfKey('referrer') ? `${own},referrer=%0%` : own]);
   for (const p of videos.slice(1)) {
     await command('loadfile', [p, 'append']);

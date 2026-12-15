@@ -1789,6 +1789,7 @@ export const en = {
   'plugin.remove': 'Remove',
   'plugin.remove_confirm': 'Remove it with its settings and its sign-in?',
   'plugin.history_kept': 'The history of a removed plugin’s films could not be deleted yet',
+  'plugin.remove_unmarked': 'The plugin was not removed: the player could not note down that its films’ history is to be deleted',
   'plugin.cancel': 'Cancel',
   'plugin.log': 'Log',
   'plugin.log_empty': 'Nothing written yet',

@@ -172,12 +172,14 @@ function leaving(): string[] {
   }
 }
 
-function setLeaving(ids: string[]): void {
+/** Whether it was written down. */
+function setLeaving(ids: string[]): boolean {
   try {
     if (ids.length) localStorage.setItem(LEAVING_KEY, JSON.stringify(ids));
     else localStorage.removeItem(LEAVING_KEY);
+    return true;
   } catch {
-    // Nowhere to keep it: the removal is finished by the run that began it, or not at all.
+    return false;
   }
 }
 
@@ -347,6 +349,8 @@ export function installPlugin(path: string): Promise<void> {
     const held = manager.held(id);
     // The files that ran until now are not the ones that will: the old code is gone before they change.
     await stopPlugin(id);
+    // The wait has an end, which is not the old code's: one still running keeps its files as they are.
+    if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
     try {
       // By the hash the viewer was shown: a file exchanged in between is another package.
       let installed = readRecord(await settled(host.install(path, inspection.hash)));
@@ -449,7 +453,8 @@ export function removePlugin(record: PluginRecord): Promise<void> {
     await settled(
       (async () => {
         await stopPlugin(id);
-        setLeaving([...leaving(), id]);
+        // Nowhere to keep it: a run ended after the host let go would leave the history with nothing to say whose it was.
+        if (!setLeaving([...leaving(), id])) throw new Error(t('plugin.remove_unmarked'));
         // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
         await seam.host?.remove(id);
       })(),
@@ -503,7 +508,11 @@ export function revokePluginOrigin(record: PluginRecord, origin: string): Promis
   return guarded(async () => {
     // Gone from the record before anything is awaited: a start while the host is asked is made without it.
     const now = pluginById(id) ?? record;
-    put({ ...now, origins: now.origins.filter((o) => o !== origin) });
+    // As the host does: the addresses the name led to go with it, and every certificate accepted for either.
+    const ledTo = now.addresses?.[origin] ?? [];
+    const addresses = Object.fromEntries(Object.entries(now.addresses ?? {}).filter(([o]) => o !== origin));
+    const pins = Object.fromEntries(Object.entries(now.pins ?? {}).filter(([o]) => o !== origin && !ledTo.includes(o)));
+    put({ ...now, origins: now.origins.filter((o) => o !== origin), addresses, pins });
     await endedFor(id, () => seam.host?.revokeOrigin(id, origin));
   });
 }
@@ -677,7 +686,14 @@ async function askCertificate(id: string): Promise<void> {
   if (record.pins?.[asked.origin]?.includes(asked.fingerprint) || !accessOf(record).origins.includes(asked.origin)) return;
   const changed = !!record.pins?.[asked.origin]?.length;
   if (!(await askViewer({ kind: 'certificate', plugin: record, ...asked, changed }))) return;
-  await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
+  try {
+    await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
+  } catch (e) {
+    // Not written down: asked again at the next press, unless the host has heard of another certificate meanwhile.
+    logLine(id, 'error', `the accepted certificate was not saved: ${explain(e)}`);
+    if (!certificates.has(id)) certificates.set(id, asked);
+    return;
+  }
   const now = pluginById(id);
   if (!now || !mayRun(now)) return;
   put({ ...now, pins: { ...now.pins, [asked.origin]: [asked.fingerprint] } });

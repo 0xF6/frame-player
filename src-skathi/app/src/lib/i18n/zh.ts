@@ -1680,6 +1680,7 @@ export const zh = {
   'plugin.remove': '移除',
   'plugin.remove_confirm': '连同设置和登录信息一起移除？',
   'plugin.history_kept': '暂时无法删除已移除插件的播放历史',
+  'plugin.remove_unmarked': '插件未移除：播放器无法记录需要删除其影片的播放历史',
   'plugin.cancel': '取消',
   'plugin.log': '日志',
   'plugin.log_empty': '暂无记录',

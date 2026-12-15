@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import VECTORS from './access-vectors.txt?raw';
+import VECTORS from '../../../../src/plugins/access-vectors.txt?raw';
 
 import { accessOf, choiceChanges, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES, sheetChoice } from './grants';
 import { consentLines, sameFile, switchLines } from './permissions';

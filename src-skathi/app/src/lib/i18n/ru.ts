@@ -1827,6 +1827,7 @@ export const ru = {
   'plugin.remove': 'Удалить',
   'plugin.remove_confirm': 'Удалить вместе с настройками и входом в аккаунт?',
   'plugin.history_kept': 'Историю фильмов удалённого плагина пока не удалось стереть',
+  'plugin.remove_unmarked': 'Плагин не удалён: плееру негде записать, что нужно стереть историю его фильмов',
   'plugin.cancel': 'Отмена',
   'plugin.log': 'Журнал',
   'plugin.log_empty': 'Записей пока нет',

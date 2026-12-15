@@ -37,6 +37,7 @@ import { cast, castSeek } from './cast.svelte';
 import { previewWidth } from './floating';
 import { formatTime } from './format';
 import { frameStepBeforeSeek } from './frame-step.svelte';
+import { gateChapterSeeks } from './player/chapters';
 import { t } from './i18n.svelte';
 import { osdSeq, showOsd } from './osd.svelte';
 import { player, waitPlaybackSettled } from './player.svelte';
@@ -69,6 +70,8 @@ let hooks: SeekHooks = {
 };
 
 export function initSeek(config: SeekHooks) {
+  // A service's chapter is sought to by time, past the same gate.
+  gateChapterSeeks(frameStepBeforeSeek);
   hooks = config;
 }
 
