@@ -933,14 +933,20 @@ export async function castFollow(entry: PlaylistEntry): Promise<boolean> {
   // under way gives way to this one, before it hands its file to the television: the later click is
   // the viewer's, and two moves each finishing would leave the television on one file and mpv on
   // the other.
-  const mine = cast.following > 0 ? beginAttempt() : session.attempt;
+  const overtook = cast.following > 0;
+  const mine = overtook ? beginAttempt() : session.attempt;
   session.advancing++;
   cast.following++;
   try {
     const opened = await playEntry(entry);
     if (!live(mine)) return false;
-    // mpv refused to open it: nothing moved, and the file it has stays paused for the television.
-    if (!opened) return false;
+    // mpv refused to open it: nothing moved, and the file it has stays paused for the television —
+    // unless this move overtook another, whose file mpv may already be playing while the television
+    // is still on the one before: then the session ends here, with that file left to play.
+    if (!opened) {
+      if (overtook && cast.active) await endKept(t('cast.err_load'));
+      return false;
+    }
     // Wait for mpv to actually be on the new file: everything below reads its
     // properties, and reading them a beat early describes the previous episode.
     // Its track list too (`tracksOf`), which arrives a beat after the path and the
