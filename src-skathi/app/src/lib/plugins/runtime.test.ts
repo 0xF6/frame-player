@@ -386,6 +386,29 @@ describe('installing', () => {
     set.mockRestore();
   });
 
+  it('gives what the sheet’s switches gave, as the settings’ switch would, before anything of it runs', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }, { name: 'catalog.open', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }), refused: ['toast', 'catalog.open'] });
+    const told = vi.spyOn(host, 'setPermission');
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true, { toast: true, 'catalog.open': false });
+    await work;
+    expect(told.mock.calls).toEqual([[ID, 'toast', true]]);
+    expect(pluginById(ID)?.refused).toEqual(['catalog.open']);
+    // An update keeps what was given; what is switched off on its sheet is taken back.
+    next = record({ hash: 'h3', manifest: manifest({ version: '3.0.0', permissions: asks }), refused: ['catalog.open'] });
+    const again = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true, { toast: false, 'catalog.open': false });
+    await again;
+    expect(told.mock.calls.at(-1)).toEqual([ID, 'toast', false]);
+    expect(pluginById(ID)?.refused?.toSorted()).toEqual(['catalog.open', 'toast']);
+    told.mockRestore();
+  });
+
   it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
     disk = [record({ dev: true })];
     await refreshPlugins();

@@ -65,3 +65,9 @@ it('the Tab key comes to a card that is drawn and can be pressed', () => {
   expect(entryOf([20, 21, 22], 20, on)).toBe(21);
   expect(entryOf([], -1, on)).toBe(-1);
 });
+
+it('a large row has a poster 104 wide and room for it, the other shapes as tall as stands well', () => {
+  expect(listCells(800, 'poster', true)).toMatchObject({ picture: { width: 104, height: 156 }, height: 172, stepY: 176, columns: 1 });
+  expect(listCells(800, 'wide', true).picture).toEqual({ width: 208, height: 117 });
+  expect(listCells(800, 'poster')).toMatchObject({ picture: { width: 48, height: 72 }, height: 88, stepY: 92 });
+});

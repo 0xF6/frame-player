@@ -13,14 +13,16 @@
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { APP_NAME } from '$lib/app-name';
   import { locale, t } from '$lib/i18n.svelte';
-  import { consentChange, consentLines, offline, sameFile } from '$lib/plugins/permissions';
+  import { sheetChoice, type Choice } from '$lib/plugins/grants';
+  import { consentChange, consentLines, offline, sameFile, switchLines } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
   import { spacedFingerprint } from '$lib/plugins/runtime.svelte';
   import { pluginName } from '$lib/plugins/words';
 
   interface Props {
     ask: PluginAsk;
-    onAnswer: (yes: boolean) => void;
+    /// `choice`: where the switches of optional permissions stood, with a yes to an installation or a switch-on.
+    onAnswer: (yes: boolean, choice?: Choice) => void;
   }
 
   let { ask, onAnswer }: Props = $props();
@@ -42,6 +44,12 @@
     : was ? t('plugin.ask_update_title', { name })
     : t('plugin.ask_install_title', { name }),
   );
+  /// The switches of optional permissions: one on the first line of each, off unless the viewer gave it before.
+  const switches = $derived(ask.kind === 'install' || ask.kind === 'enable' ? switchLines(manifest, [...asked, ...(change?.same ?? [])]) : new Map());
+  let choice = $state<Choice>({});
+  $effect.pre(() => {
+    choice = ask.kind === 'install' ? sheetChoice(manifest, was) : ask.kind === 'enable' ? sheetChoice(manifest, ask.plugin) : {};
+  });
   const yes = $derived(
     t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'certificate' ? 'plugin.ask_trust' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
   );
@@ -77,12 +85,12 @@
     {#if change}
       {#if change.added.length}<div class="ask-head">{t('plugin.ask_added')}</div>{:else}<div class="ask-body">{t('plugin.ask_nothing_new')}</div>{/if}
     {/if}
-    <ConsentLines of={pack} lines={weighty} {was} />
+    <ConsentLines of={pack} lines={weighty} {was} {switches} bind:choice />
     {#if !change && offline(manifest)}<div class="ask-body">{t('plugin.ask_no_network')}</div>{/if}
     {#if small.length}
       <details class="ask-more" open={!weighty.length}>
         <summary>{t('plugin.ask_also')}</summary>
-        <ConsentLines of={pack} lines={small} flat />
+        <ConsentLines of={pack} lines={small} flat {switches} bind:choice />
       </details>
     {/if}
     {#if change?.removed.length && was}
@@ -92,7 +100,7 @@
     {#if change?.same.length}
       <details class="ask-more">
         <summary>{t('plugin.ask_same')}</summary>
-        <ConsentLines of={pack} lines={change.same} flat />
+        <ConsentLines of={pack} lines={change.same} flat {switches} bind:choice />
       </details>
     {/if}
     {#if ask.kind === 'install' && !ask.inspection.installed}
@@ -102,7 +110,7 @@
   {#snippet footer()}
     <button class="btn-fill" onclick={() => onAnswer(false)}>{t('plugin.cancel')}</button>
     <span class="dlg-space"></span>
-    <button class="btn-outline" onclick={() => onAnswer(true)}>{yes}</button>
+    <button class="btn-outline" onclick={() => onAnswer(true, choice)}>{yes}</button>
   {/snippet}
 </Dialog>
 

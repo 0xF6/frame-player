@@ -23,6 +23,7 @@ import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
 
+import { capabilitiesCopy } from './capabilities';
 import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
@@ -409,4 +410,5 @@ export function initPluginPlayback(): void {
   });
   // The plugin's own arguments end here.
   setCall('open', (plugin, args) => open(plugin, args));
+  setCall('capabilities', () => capabilitiesCopy());
 }

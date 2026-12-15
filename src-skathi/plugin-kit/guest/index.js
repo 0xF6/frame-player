@@ -42,6 +42,8 @@ function granted(name, permission) {
 export const player = {
   /** Plays a film. Only after the viewer pressed something of the plugin's, or as its last film ended. */
   open: async (film) => granted('open', 'player.open')(film),
+  /** What it plays as it is: codecs, containers, HDR, subtitles. Same permission as `open`. */
+  capabilities: async () => granted('capabilities', 'player.open')(),
 };
 
 export const catalog = {

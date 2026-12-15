@@ -33,6 +33,8 @@ export const zh = {
   'start.locate_file': '指定文件…',
   'start.card_more': '{name}：操作',
   'plugins.ui_stopped': '插件“{name}”已停止：它发送了播放器无法显示的内容',
+  'plugins.ui_copy': '复制',
+  'plugins.ui_copied': '已复制',
   'start.rail_prev': '上一页',
   'start.rail_next': '下一页',
   'start.locate_label': '{name}：未找到文件，重新定位',

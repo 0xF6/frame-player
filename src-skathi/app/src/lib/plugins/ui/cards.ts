@@ -50,10 +50,18 @@ export function shelfCells(shape: Shape): Cells {
   return { columns: 1, ...one, stepX: one.width + GAP, stepY: one.height };
 }
 
-/** A row: the picture 72 high at its left, 8 around it. */
-export function listCells(room: number, shape: Shape): Cells {
-  const picture = { width: Math.round(72 * RATIO[shape]), height: 72 };
-  return { columns: 1, width: Math.max(0, Math.floor(room)), height: 88, picture, stepX: room, stepY: 92 };
+/// A large row's picture: a poster 104 wide, the other shapes as tall as they stand well beside its words.
+const LARGE: Record<Shape, { width: number; height: number }> = {
+  poster: { width: 104, height: 156 },
+  wide: { width: 208, height: 117 },
+  square: { width: 120, height: 120 },
+};
+
+/** A row: the picture 72 high at its left, 8 around it; `large` (`size="l"`), the picture of `LARGE`. */
+export function listCells(room: number, shape: Shape, large = false): Cells {
+  const picture = large ? LARGE[shape] : { width: Math.round(72 * RATIO[shape]), height: 72 };
+  const height = picture.height + 16;
+  return { columns: 1, width: Math.max(0, Math.floor(room)), height, picture, stepX: room, stepY: height + 4 };
 }
 
 /** The length of `count` cards down. */

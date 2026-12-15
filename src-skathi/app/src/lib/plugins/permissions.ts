@@ -41,6 +41,28 @@ export interface ConsentLine {
   reason: string | null;
 }
 
+/** The permission a line is about, where there is one: three lines can be of `net`. */
+export const LINE_PERMISSION: Partial<Record<LineId, Permission>> = {
+  hosts: 'net', hosts_wide: 'net', user_hosts: 'net', secrets: 'secrets', playback: 'playback', open: 'player.open',
+  catalog: 'catalog.open', storage: 'storage', synced: 'storage.synced', toast: 'toast', image: 'image', browser: 'browser',
+};
+
+/**
+ * The lines of a sheet that carry the switch of an optional permission, in the order the sheet shows them:
+ * the first line of each, so that `net` has one switch however many of its lines there are.
+ */
+export function switchLines(manifest: Manifest, lines: readonly ConsentLine[]): Map<LineId, Permission> {
+  const out = new Map<LineId, Permission>();
+  const taken = new Set<Permission>();
+  for (const line of lines) {
+    const name = LINE_PERMISSION[line.id];
+    if (!name || taken.has(name) || !manifest.permissions.some((p) => p.name === name && p.optional)) continue;
+    taken.add(name);
+    out.set(line.id, name);
+  }
+  return out;
+}
+
 /** From this many hosts on, "which servers" is no longer something a viewer can weigh. */
 const MANY_HOSTS = 12;
 

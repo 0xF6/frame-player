@@ -2,9 +2,16 @@
 import type { Snippet } from 'svelte';
 
 export type Icon = 'back' | 'check' | 'clock' | 'cross' | 'external' | 'film' | 'folder' | 'gear' | 'grid' | 'info' | 'link' | 'list' | 'next' | 'people' | 'pin' | 'play' | 'plus' | 'refresh' | 'search' | 'trash' | 'tv' | 'warn';
+/** The colour of a fact by what it means, in the player’s theme. */
+export type Tone = 'normal' | 'muted' | 'accent' | 'ok' | 'warn' | 'error';
 export interface Choice {
   value: string;
   label: string;
+}
+/** A short fact on a card: `{ text: '8.1', tone: 'ok' }`. */
+export interface Mark {
+  text: string;
+  tone?: Tone;
 }
 /** What a handler is given: the event’s own fields, and nothing of a browser’s event. */
 export type FpEvent<F = {}> = { readonly type: string } & Readonly<F>;
@@ -19,6 +26,8 @@ export interface FpElements {
     align?: 'stretch' | 'start' | 'center' | 'end' | null;
     /** No wider than a comfortable line of text or a form. */
     narrow?: boolean | null;
+    /** In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. */
+    grow?: boolean | null;
     children?: Snippet;
   };
   /** Children side by side, wrapping when they do not fit. Inside it: any tag but `fp-card`. */
@@ -41,12 +50,16 @@ export interface FpElements {
     strong?: boolean | null;
     /** Cut after this many lines. (A whole number, 1 to 20.) */
     lines?: number | null;
+    /** In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. */
+    grow?: boolean | null;
     children?: Snippet;
   };
   /** A heading. Inside it: text. */
   'fp-heading': {
     /** 1 is the largest; 2 unless said. (A whole number, 1 to 3.) */
     level?: number | null;
+    /** In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left. */
+    grow?: boolean | null;
     children?: Snippet;
   };
   /** A button. Its text is what stands inside it. Inside it: text. */
@@ -55,6 +68,8 @@ export interface FpElements {
     kind?: 'normal' | 'primary' | 'quiet' | 'danger' | null;
     /** An icon of the player before the text. */
     icon?: Icon | null;
+    /** The plugin’s own line icon in the place of `icon`: the path data of a drawing in a 24 by 24 box, as the manifest’s `glyph`. (Path data, up to 2048 characters.) */
+    glyph?: string | null;
     /** What a screen reader says; needed when there is only an icon. (Up to 200 characters.) */
     label?: string | null;
     /** Cannot be pressed. */
@@ -156,6 +171,13 @@ export interface FpElements {
   /** A line between two parts. Inside it: nothing. */
   'fp-divider': {
   };
+  /** A short code shown large, to be typed elsewhere: a sign-in or pairing code. The player draws a Copy button beside it, which copies exactly the code when the viewer presses it; the plugin itself never reaches the clipboard. Inside it: nothing. */
+  'fp-code': {
+    /** The code. One line: a value with a line break or a tab is not drawn. (One line, up to 64 characters.) */
+    value: string;
+    /** What the code is for, over it and for a screen reader. (Up to 200 characters.) */
+    label: string;
+  };
   /** A row of tabs. The plugin draws what belongs to the chosen one, inside the tag or under it. Inside it: any tag but `fp-card`. */
   'fp-tabs': {
     /** The `value` of the chosen tab. (Up to 200 characters.) */
@@ -202,6 +224,10 @@ export interface FpElements {
     label: string;
     /** The shape of their pictures; `wide` unless said. */
     shape?: 'poster' | 'wide' | 'square' | null;
+    /** `l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said. */
+    size?: 'm' | 'l' | null;
+    /** Each row’s place in the list, from 1, left of its picture. */
+    numbered?: boolean | null;
     /** More is on its way: placeholders after the last card. `onend` comes all the same. */
     busy?: boolean | null;
     /** The viewer is near the last card. Comes once for each length, so load the next page here. */
@@ -214,12 +240,18 @@ export interface FpElements {
     title: string;
     /** The second line. (Up to 300 characters.) */
     subtitle?: string | null;
-    /** In a list: two more lines of description. (Up to 600 characters.) */
+    /** In a list: two more lines of description. Its line breaks are kept. (Up to 600 characters.) */
     text?: string | null;
     /** The picture. Without one the title stands in its place. (An address on a host of the manifest.) */
     image?: string | null;
     /** A few letters over the picture’s corner. (Up to 24 characters.) */
     badge?: string | null;
+    /** A value over the picture’s other top corner, opposite `badge`: a rating. (One line, up to 12 characters.) */
+    corner?: string | null;
+    /** The colour of `corner`, by meaning; `normal` unless said. */
+    cornertone?: Tone | null;
+    /** A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. (Up to 4, 24 characters each, one line.) */
+    marks?: readonly Mark[] | null;
     /** How much was watched, as a bar over the picture. (0 to 1.) */
     progress?: number | null;
     /** A tick over the picture: seen to the end. */

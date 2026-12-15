@@ -37,14 +37,38 @@ export const ICONS = [
 /** How a picture is cut: 2:3, 16:9, 1:1. */
 export const SHAPES = ['poster', 'wide', 'square'] as const;
 
+/**
+ * The colour of a short fact, by what it means: a rating that is good, middling or poor is `ok`, `warn`,
+ * `error`, as rating sites colour theirs. Each is a colour of the player's theme, never the plugin's.
+ */
+export const TONES = ['normal', 'muted', 'accent', 'ok', 'warn', 'error'] as const;
+export type Tone = (typeof TONES)[number];
+
+/**
+ * A plugin's own line icon: the path data (`d`) of a drawing in a 24 by 24 box, beginning with a move. The
+ * same rule as the manifest's `glyph` (`valid_glyph`, `src/plugins/manifest.rs`): letters of a path's
+ * commands, digits and what stands between numbers, so whatever it draws is lines in the player's box.
+ */
+export const GLYPH = { max: 2048, pattern: '^ *[Mm][0-9 .,+eEMmLlHhVvCcSsQqTtAaZz-]*$' } as const;
+const GLYPH_RE = new RegExp(GLYPH.pattern);
+
+export const validGlyph = (d: unknown): d is string => typeof d === 'string' && d.length <= GLYPH.max && GLYPH_RE.test(d);
+
 export interface Choice {
   value: string;
   label: string;
 }
 
+/** A short fact on a card: a rating, a year, a mark of quality. */
+export interface Mark {
+  text: string;
+  tone: Tone;
+}
+
 /** The type of a prop. `doc` is what the author reads. */
 export type PropSpec = (
-  | { type: 'string'; max: number }
+  /** `line`: one line, and a value with a line break or a tab is refused rather than changed. */
+  | { type: 'string'; max: number; line?: boolean }
   | { type: 'number'; min: number; max: number; int?: boolean }
   | { type: 'bool' }
   | { type: 'enum'; of: readonly string[] }
@@ -52,6 +76,10 @@ export type PropSpec = (
   | { type: 'image' }
   | { type: 'choices'; max: number }
   | { type: 'strings'; max: number; each: number }
+  /** `{ text, tone }` each, one line of up to `each` characters; `tone` one of `TONES`, `normal` unless said. */
+  | { type: 'marks'; max: number; each: number }
+  /** Path data of a line icon (`GLYPH`). */
+  | { type: 'glyph' }
 ) & {
   doc: string;
   /** The tag cannot do without it: the build refuses a tag that lacks it. */
@@ -79,6 +107,10 @@ export interface TagSpec {
 
 const GAP = ['none', 's', 'm', 'l'] as const;
 const label = { type: 'string', max: 200 } as const;
+const grow = {
+  type: 'bool',
+  doc: 'In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left.',
+} as const;
 const busy = { type: 'bool', doc: 'More is on its way: placeholders after the last card. `onend` comes all the same.' } as const;
 const PRESS = { doc: 'It was pressed, by the pointer or the keyboard.', fields: {} } as const;
 const END = {
@@ -93,6 +125,7 @@ export const SCHEMA = {
       gap: { type: 'enum', of: GAP, doc: 'Space between the children; `m` unless said.' },
       align: { type: 'enum', of: ['stretch', 'start', 'center', 'end'], doc: 'Where children stand across.' },
       narrow: { type: 'bool', doc: 'No wider than a comfortable line of text or a form.' },
+      grow,
     },
     events: {},
     children: 'any',
@@ -114,13 +147,14 @@ export const SCHEMA = {
       size: { type: 'enum', of: ['s', 'm', 'l'], doc: '`m` unless said.' },
       strong: { type: 'bool', doc: 'Heavier than its neighbours.' },
       lines: { type: 'number', min: 1, max: 20, int: true, doc: 'Cut after this many lines.' },
+      grow,
     },
     events: {},
     children: 'text',
   },
   'fp-heading': {
     doc: 'A heading.',
-    props: { level: { type: 'number', min: 1, max: 3, int: true, doc: '1 is the largest; 2 unless said.' } },
+    props: { level: { type: 'number', min: 1, max: 3, int: true, doc: '1 is the largest; 2 unless said.' }, grow },
     events: {},
     children: 'text',
   },
@@ -129,6 +163,7 @@ export const SCHEMA = {
     props: {
       kind: { type: 'enum', of: ['normal', 'primary', 'quiet', 'danger'], doc: 'One `primary` at most on a screen.' },
       icon: { type: 'enum', of: ICONS, doc: 'An icon of the player before the text.' },
+      glyph: { type: 'glyph', doc: 'The plugin’s own line icon in the place of `icon`: the path data of a drawing in a 24 by 24 box, as the manifest’s `glyph`.' },
       label: { ...label, doc: 'What a screen reader says; needed when there is only an icon.' },
       disabled: { type: 'bool', doc: 'Cannot be pressed.' },
       busy: { type: 'bool', doc: 'What it started is running: a spinner, and no second press.' },
@@ -211,6 +246,15 @@ export const SCHEMA = {
     children: 'none',
   },
   'fp-divider': { doc: 'A line between two parts.', props: {}, events: {}, children: 'none' },
+  'fp-code': {
+    doc: 'A short code shown large, to be typed elsewhere: a sign-in or pairing code. The player draws a Copy button beside it, which copies exactly the code when the viewer presses it; the plugin itself never reaches the clipboard.',
+    props: {
+      value: { type: 'string', max: 64, line: true, required: true, doc: 'The code. One line: a value with a line break or a tab is not drawn.' },
+      label: { ...label, required: true, doc: 'What the code is for, over it and for a screen reader.' },
+    },
+    events: {},
+    children: 'none',
+  },
   'fp-tabs': {
     doc: 'A row of tabs. The plugin draws what belongs to the chosen one, inside the tag or under it.',
     props: {
@@ -247,6 +291,8 @@ export const SCHEMA = {
     props: {
       label: { ...label, required: true, doc: 'What these rows are, for a screen reader.' },
       shape: { type: 'enum', of: SHAPES, doc: 'The shape of their pictures; `wide` unless said.' },
+      size: { type: 'enum', of: ['m', 'l'], doc: '`l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said.' },
+      numbered: { type: 'bool', doc: 'Each row’s place in the list, from 1, left of its picture.' },
       busy,
     },
     events: { end: END },
@@ -257,9 +303,17 @@ export const SCHEMA = {
     props: {
       title: { type: 'string', max: 300, required: true, doc: 'The first line.' },
       subtitle: { type: 'string', max: 300, doc: 'The second line.' },
-      text: { type: 'string', max: 600, doc: 'In a list: two more lines of description.' },
+      text: { type: 'string', max: 600, doc: 'In a list: two more lines of description. Its line breaks are kept.' },
       image: { type: 'image', doc: 'The picture. Without one the title stands in its place.' },
       badge: { type: 'string', max: 24, doc: 'A few letters over the picture’s corner.' },
+      corner: { type: 'string', max: 12, line: true, doc: 'A value over the picture’s other top corner, opposite `badge`: a rating.' },
+      cornertone: { type: 'enum', of: TONES, doc: 'The colour of `corner`, by meaning; `normal` unless said.' },
+      marks: {
+        type: 'marks',
+        max: 4,
+        each: 24,
+        doc: 'A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own.',
+      },
       progress: { type: 'number', min: 0, max: 1, doc: 'How much was watched, as a bar over the picture.' },
       watched: { type: 'bool', doc: 'A tick over the picture: seen to the end.' },
       disabled: { type: 'bool', doc: 'Cannot be opened.' },
@@ -323,14 +377,18 @@ type Value<P> = P extends { type: 'string' | 'image' }
           ? readonly Choice[]
           : P extends { type: 'strings' }
             ? readonly string[]
-            : never;
+            : P extends { type: 'glyph' }
+              ? string
+              : P extends { type: 'marks' }
+                ? readonly Mark[]
+                : never;
 
 /** A tag's props as the page reads them: any may be missing, `required` is the build's word, not the wire's. */
 export type TagProps<T extends Tag> = { readonly [K in keyof (typeof SCHEMA)[T]['props']]?: Value<(typeof SCHEMA)[T]['props'][K]> };
 export type TagEvents<T extends Tag> = keyof (typeof SCHEMA)[T]['events'];
 
 /** A prop's value after the decoder: one of the types above. */
-export type PropValue = string | number | boolean | readonly Choice[] | readonly string[];
+export type PropValue = string | number | boolean | readonly Choice[] | readonly string[] | readonly Mark[];
 
 const TAGS: ReadonlyMap<string, TagSpec> = new Map(Object.entries(SCHEMA));
 
@@ -370,7 +428,8 @@ export function coerce(spec: PropSpec, value: unknown, allowedImage: (url: strin
   switch (spec.type) {
     case 'string':
       if (typeof value === 'number' && Number.isFinite(value)) return cleanText(String(value), spec.max);
-      return typeof value === 'string' ? cleanText(value, spec.max) : undefined;
+      if (typeof value !== 'string' || (spec.line && /[\t\n]/.test(value))) return undefined;
+      return cleanText(value, spec.max);
     case 'number': {
       if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
       const n = Math.min(spec.max, Math.max(spec.min, value));
@@ -402,5 +461,19 @@ export function coerce(spec: PropSpec, value: unknown, allowedImage: (url: strin
         .slice(0, spec.max)
         .filter((s): s is string => typeof s === 'string' && s !== '')
         .map((s) => cleanText(s, spec.each));
+    case 'marks': {
+      if (!Array.isArray(value)) return undefined;
+      const out: Mark[] = [];
+      for (const entry of value.slice(0, spec.max)) {
+        if (typeof entry !== 'object' || entry === null) continue;
+        const { text, tone } = entry as Record<string, unknown>;
+        const words = typeof text === 'string' ? cleanText(text.replace(/[\t\n]+/g, ' '), spec.each).trim() : '';
+        // A tone this player does not know (a later one) is drawn as an ordinary fact, not left out.
+        if (words) out.push({ text: words, tone: TONES.includes(tone as Tone) ? (tone as Tone) : 'normal' });
+      }
+      return out;
+    }
+    case 'glyph':
+      return validGlyph(value) ? value : undefined;
   }
 }

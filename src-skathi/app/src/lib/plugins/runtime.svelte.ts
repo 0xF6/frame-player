@@ -25,7 +25,7 @@ import { player, watchOpens } from '$lib/player.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
 
 import { cleanLine } from './film';
-import { accessOf, grantsOf, may, originPattern, type PlayerCall } from './grants';
+import { accessOf, choiceChanges, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
@@ -241,21 +241,26 @@ export async function refreshPlugins(): Promise<void> {
 
 // ---- Questions ----
 
-let answerAsk: ((yes: boolean) => void) | null = null;
+let answerAsk: ((choice: Choice | null) => void) | null = null;
 
-/** Puts a question and waits for the answer. One already up answers the new one "no". */
-function askViewer(ask: PluginAsk): Promise<boolean> {
-  if (plugins.ask) return Promise.resolve(false);
+/**
+ * Puts a question and waits for the answer: null for "no", else where the sheet's switches of optional
+ * permissions stood. One already up answers the new one "no".
+ */
+function askConsent(ask: PluginAsk): Promise<Choice | null> {
+  if (plugins.ask) return Promise.resolve(null);
   plugins.ask = ask;
   return new Promise((resolve) => (answerAsk = resolve));
 }
 
-/** The viewer's answer (the dialog's buttons; Escape is "no"). */
-export function answerPluginAsk(yes: boolean): void {
+const askViewer = async (ask: PluginAsk): Promise<boolean> => (await askConsent(ask)) !== null;
+
+/** The viewer's answer (the dialog's buttons; Escape is "no"), with the switches of the sheet. */
+export function answerPluginAsk(yes: boolean, choice: Choice = {}): void {
   const answer = answerAsk;
   answerAsk = null;
   plugins.ask = null;
-  answer?.(yes);
+  answer?.(yes ? choice : null);
 }
 
 /** When the viewer last pressed something of a plugin's. Over a new start of it too: it is the same viewer. */
@@ -335,7 +340,8 @@ export function installPlugin(path: string): Promise<void> {
     if (!host) return;
     await clearedOfRemoved();
     const inspection = readInspection(await host.inspect(path));
-    if (!(await askViewer({ kind: 'install', inspection }))) return;
+    const choice = await askConsent({ kind: 'install', inspection });
+    if (!choice) return;
     const id = inspection.manifest.id;
     const was = pluginById(id);
     const held = manager.held(id);
@@ -343,10 +349,12 @@ export function installPlugin(path: string): Promise<void> {
     await stopPlugin(id);
     try {
       // By the hash the viewer was shown: a file exchanged in between is another package.
-      const installed = readRecord(await settled(host.install(path, inspection.hash)));
-      put(installed);
+      let installed = readRecord(await settled(host.install(path, inspection.hash)));
       // The switch is kept by the host, but for a package in the place of a developer's folder.
-      if (was?.on && !installed.on) put(readRecord(await settled(host.setEnabled(id, true, inspection.hash))));
+      if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash)));
+      // The page has it only with what the sheet gave, so nothing of it starts with less. A step that fails
+      // reads the host's list again (`settled`), which has whatever was done.
+      put(await withChoice(installed, choice));
     } finally {
       const now = pluginById(id);
       if (held && now && mayRun(now)) void resume(id);
@@ -390,16 +398,38 @@ export function loadDevPlugin(path: string): Promise<void> {
 export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<void> {
   const id = record.manifest.id;
   return guarded(async () => {
+    let choice: Choice = {};
     if (on) {
-      if (!record.approved && !(await askViewer({ kind: 'enable', plugin: record }))) return;
+      if (!record.approved) {
+        const answer = await askConsent({ kind: 'enable', plugin: record });
+        if (!answer) return;
+        choice = answer;
+      }
     } else {
       // Off here before anything is awaited: from this line nothing of it starts, and nothing of it is answered.
       put({ ...record, on: false });
       void stopPlugin(id);
       gestures.delete(id);
     }
-    put(readRecord(await settled(seam.host?.setEnabled(id, on, record.hash))));
+    const now = readRecord(await settled(seam.host?.setEnabled(id, on, record.hash)));
+    // Before the page has it as on, so that nothing of it starts with less than the sheet gave.
+    put(on ? await withChoice(now, choice) : now);
   });
+}
+
+/**
+ * The record with the consent sheet's switches of optional permissions in it, each told to the host as the
+ * settings' switch tells it (`setPluginPermission`). The plugin was approved a moment before; nothing of it runs.
+ */
+async function withChoice(record: PluginRecord, choice: Choice): Promise<PluginRecord> {
+  const id = record.manifest.id;
+  let refused = record.refused ?? [];
+  for (const [permission, on] of choiceChanges(record, choice)) {
+    await settled(seam.host?.setPermission(id, permission, on));
+    refused = [...refused.filter((p) => p !== permission), ...(on ? [] : [permission])];
+  }
+  const { refused: _, ...rest } = record;
+  return refused.length ? { ...rest, refused } : rest;
 }
 
 /** Its film is on, or on its way to mpv. */

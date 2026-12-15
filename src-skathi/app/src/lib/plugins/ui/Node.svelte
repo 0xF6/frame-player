@@ -5,6 +5,7 @@
   import { spin } from '$lib/loop';
   import Cards from './Cards.svelte';
   import Choose from './Choose.svelte';
+  import Code from './Code.svelte';
   import Field from './Field.svelte';
   import { Glyph, iconOf } from './glyph';
   import Self from './Node.svelte';
@@ -45,7 +46,7 @@
 
 {#if node.tag === 'fp-stack'}
   {@const p = node.props as TagProps<'fp-stack'>}
-  <div class="pstack" class:narrow={p.narrow} style={flex(p.gap ?? 'm', p.align ?? 'stretch')}>{@render children()}</div>
+  <div class="pstack" class:narrow={p.narrow} class:grow={p.grow} style={flex(p.gap ?? 'm', p.align ?? 'stretch')}>{@render children()}</div>
 {:else if node.tag === 'fp-row'}
   {@const p = node.props as TagProps<'fp-row'>}
   <div class="prow" style="{flex(p.gap ?? 'm', p.align ?? 'center')}; justify-content: {ALONG[p.justify ?? 'start']}">{@render children()}</div>
@@ -54,12 +55,14 @@
   <p
     class="ptext"
     class:strong={p.strong}
+    class:grow={p.grow}
     class:cut={p.lines !== undefined}
     style="color: var({TONE[p.tone ?? 'normal']}); {letters(TEXT[p.size ?? 'm'])}{p.lines === undefined ? '' : `; -webkit-line-clamp: ${p.lines}`}"
   >{textOf(node)}</p>
 {:else if node.tag === 'fp-heading'}
-  {@const level = ((node.props as TagProps<'fp-heading'>).level ?? 2) as 1 | 2 | 3}
-  <svelte:element this={`h${level + 1}`} class="phead" style={letters(HEAD[level])}>{textOf(node)}</svelte:element>
+  {@const p = node.props as TagProps<'fp-heading'>}
+  {@const level = (p.level ?? 2) as 1 | 2 | 3}
+  <svelte:element this={`h${level + 1}`} class="phead" class:grow={p.grow} style={letters(HEAD[level])}>{textOf(node)}</svelte:element>
 {:else if node.tag === 'fp-button'}
   {@const p = node.props as TagProps<'fp-button'>}
   {@const words = textOf(node)}
@@ -73,7 +76,7 @@
     data-tip={words ? undefined : p.label}
     onclick={press}
   >
-    {#if p.busy}{@render ring(16)}{:else if icon}<Glyph name={icon} size={16} />{/if}
+    {#if p.busy}{@render ring(16)}{:else if icon || p.glyph}<Glyph name={icon ?? 'grid'} size={16} path={p.glyph} />{/if}
     {#if words}<span class="pbutton-text">{words}</span>{/if}
   </button>
 {:else if node.tag === 'fp-input'}
@@ -119,6 +122,8 @@
   <div class="pspinner" role="status">{@render ring(18)}{#if p.label}<span>{p.label}</span>{/if}</div>
 {:else if node.tag === 'fp-divider'}
   <div class="pdivider" role="separator"></div>
+{:else if node.tag === 'fp-code'}
+  <Code {node} />
 {:else if node.tag === 'fp-shelf'}
   <Shelf {node} {surface} />
 {:else if node.tag === 'fp-grid' || node.tag === 'fp-list'}
@@ -180,6 +185,13 @@
 
   .prow {
     flex-wrap: wrap;
+  }
+
+  /* What takes the rest of a row: a button beside a long line rather than under it, until less than a
+     short line is left. Only a row's child grows; elsewhere it is what it was. */
+  :global(.prow) > .grow {
+    flex: 1 1 240px;
+    max-width: none;
   }
 
   .ptext {

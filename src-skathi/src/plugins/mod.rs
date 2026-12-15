@@ -483,11 +483,13 @@ impl Store {
         })
     }
 
-    /// The viewer's answer about a permission the plugin marked optional.
+    /// The viewer's answer about a permission the plugin marked optional: in the settings, or on the
+    /// sheet they installed it with, when it is still off. Of approved files, on or off.
     pub fn set_permission(&self, id: &str, permission: Permission, on: bool) -> Result<(), String> {
         let package = self.package(id, self.state()?.plugins.get(id))?;
         self.change(|s| {
-            let record = allowed(s, id, None)?;
+            nothing_left(s, id)?;
+            let record = s.plugins.get(id).filter(|r| !r.approved.is_empty()).ok_or_else(|| format!("the plugin {id} is not approved"))?;
             if record.dev().is_none() && package.hash() != record.approved {
                 return Err("the plugin's files changed since they were approved".into());
             }
@@ -925,7 +927,7 @@ mod tests {
     fn an_optional_permission_waits_for_the_viewer() {
         let (store, dir) = store("optional");
         let id = "org.example.optional";
-        running(&store, &dir, id, false, r#"[{"name":"storage"},{"name":"secrets","optional":true}]"#);
+        let hash = running(&store, &dir, id, false, r#"[{"name":"storage"},{"name":"secrets","optional":true}]"#);
         assert!(store.secret_set(id, "token", "x").is_err());
         store.set_permission(id, Permission::Secrets, true).unwrap();
         store.secret_set(id, "token", "x").unwrap();
@@ -934,6 +936,10 @@ mod tests {
         assert!(store.secret_get(id, "token").is_err());
         assert!(store.set_permission(id, Permission::Storage, false).is_err(), "a required one is not switched");
         assert!(store.set_permission(id, Permission::Playback, true).is_err(), "nor one it never named");
+        // Given on the sheet of its installation, while it is still off.
+        store.set_enabled(id, false, &hash).unwrap();
+        store.set_permission(id, Permission::Secrets, true).unwrap();
+        assert!(store.list().unwrap()[0].permissions.iter().all(|p| p.granted));
         let _ = std::fs::remove_dir_all(dir);
     }
 

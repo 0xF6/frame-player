@@ -43,7 +43,7 @@ export const PURE_MODULES = [
   'skathi:units',
 ] as const;
 
-export type PlayerCall = 'open' | 'toast' | 'catalogOpen' | 'requestOrigin' | 'openExternal' | 'log';
+export type PlayerCall = 'open' | 'capabilities' | 'toast' | 'catalogOpen' | 'requestOrigin' | 'openExternal' | 'log';
 
 export interface Grants {
   level: Level;
@@ -67,6 +67,33 @@ export const asGranted = (record: Pick<PluginRecord, 'manifest' | 'refused'>): M
   const net = !refused.includes('net');
   return { ...manifest, hosts: net ? manifest.hosts : [], userHosts: net && manifest.userHosts, permissions: manifest.permissions.filter((p) => !refused.includes(p.name)) };
 };
+
+/** Where the viewer's switches stand for the optional permissions a consent sheet shows, by name. */
+export type Choice = Partial<Record<Permission, boolean>>;
+
+/**
+ * Where the switch of each optional permission starts on a consent sheet: what the viewer gave the plugin
+ * (`was`, the record as it stands) stays given, and what it did not have, or asks for the first time, is off.
+ */
+export function sheetChoice(manifest: Manifest, was: Pick<PluginRecord, 'manifest' | 'refused'> | null): Choice {
+  const choice: Choice = {};
+  for (const p of manifest.permissions) if (p.optional) choice[p.name] = !!was && may(was, p.name);
+  return choice;
+}
+
+/**
+ * What the host is told after an approval for the record to hold the sheet's choice, each as the settings'
+ * switch tells it: `[permission, on]` for every optional permission of the record whose switch stands
+ * otherwise than the record does. A permission the sheet did not show, or that is not optional, is left as it is.
+ */
+export function choiceChanges(record: Pick<PluginRecord, 'manifest' | 'refused'>, choice: Choice): [Permission, boolean][] {
+  const out: [Permission, boolean][] = [];
+  for (const p of record.manifest.permissions) {
+    const on = Object.hasOwn(choice, p.name) ? choice[p.name] : undefined;
+    if (p.optional && typeof on === 'boolean' && on !== may(record, p.name)) out.push([p.name, on]);
+  }
+  return out;
+}
 
 /** The pattern of a declared host: https (a developer's own server also http), its own port, any path. */
 export function hostPattern(host: string): string {
@@ -106,7 +133,8 @@ export function pinsOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refu
 
 function playerCalls(manifest: Manifest): PlayerCall[] {
   const calls: PlayerCall[] = [];
-  if (has(manifest, 'player.open')) calls.push('open');
+  // What it plays directly is asked on the way to opening a film, and is no news to a plugin that may open one.
+  if (has(manifest, 'player.open')) calls.push('open', 'capabilities');
   if (has(manifest, 'toast')) calls.push('toast');
   if (has(manifest, 'catalog.open')) calls.push('catalogOpen');
   if (manifest.userHosts) calls.push('requestOrigin');

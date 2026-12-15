@@ -26,6 +26,10 @@ export const SCHEMA = {
    "narrow": {
     "type": "bool",
     "doc": "No wider than a comfortable line of text or a form."
+   },
+   "grow": {
+    "type": "bool",
+    "doc": "In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left."
    }
   },
   "events": {},
@@ -102,6 +106,10 @@ export const SCHEMA = {
     "max": 20,
     "int": true,
     "doc": "Cut after this many lines."
+   },
+   "grow": {
+    "type": "bool",
+    "doc": "In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left."
    }
   },
   "events": {},
@@ -116,6 +124,10 @@ export const SCHEMA = {
     "max": 3,
     "int": true,
     "doc": "1 is the largest; 2 unless said."
+   },
+   "grow": {
+    "type": "bool",
+    "doc": "In an `fp-row`: takes the width its neighbours leave, so a button stands beside a long line; it goes under them only when less than a short line is left."
    }
   },
   "events": {},
@@ -161,6 +173,10 @@ export const SCHEMA = {
      "warn"
     ],
     "doc": "An icon of the player before the text."
+   },
+   "glyph": {
+    "type": "glyph",
+    "doc": "The plugin’s own line icon in the place of `icon`: the path data of a drawing in a 24 by 24 box, as the manifest’s `glyph`."
    },
    "label": {
     "type": "string",
@@ -432,6 +448,26 @@ export const SCHEMA = {
   "events": {},
   "children": "none"
  },
+ "fp-code": {
+  "doc": "A short code shown large, to be typed elsewhere: a sign-in or pairing code. The player draws a Copy button beside it, which copies exactly the code when the viewer presses it; the plugin itself never reaches the clipboard.",
+  "props": {
+   "value": {
+    "type": "string",
+    "max": 64,
+    "line": true,
+    "required": true,
+    "doc": "The code. One line: a value with a line break or a tab is not drawn."
+   },
+   "label": {
+    "type": "string",
+    "max": 200,
+    "required": true,
+    "doc": "What the code is for, over it and for a screen reader."
+   }
+  },
+  "events": {},
+  "children": "none"
+ },
  "fp-tabs": {
   "doc": "A row of tabs. The plugin draws what belongs to the chosen one, inside the tag or under it.",
   "props": {
@@ -557,6 +593,18 @@ export const SCHEMA = {
     ],
     "doc": "The shape of their pictures; `wide` unless said."
    },
+   "size": {
+    "type": "enum",
+    "of": [
+     "m",
+     "l"
+    ],
+    "doc": "`l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said."
+   },
+   "numbered": {
+    "type": "bool",
+    "doc": "Each row’s place in the list, from 1, left of its picture."
+   },
    "busy": {
     "type": "bool",
     "doc": "More is on its way: placeholders after the last card. `onend` comes all the same."
@@ -589,7 +637,7 @@ export const SCHEMA = {
    "text": {
     "type": "string",
     "max": 600,
-    "doc": "In a list: two more lines of description."
+    "doc": "In a list: two more lines of description. Its line breaks are kept."
    },
    "image": {
     "type": "image",
@@ -599,6 +647,30 @@ export const SCHEMA = {
     "type": "string",
     "max": 24,
     "doc": "A few letters over the picture’s corner."
+   },
+   "corner": {
+    "type": "string",
+    "max": 12,
+    "line": true,
+    "doc": "A value over the picture’s other top corner, opposite `badge`: a rating."
+   },
+   "cornertone": {
+    "type": "enum",
+    "of": [
+     "normal",
+     "muted",
+     "accent",
+     "ok",
+     "warn",
+     "error"
+    ],
+    "doc": "The colour of `corner`, by meaning; `normal` unless said."
+   },
+   "marks": {
+    "type": "marks",
+    "max": 4,
+    "each": 24,
+    "doc": "A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size=\"l\"`) a line of their own."
    },
    "progress": {
     "type": "number",
@@ -765,4 +837,8 @@ export const LIMITS = {
  "stringUnits": 32768,
  "textUnits": 4194304,
  "batchBytes": 2097152
+};
+export const GLYPH = {
+ "max": 2048,
+ "pattern": "^ *[Mm][0-9 .,+eEMmLlHhVvCcSsQqTtAaZz-]*$"
 };

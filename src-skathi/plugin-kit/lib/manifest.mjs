@@ -2,6 +2,7 @@
 // `package.rs`), with the mistakes an author makes before anybody installs the package on top.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { GLYPH } from '../generated/schema.js';
 
 export const API = 1;
 export const PERMISSIONS = {
@@ -9,7 +10,7 @@ export const PERMISSIONS = {
   storage: 'storage.get, set, remove, all',
   'storage.synced': 'the same of storage.synced',
   secrets: 'secrets.get, set, remove',
-  'player.open': 'player.open',
+  'player.open': 'player.open, player.capabilities',
   playback: 'the playback export hears what is watched',
   'catalog.open': 'catalog.open',
   toast: 'toast',
@@ -66,7 +67,7 @@ export function checkManifest(m, { dev = false } = {}) {
   if (m.api !== API) bad(`"api" must be ${API}`);
   text(m.author, '"author"', 80, false);
   text(m.description, '"description"', 300, false);
-  if (m.glyph !== undefined && !(isText(m.glyph) && m.glyph.length <= 2048 && /^\s*[Mm][0-9 .,\-+eEMmLlHhVvCcSsQqTtAaZz]*$/.test(m.glyph))) {
+  if (m.glyph !== undefined && !(isText(m.glyph) && m.glyph.length <= GLYPH.max && new RegExp(GLYPH.pattern).test(m.glyph))) {
     bad('"glyph" must be the path data of a line drawing in a 24 by 24 box, beginning with M');
   }
   const hosts = m.hosts ?? [];
