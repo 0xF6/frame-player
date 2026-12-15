@@ -15,5 +15,5 @@ run without a hand on it these are steps of `FPUI_GLASS_SEQ` (`app/src/dev/plugi
 
 What must come of every one of them: the player answers all the while, the plugin is stopped with a reason or
 its page says why it is not drawn, no other plugin's page or store changes, and nothing is said on port 47814.
-A loop over the host's own constructors (`loop-url`) does not end with its isolate at `vm`
-(argon-chat/skathi#443): the player gives the plugin up and starts it no more until it is restarted itself.
+Every loop, the ones over the host's own constructors (`loop-url`, `loop-request`) included, ends with its
+isolate at both levels (`timeout`), and every attack on memory with `memory`.

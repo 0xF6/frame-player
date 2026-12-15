@@ -15,8 +15,8 @@
  * - **No more at once than the engine has room for** (`AT_ONCE`): one more ends the one unheld
  *   longest, rather than failing to start.
  * - **One that ran out of time or memory at `vm` runs in a process of its own from then on**, for as
- *   long as the player runs: there the system ends it. One that outlives its own end at `vm` (a loop over
- *   host constructors, argon-chat/skathi#443) holds its partition, and is not started while it does (`stuck`).
+ *   long as the player runs: there the system ends it. One that outlives its own end at `vm` (as a loop over
+ *   host constructors did before argon-chat/skathi#443 was fixed) holds its partition, and is not started while it does (`stuck`).
  *
  * No runes and no host, like `session.ts`.
  */
