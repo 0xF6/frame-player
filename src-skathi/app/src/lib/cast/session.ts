@@ -300,36 +300,39 @@ export async function castCurrentFile(
     if (progressive) replaced = recordPrepared(castPath, hidden, true);
   }
 
-  // The remote takes over: local playback stands down but keeps the file, so
-  // tracks, chapters, duration and the storyboard keep feeding the UI and the
-  // handback is a seek rather than a reopen.
-  await setProperty('pause', true).catch(() => {});
-  if (!live(mine)) return false;
-  cast.state = 'loading';
-  cast.time = player.timePos;
-  session.loadStartedAt = Date.now();
-
+  // The queue's previous copy is this start's to let go once the television has the new one — and
+  // on every other way out too (a disconnect or a newer start while the load waited, a refusal):
+  // the record has moved on, and nothing else names it any more.
   try {
-    await castLoad({
-      path: castPath,
-      position: player.timePos,
-      title: hidden ? null : title,
-      hidden: copyIsPrivate(castPath, hidden),
-      hls: session.sessionHls,
-    });
-  } catch (e) {
-    console.warn('cast_load failed:', e);
-    if (live(mine) && !loadSuperseded(String(e))) {
-      await endCast({ osd: t('cast.err_load'), resumeLocal: true });
-      if (replaced) dropPrepared(replaced.path, replaced.hidden);
-    }
-    return false;
-  }
-  if (!live(mine)) return false;
-  if (replaced) dropPrepared(replaced.path, replaced.hidden);
+    // The remote takes over: local playback stands down but keeps the file, so
+    // tracks, chapters, duration and the storyboard keep feeding the UI and the
+    // handback is a seek rather than a reopen.
+    await setProperty('pause', true).catch(() => {});
+    if (!live(mine)) return false;
+    cast.state = 'loading';
+    cast.time = player.timePos;
+    session.loadStartedAt = Date.now();
 
-  startPoll();
-  return true;
+    try {
+      await castLoad({
+        path: castPath,
+        position: player.timePos,
+        title: hidden ? null : title,
+        hidden: copyIsPrivate(castPath, hidden),
+        hls: session.sessionHls,
+      });
+    } catch (e) {
+      console.warn('cast_load failed:', e);
+      if (live(mine) && !loadSuperseded(String(e))) await endCast({ osd: t('cast.err_load'), resumeLocal: true });
+      return false;
+    }
+    if (!live(mine)) return false;
+
+    startPoll();
+    return true;
+  } finally {
+    if (replaced) dropPrepared(replaced.path, replaced.hidden);
+  }
 }
 
 /// Bytes of lead the television gets before it is told to start.
@@ -724,9 +727,6 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
       await airplayOpen({ path: castPath, position: player.timePos, hidden: copyIsPrivate(castPath, hidden), anchor });
     }
     if (!live(mine)) return false;
-    // The queue's previous copy, replaced on the receiver by this one.
-    if (replaced) dropPrepared(replaced.path, replaced.hidden);
-    replaced = null;
     if (session.airplayHls) await airplaySelect(airplaySelection());
   } catch (e) {
     // A load that belongs to a session already replaced (or ended) says nothing and ends nothing:
@@ -735,8 +735,11 @@ export async function castOverAirPlay(anchor: Anchor | null, keep = false): Prom
     console.warn('airplay open failed:', e);
     const key = String(e) === 'picker_unavailable' ? 'cast.airplay_unavailable' : 'cast.err_load';
     await endCast({ osd: t(key), resumeLocal: true });
-    if (replaced) dropPrepared(replaced.path, replaced.hidden);
     return false;
+  } finally {
+    // The queue's previous copy: replaced on the receiver by this one, or — the session ended or
+    // moved on while it waited, the open was refused — named by nothing any more.
+    if (replaced) dropPrepared(replaced.path, replaced.hidden);
   }
   if (!live(mine) || !cast.active) return false;
   startPoll();
