@@ -25,12 +25,13 @@ const MAX_LOCALE = 256 * 1024;
 
 /**
  * What is wrong with `value` against `schema`, as lines: the part of JSON Schema the entry's schema
- * uses (type, required, properties, additionalProperties, enum, pattern, lengths, bounds, items), and
+ * uses (type, required, properties, additionalProperties, propertyNames, maxProperties, enum, pattern,
+ * lengths, bounds, items), and
  * nothing else, so that the schema cannot quietly say more than is checked.
  */
 export function schemaProblems(value, schema = SCHEMA, at = 'entry') {
   const out = [];
-  const known = new Set(['$schema', '$id', 'title', 'description', 'type', 'required', 'properties', 'additionalProperties', 'enum', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'items', 'minItems', 'maxItems']);
+  const known = new Set(['$schema', '$id', 'title', 'description', 'type', 'required', 'properties', 'additionalProperties', 'enum', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'items', 'minItems', 'maxItems', 'maxProperties', 'propertyNames']);
   for (const key of Object.keys(schema)) if (!known.has(key)) throw new Error(`the schema uses ${key}, which this checker does not know`);
   const type = schema.type;
   const kind = Array.isArray(value) ? 'array' : value === null ? 'null' : Number.isInteger(value) ? 'integer' : typeof value;
@@ -53,10 +54,13 @@ export function schemaProblems(value, schema = SCHEMA, at = 'entry') {
   }
   if (kind === 'object') {
     for (const key of schema.required ?? []) if (!Object.hasOwn(value, key)) out.push(`${at} has no ${key}`);
+    if (schema.maxProperties !== undefined && Object.keys(value).length > schema.maxProperties) out.push(`${at} has more than ${schema.maxProperties} keys`);
     for (const [key, v] of Object.entries(value)) {
+      if (schema.propertyNames) out.push(...schemaProblems(key, schema.propertyNames, `${at} key ${JSON.stringify(key)}`));
       const sub = schema.properties?.[key];
       if (sub) out.push(...schemaProblems(v, sub, `${at}.${key}`));
       else if (schema.additionalProperties === false) out.push(`${at} has ${key}, which an entry does not have`);
+      else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') out.push(...schemaProblems(v, schema.additionalProperties, `${at}.${key}`));
     }
   }
   return out;
@@ -170,18 +174,76 @@ export function contentHash(files) {
 }
 
 /** Where the entry and the package's own manifest disagree. */
-export function manifestProblems(entry, manifest) {
+export function manifestProblems(entry, manifest, files = {}) {
   const out = [];
   const permissions = (manifest.permissions ?? []).map((p) => (typeof p === 'string' ? p : p?.name));
   const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   if (manifest.id !== entry.id) out.push(`the package is ${manifest.id}, the entry ${entry.id}`);
   if (manifest.version !== entry.version) out.push(`the package is version ${manifest.version}, the entry ${entry.version}`);
   if ((manifest.api ?? 1) !== entry.api) out.push(`the package is for API ${manifest.api}, the entry says ${entry.api}`);
-  if (manifest.name !== entry.name) out.push(`the package is called ${JSON.stringify(manifest.name)}, the entry ${JSON.stringify(entry.name)}`);
   if (!same(manifest.hosts ?? [], entry.hosts)) out.push(`the package's hosts are ${JSON.stringify(manifest.hosts ?? [])}, the entry's ${JSON.stringify(entry.hosts)}`);
   if (!!manifest.userHosts !== entry.userHosts) out.push(`the package's userHosts is ${!!manifest.userHosts}, the entry's ${entry.userHosts}`);
   if (!same(permissions, entry.permissions)) out.push(`the package asks for ${JSON.stringify(permissions)}, the entry lists ${JSON.stringify(entry.permissions)}`);
+  // The card the player shows before anything is downloaded is these fields: they are the package's own.
+  const card = cardOf(manifest, files);
+  for (const key of CARD) {
+    if (JSON.stringify(card[key]) !== JSON.stringify(entry[key])) {
+      out.push(`\`${key}\` is not the package's: it is ${card[key] === undefined ? 'absent there' : JSON.stringify(card[key])} (\`check.mjs --fill\` writes it)`);
+    }
+  }
   return out;
+}
+
+/** The fields of an entry taken from its package's words, which the first question of a link shows. */
+export const CARD = ['name', 'names', 'description', 'author', 'glyph'];
+
+/** A manifest's glyph as the page draws it: path data, nothing else (`manifest.ts` `GLYPH`). */
+const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
+const line = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
+
+/**
+ * What a package says of itself in each of its languages, as the player reads it (`words.ts`): a text of
+ * the manifest is a key of the package's locales or the words themselves, `manifest.name` and
+ * `manifest.description` in a locale win, and English stands for a language that lacks one. `names`
+ * and `description` are by language, a language listed only where its words differ from English.
+ */
+export function cardOf(manifest, files = {}) {
+  const locales = {};
+  for (const [path, bytes] of Object.entries(files)) {
+    const lang = localeOf(path);
+    if (!lang) continue;
+    try {
+      const words = JSON.parse(Buffer.from(bytes).toString('utf8'));
+      if (words && typeof words === 'object' && !Array.isArray(words)) locales[lang] = words;
+    } catch {
+      // A locale that does not parse is the player's to refuse; here it has no words.
+    }
+  }
+  const own = (o, k) => (o && typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === 'string' ? o[k] : undefined);
+  const word = (lang, key, text, max) => {
+    const strings = { ...(locales.en ?? {}), ...(locales[lang] ?? {}) };
+    return line(own(strings, key) ?? own(strings, text) ?? text ?? '', max);
+  };
+  const byLanguage = (key, text, max) => {
+    const en = word('en', key, text, max);
+    const out = en ? { en } : {};
+    for (const lang of Object.keys(locales).sort()) {
+      const w = word(lang, key, text, max);
+      if (lang !== 'en' && w && w !== en) out[lang] = w;
+    }
+    return Object.keys(out).length ? out : undefined;
+  };
+  const names = byLanguage('manifest.name', manifest.name, 60);
+  const description = byLanguage('manifest.description', manifest.description, 300);
+  const author = line(manifest.author, 80) || undefined;
+  const glyph = typeof manifest.glyph === 'string' && manifest.glyph.length <= 2000 && GLYPH.test(manifest.glyph) ? manifest.glyph : undefined;
+  return {
+    name: names?.en || manifest.id,
+    names: names && Object.keys(names).length > 1 ? names : undefined,
+    description,
+    author,
+    glyph,
+  };
 }
 
 // ---- What a reviewer reads ----

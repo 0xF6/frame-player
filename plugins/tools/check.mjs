@@ -3,6 +3,7 @@
 //
 //   node plugins/tools/check.mjs plugins/org.example.shelf.json      # an author, before opening the PR
 //   node plugins/tools/check.mjs --changed BASE_SHA                   # CI: every entry the PR adds or changes
+//   node plugins/tools/check.mjs --fill plugins/org.example.shelf.json  # writes what the entry takes from its package
 //
 // For each entry: its schema and file name; then the package is downloaded (HTTPS at every hop, at most
 // 16 MiB), its size and the player's hash of its files compared, its plugin.json compared with the
@@ -20,7 +21,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { MAX_PACKAGE, commentFor, entryProblems, manifestProblems, readPackage } from './catalog.mjs';
+import { CARD, MAX_PACKAGE, cardOf, commentFor, entryProblems, manifestProblems, readPackage } from './catalog.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const APPROVED = 'plugin-approved';
@@ -28,7 +29,7 @@ const MAX_HOPS = 5;
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { changed: { type: 'string' }, comment: { type: 'string' }, 'no-rebuild': { type: 'boolean' } },
+  options: { changed: { type: 'string' }, comment: { type: 'string' }, 'no-rebuild': { type: 'boolean' }, fill: { type: 'boolean' } },
 });
 
 const git = (args, opts = {}) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
@@ -182,7 +183,7 @@ async function checkEntry(path, base, work) {
     if (bytes.length !== entry.size) problems.push(`the package is ${bytes.length} bytes, the entry says ${entry.size}`);
     const pack = readPackage(bytes);
     if (pack.hash !== entry.hash) problems.push(`the package's files hash to ${pack.hash}, the entry says ${entry.hash}`);
-    problems.push(...manifestProblems(entry, pack.manifest));
+    problems.push(...manifestProblems(entry, pack.manifest, pack.files));
   } catch (e) {
     problems.push(`the package: ${e.message}`);
   }
@@ -201,7 +202,33 @@ async function checkEntry(path, base, work) {
   return { entry, was, problems, notes };
 }
 
+/**
+ * `--fill`: the entry's fields that are its package's — the version, the API, the hosts and
+ * permissions, the size, the hash and the card's words — written from the package at `package`, so an
+ * author does not copy them by hand. What only a person can say (the summary, the category, what the
+ * source is, the release's tag and commit) is left as it is.
+ */
+async function fill(path) {
+  const entry = JSON.parse(readFileSync(path, 'utf8'));
+  const bytes = await download(entry.package, MAX_PACKAGE);
+  const pack = readPackage(bytes);
+  const m = pack.manifest;
+  const card = cardOf(m, pack.files);
+  const out = { ...entry, version: m.version, api: m.api ?? 1, size: bytes.length, hash: pack.hash, hosts: m.hosts ?? [], userHosts: !!m.userHosts };
+  out.permissions = (m.permissions ?? []).map((p) => (typeof p === 'string' ? p : p?.name));
+  for (const key of CARD) {
+    if (card[key] === undefined) delete out[key];
+    else out[key] = card[key];
+  }
+  writeFileSync(path, `${JSON.stringify(out, null, 2)}\n`);
+  console.log(`${path}: written from ${entry.package}`);
+}
+
 async function main() {
+  if (values.fill) {
+    for (const path of positionals) await fill(resolve(path));
+    return;
+  }
   let paths = positionals;
   const base = values.changed ?? null;
   if (base) {

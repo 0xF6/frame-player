@@ -10,6 +10,8 @@
   /// server, and a keystroke meant for something else must not give that.
   import Dialog from '$lib/components/Dialog.svelte';
   import ConsentLines from '$lib/components/plugins/ConsentLines.svelte';
+  import PluginCard from '$lib/components/plugins/PluginCard.svelte';
+  import { cardOfPackage } from '$lib/plugins/card';
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { APP_NAME } from '$lib/app-name';
   import { locale, t } from '$lib/i18n.svelte';
@@ -45,6 +47,9 @@
   /// Where a downloaded package came from. "From the catalog" is the host's word that these files are in
   /// the signed index (`plugins/fetch.rs`), never the link's.
   const downloaded = $derived(ask.kind === 'install' ? (ask.downloaded ?? null) : null);
+  /// The same card a catalog link's first question showed, now from the package's own manifest; the
+  /// catalog's category and picture only for the files the signed index names.
+  const card = $derived(ask.kind === 'install' ? cardOfPackage(pack, locale(), downloaded?.catalog ? (downloaded.from ?? null) : null) : null);
   const yes = $derived(
     t(ask.kind === 'origin' ? 'plugin.ask_allow' : ask.kind === 'enable' ? 'plugin.ask_enable' : was ? 'plugin.ask_update' : 'plugin.ask_install'),
   );
@@ -58,19 +63,16 @@
       <div class="note wait"><Glyph name="warn" />{t('plugin.ask_origin_http')}</div>
     {/if}
   {:else}
+    {#if card}
+      <!-- Its servers are in the lines below, with what each permission is for. -->
+      <PluginCard {card} hosts={false} badge={downloaded ? (downloaded.catalog ? 'catalog' : 'link') : null} host={downloaded ? hostOf(downloaded.url) : ''} />
+    {/if}
     <div class="ask-facts">
-      <span>{was ? t('plugin.ask_versions', { from: was.manifest.version, to: manifest.version }) : t('plugin.version', { version: manifest.version })}</span>
-      {#if manifest.author}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
+      {#if was}<span>{t('plugin.ask_versions', { from: was.manifest.version, to: manifest.version })}</span>{:else if !card}<span>{t('plugin.version', { version: manifest.version })}</span>{/if}
+      {#if manifest.author && !card}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
       <span data-selectable>{manifest.id}</span>
     </div>
-    {#if downloaded}
-      {#if downloaded.catalog}
-        <div class="note ok ask-from"><Glyph name="check" />{t('plugin.from_catalog', { app: APP_NAME })}</div>
-      {:else}
-        <div class="note wait ask-from"><Glyph name="warn" /><span>{t('plugin.from_link', { host: hostOf(downloaded.url) })}</span></div>
-      {/if}
-      <div class="ask-url" data-selectable>{downloaded.url}</div>
-    {/if}
+    {#if downloaded}<div class="ask-url" data-selectable>{downloaded.url}</div>{/if}
     <div class="ask-body">{t('plugin.ask_code', { app: APP_NAME })}</div>
     {#if moved}<div class="note wait"><Glyph name="warn" />{t('plugin.ask_moved', { from: moved })}</div>{/if}
     {#if change}
@@ -142,10 +144,6 @@
     color: var(--fg);
     font-size: 14px;
     overflow-wrap: anywhere;
-  }
-
-  .ask-from {
-    margin-bottom: 4px;
   }
 
   .ask-url {

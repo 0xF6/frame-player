@@ -50,6 +50,11 @@ jobs:
       - name: Type check
         run: bun run typecheck
 
+      # The plugin catalog's author pictures, fetched from GitHub once per build and published beside
+      # the index with their hashes in it, so a player asks nobody but the site before a press.
+      - name: Plugin catalog pictures
+        run: node scripts/plugin-avatars.mjs
+
       - name: Build
         env:
           # A preview build asks search engines to stay away (astro.config.ts);

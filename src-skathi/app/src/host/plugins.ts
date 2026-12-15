@@ -55,6 +55,8 @@ export const installPlugin = (path: string, hash: string): Promise<PluginInfo> =
 export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => ask('fetchLink', (h) => h.fetchLink(url, hash));
 /** The same for an entry of the signed catalog index: its address, size and hash are the index's. */
 export const fetchCatalogPlugin = (id: string): Promise<PluginFetched> => ask('fetchCatalog', (h) => h.fetchCatalog(id));
+/** What the signed catalog index says of a plugin, for a catalog link's first question; nothing is downloaded but from the site. */
+export const catalogCard = (id: string): Promise<unknown> => ask('catalogCard', (h) => h.catalogCard(id));
 /** Installs the download whose sheet the viewer confirmed (`hash`). A new one is off. */
 export const installFetchedPlugin = (ticket: string, hash: string): Promise<PluginInfo> => ask('installFetched', (h) => h.installFetched(ticket, hash));
 export const forgetFetchedPlugin = (ticket: string): Promise<void> => ask('forgetFetched', (h) => h.forgetFetched(ticket));

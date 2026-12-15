@@ -34,7 +34,8 @@
       "!/*.png",
       "!/*.svg",
       "!/plugins/index.json",
-      "!/plugins/index.json.sig"
+      "!/plugins/index.json.sig",
+      "!/plugins/avatars/*"
     ]
   },
   "routes": [{ "pattern": "frameplayer.app", "custom_domain": true }],

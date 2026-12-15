@@ -214,7 +214,7 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     let (url, hash, size, catalog_id) = match &ask {
         Ask::Link { url, hash } => (url.clone(), parse_hash(hash).ok_or("the link carries no hash of the plugin, or not one this player reads")?, None, None),
         Ask::Catalog { id } => {
-            let entry = index::entry(id).await?.ok_or_else(|| format!("the catalog has no plugin {id}"))?;
+            let entry = index::entry(id).await?.ok_or_else(|| format!("the plugin catalog does not list {id}"))?;
             let hash = parse_hash(&entry.hash).ok_or("the catalog's entry has no hash this player reads")?;
             (entry.package.clone(), hash, Some(entry.size), Some(entry.id.clone()))
         }

@@ -21,12 +21,15 @@ import { openSettingsAt } from '$lib/overlays.svelte';
 import { invite, type PluginLink } from '$lib/sync/link.svelte';
 
 import { LinkLimit } from './link-limit';
-import { askAboutLink, installFromLink, installPlugin, plugins, refreshPlugins, tellAboutLink, type Installed } from './runtime.svelte';
+import type { PluginCard } from './card';
+import { askAboutLink, catalogCardOf, installFromLink, installPlugin, plugins, refreshPlugins, tellAboutLink, type Installed } from './runtime.svelte';
 
 class LinkInstall {
   /// While a link's package is being downloaded: the host it comes from ('' for the catalog). The
   /// page shows it until the sheet is up.
   fetching = $state<string | null>(null);
+  /// While a catalog link's card is read from the signed index, before its question.
+  reading = $state(false);
   /// A `.fpplugin` the system handed the player (a double-click, Open With, a drop), waiting for the
   /// page: at a cold start it arrives before plugins are read.
   file = $state<string | null>(null);
@@ -36,7 +39,7 @@ export const linkInstall = new LinkInstall();
 
 const limit = new LinkLimit();
 
-/** The host of an address, for the question; the address itself is shown beside it. */
+/** The host of an address: all a `?url=` question says of where the plugin comes from. */
 export function hostOf(url: string): string {
   try {
     return new URL(url).host;
@@ -47,14 +50,31 @@ export function hostOf(url: string): string {
 
 /** Puts a link's questions, or drops the link (see the top of this file). */
 export async function offerPluginLink(link: PluginLink): Promise<void> {
-  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null) return;
+  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
   if (!limit.take()) return;
   let declined = true;
   try {
-    if (!(await askAboutLink(link))) return;
+    let card: PluginCard | null = null;
+    if (link.kind === 'catalog') {
+      let failure: string | null = null;
+      linkInstall.reading = true;
+      try {
+        card = await catalogCardOf(link.id);
+      } catch (e) {
+        failure = e instanceof Error ? e.message : String(e);
+      } finally {
+        linkInstall.reading = false;
+      }
+      if (failure !== null) {
+        declined = false;
+        await tellAboutLink(failure);
+        return;
+      }
+    }
+    if (!(await askAboutLink(link, card))) return;
     if (!plugins.loaded) await refreshPlugins();
     linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
-    const ended = await installFromLink(link);
+    const ended = await installFromLink(link, card);
     linkInstall.fetching = null;
     if (ended === 'failed') {
       declined = false;
@@ -100,7 +120,7 @@ export function takePluginFile(): void {
   const path = linkInstall.file;
   if (!path) return;
   linkInstall.file = null;
-  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null) return;
+  if (!plugins.available || plugins.ask || plugins.busy || linkInstall.fetching !== null || linkInstall.reading) return;
   void installPlugin(path).then(async (ended) => {
     if (ended === 'failed' && plugins.error) await tellAboutLink(plugins.error);
     afterwards(ended);

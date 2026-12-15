@@ -22,7 +22,7 @@ const DEV_HOST = new RegExp(`^(http://)?(\\*\\.)?((?:${LABEL}\\.)*${LABEL})(?::0
 /** Names of a network's own, not the world's: the host refuses the same ones (`manifest.rs`). */
 const PRIVATE = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);
 /** Path data and nothing else: letters of the commands, numbers, separators. */
-const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
+export const GLYPH = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+-]+$/;
 
 /** The manifest cannot be used, and why, in words for the plugin's author. */
 export class ManifestError extends Error {}

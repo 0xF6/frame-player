@@ -399,6 +399,20 @@ declare module 'native:plugins' {
     | { kind: 'dev'; path: string }
     | { kind: 'link'; url: string }
     | { kind: 'catalog'; url: string };
+  /** An entry of the signed catalog index as the first question of a link shows it (`plugins/index.rs` `card`). */
+  interface CatalogCard {
+    id: string;
+    version: string;
+    name: string;
+    names: Record<string, string>;
+    description: Record<string, string>;
+    author: string | null;
+    glyph: string | null;
+    category: string | null;
+    hosts: string[];
+    userHosts: boolean;
+    avatar: { mime: string; data: string } | null;
+  }
   /** A package downloaded for a plugin link and looked at, not installed (`plugins::fetch::Fetched`). */
   interface Fetched {
     ticket: string;
@@ -448,6 +462,8 @@ declare module 'native:plugins' {
   export function fetchLink(url: string, hash: string): Promise<Fetched>;
   /** The same for an entry of the signed catalog index. */
   export function fetchCatalog(id: string): Promise<Fetched>;
+  /** What the signed catalog index says of `id`, and its author's picture from beside the index (`{mime, data}`, base64): the first question of a catalog link. Nothing but the site is asked. */
+  export function catalogCard(id: string): Promise<CatalogCard>;
   /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. */
   export function installFetched(ticket: string, hash: string): Promise<Info>;
   /** The viewer said no: the download is deleted. */

@@ -102,6 +102,10 @@ const host: PluginHost = {
   devFolder: async () => structuredClone(next),
   fetchLink: async (url) => ({ ticket: 't-link', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
   fetchCatalog: async () => ({ ticket: 't-catalog', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: 'https://plugins.example.com/shelf-2.0.0.fpplugin' }),
+  catalogCard: async (id) => ({
+    id, version: '2.0.0', name: 'Shelf', names: { ru: 'Полка' }, description: { en: 'Films from home.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z',
+    category: 'own-server', hosts: ['media.example.org'], userHosts: true, avatar: { mime: 'image/webp', data: 'UklGRg==' },
+  }),
   installFetched: (_, hash) => host.install('', hash),
   forgetFetched: async (ticket) => void forgotten.push(ticket),
 };
@@ -439,7 +443,8 @@ describe('a plugin link', () => {
     const fetch = vi.spyOn(host, 'fetchLink');
     const work = offerPluginLink({ kind: 'url', url, hash });
     await settle();
-    expect(plugins.ask).toEqual({ kind: 'link', link: { kind: 'url', url, hash } });
+    // A link's own address says nothing of what it is: no card before the press.
+    expect(plugins.ask).toEqual({ kind: 'link', link: { kind: 'url', url, hash }, card: null });
     expect(fetch).not.toHaveBeenCalled();
     answerPluginAsk(true);
     await settle();
@@ -455,12 +460,17 @@ describe('a plugin link', () => {
   });
 
   it('is the catalog’s only by the host’s word, and a no lets the download go', async () => {
+    const fetch = vi.spyOn(host, 'fetchCatalog');
     const work = offerPluginLink({ kind: 'catalog', id: ID });
     await settle();
-    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog', id: ID } });
+    // The card is the signed index's, read before the question; nothing is downloaded yet.
+    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog', id: ID }, card: { id: ID, name: 'Полка', category: 'own-server', userHosts: true } });
+    expect(fetch).not.toHaveBeenCalled();
     answerPluginAsk(true);
     await settle();
-    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true } });
+    // The sheet keeps the index's category and picture for the files the index names.
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true, from: { category: 'own-server', avatar: { mime: 'image/webp' } } } });
+    fetch.mockRestore();
     answerPluginAsk(false);
     await work;
     expect(forgotten).toEqual(['t-catalog']);
@@ -482,6 +492,17 @@ describe('a plugin link', () => {
     expect(plugins.ask?.kind).toBe('link');
     answerPluginAsk(false);
     await later;
+  });
+
+  it('says why when the catalog cannot be read, and asks nothing', async () => {
+    const card = vi.spyOn(host, 'catalogCard').mockRejectedValueOnce(new Error('the plugin catalog cannot be read: frameplayer.app answered 404'));
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    expect(plugins.ask).toEqual({ kind: 'notice', message: 'the plugin catalog cannot be read: frameplayer.app answered 404' });
+    answerPluginAsk(false);
+    await work;
+    expect(linkInstall.reading).toBe(false);
+    card.mockRestore();
   });
 
   it('says why when the host refused the download', async () => {

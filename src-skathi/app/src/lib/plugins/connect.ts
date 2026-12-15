@@ -1,7 +1,7 @@
 /** Hands the plugin system what it stands on (`seam.ts`). Imported once, by the page. */
 import { createIsolate, pluginLevelSupport } from '$host/isolator';
 import {
-  blankPluginLog, devPluginFolder, fetchCatalogPlugin, fetchPluginLink, forgetFetchedPlugin, grantPluginOrigin, inspectPlugin, installFetchedPlugin,
+  blankPluginLog, catalogCard, devPluginFolder, fetchCatalogPlugin, fetchPluginLink, forgetFetchedPlugin, grantPluginOrigin, inspectPlugin, installFetchedPlugin,
   installPlugin, listPlugins, pluginCode, pluginFilmCookies, pluginFilmProxy, pluginPictures, pluginRefusals, removePlugin,
   revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission, type PluginFetched,
 } from '$host/plugins';
@@ -51,6 +51,7 @@ export function connect(): void {
       devFolder: async (path) => recordOf(await devPluginFolder(path)),
       fetchLink: async (url, hash) => fetchedOf(await fetchPluginLink(url, hash)),
       fetchCatalog: async (id) => fetchedOf(await fetchCatalogPlugin(id)),
+      catalogCard,
       installFetched: async (ticket, hash) => recordOf(await installFetchedPlugin(ticket, hash)),
       forgetFetched: forgetFetchedPlugin,
     },

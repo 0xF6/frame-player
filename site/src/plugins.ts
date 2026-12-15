@@ -33,6 +33,10 @@ const ENTRY = z
     hash: z.string().regex(/^sha256:[0-9a-f]{64}$/),
     hosts: z.array(z.string()),
     userHosts: z.boolean(),
+    names: z.record(z.string()).optional(),
+    description: z.record(z.string()).optional(),
+    author: z.string().optional(),
+    glyph: z.string().optional(),
     permissions: z.array(z.enum(['net', 'storage', 'storage.synced', 'secrets', 'player.open', 'playback', 'catalog.open', 'toast', 'image'])),
   })
   .passthrough()

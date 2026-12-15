@@ -9,6 +9,7 @@ paths:
   - "src-skathi/app/src/lib/components/PluginAskDialog.svelte"
   - "src-skathi/app/src/lib/components/settings/PluginsTab.svelte"
   - "src-skathi/app/src/lib/components/PluginLinkDialog.svelte"
+  - "site/scripts/plugin-avatars.mjs"
   - "src-skathi/plugin-index-keys.txt"
   - "src-skathi/scripts/plugin-index.mjs"
   - "plugins/**"
@@ -33,7 +34,7 @@ its rules one paragraph each, and the commands that exercise it.
 | `app/src/lib/plugins/{seam,connect,host-shape}.ts` | What is handed over at start: the host, the isolator, the drawing |
 | `app/src/lib/plugins/ui/`, `src-skathi/plugin-kit/` | The drawing of a plugin's interface, and the kit its author writes with |
 | `app/src/lib/components/plugins/`, `PluginAskDialog.svelte`, `settings/PluginsTab.svelte` | The section's sheet, the consent sheet, the settings |
-| `src/plugins/{fetch,index}.rs`, `app/src/lib/plugins/{link-install.svelte,link-limit}.ts`, `PluginLinkDialog.svelte`, `PluginFetching.svelte` | A package by link or from the catalog: the download, the signed index, the question before it |
+| `src/plugins/{fetch,index}.rs`, `app/src/lib/plugins/{link-install.svelte,link-limit,card}.ts`, `PluginLinkDialog.svelte`, `PluginFetching.svelte`, `plugins/PluginCard.svelte` | A package by link or from the catalog: the download, the signed index, the question before it |
 | `plugins/` (repository root), `site/src/{plugins.ts,views/Plugin*.astro}`, `.github/workflows/plugins*.yml` | The catalog: one entry per plugin, its check, its pages and index; the policy is `plugins/README.md` |
 
 ## Rules
@@ -64,6 +65,7 @@ its rules one paragraph each, and the commands that exercise it.
 - **Plugins run in the player's first window only.** An additional window is a process of its own, and two would write one partition (`plugins.available`). → [v2-plugins](../../docs/rules/v2-plugins.md)
 - **On Windows a file somebody else is reading cannot be replaced or removed, and nothing is lost for it.** The plugins folder is touched only through `plugins/disk.rs` (half a second of tries, a package moved aside whole); a state that cannot be read is an error and never an empty one; a removed plugin's partition that is held keeps its id from the next one. → [v2-plugins](../../docs/rules/v2-plugins.md)
 - **A plugin comes to the player three ways, and every one ends at the same sheet.** A file (`.fpplugin`, the player's own file type on both systems: `file-types.json` group `plugin`, rank Owner, an exported UTI on macOS, `file_types.rs` SCHEME `3`), a link `frameplayer2://plugin/install?url=<https>&hash=sha256:<hex>`, or the catalog's `?catalog=<id>` (`pluginLinkFrom`, `link.svelte.ts`). A link fetches nothing until the viewer presses: it raises a question (`offerPluginLink`, `link-install.svelte.ts`), then the host downloads (`plugins/fetch.rs`: HTTPS only, no proxy, at most 16 MiB, every redirect to a public address, at most 5) into one waiting file, checks the hash, and only then is the consent sheet shown, with no default button and the plugin installed off. One link at a time, 10 s of quiet after Cancel and three a minute (`LinkLimit`); a second link while one is open, a missing or wrong hash, `http:` and a userinfo are refused. **From the catalog** is said only when the package's hash is the one the signed index lists for that id, whichever way it came. → [v2-plugins](../../docs/rules/v2-plugins.md)
+- **A plugin is shown by one card, and before a press only the site's word goes on it.** `PluginCard.svelte` (`plugins/card.ts`) on a catalog link's first question, from the signed index (`index::card`: the package's own words in its languages, held to it by the catalog's check, and the repository owner's picture from beside the index by its hash, PNG or WebP, ≤ 64 KiB), and on the consent sheet, from the package. A `?url=` question shows only the host and "not reviewed", never the link's own words; nothing is asked of GitHub or the author before the press. → [v2-plugins](../../docs/rules/v2-plugins.md)
 - **No way in installs a lower version over a later one** (`not_older`, `plugins/mod.rs`): the viewer removes the plugin to go back. A link or the catalog never replaces a plugin running from a developer's folder (`install_fetched`). → [v2-plugins](../../docs/rules/v2-plugins.md)
 - **The catalog's index is believed by its signature, never by its address.** `plugins/index.rs` takes `/plugins/index.json` only with an ed25519 signature (`.sig`, 128 hex digits) over `"FramePlayer2 plugin index v1\n"` and the bytes, by a key of `src-skathi/plugin-index-keys.txt` — never the update feed's key or prefix — and only with a `sequence` no lower than the last it took (`plugin-index.seq`). The site builds it from `plugins/*.json` and the Site workflow signs it (`scripts/plugin-index.mjs`, secret `PLUGINS_INDEX_KEY`), which refuses a key the players do not carry. Rotating: add the new key, ship, then sign with it. → [v2-plugins](../../docs/rules/v2-plugins.md)
 

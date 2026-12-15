@@ -291,9 +291,9 @@
 <!-- A plugin asks to reach an address the viewer gave it, from its section: it waits on the answer. -->
 {#if plugins.ask && !overlays.settings}
   {@render pluginQuestion(plugins.ask)}
-{:else if linkInstall.fetching !== null && !plugins.ask}
-  <!-- A plugin link's package on its way, between "Look at it" and the sheet. -->
-  <PluginFetching host={linkInstall.fetching} />
+{:else if (linkInstall.fetching !== null || linkInstall.reading) && !plugins.ask}
+  <!-- A plugin link's package on its way, between "Look at it" and the sheet; or a catalog link's card being read. -->
+  <PluginFetching host={linkInstall.fetching ?? ''} reading={linkInstall.reading} />
 {/if}
 
 {#if net.ask}

@@ -53,6 +53,12 @@ Not listed, whatever the code is like:
    and the entry says the same number in `listing`. The pull request comes from the person who
    opened the issue, whose login is among the entry's `maintainers`.
 
+   Most of an entry is its package's: `node plugins/tools/check.mjs --fill plugins/<id>.json` writes
+   the version, the API, the hosts, the permissions, the size, the hash, and the words the player shows
+   before anything is downloaded — the name and description in each of the package's languages, the
+   author and the glyph — from the release at `package`. You write the rest: the summary, the
+   category, what the source is, the repository, the tag and the commit.
+
 ### What the check does
 
 The workflow `plugins.yml` runs for a pull request that touches `plugins/`, and nothing of the
@@ -64,8 +70,8 @@ player's runs for it. For each entry added or changed it
   update, that the author is one of the entry's listed `maintainers` (anyone else's update fails, and
   a maintainer of the player decides);
 - downloads the package (HTTPS at every hop, at most 16 MiB) and compares its size, the hash of its
-  files, and its `plugin.json` (id, name, version, API, hosts, permissions) with the entry; an update
-  must be a later version;
+  files, and its `plugin.json` (id, version, API, hosts, permissions, and the name, description, author
+  and glyph in every language of the package) with the entry; an update must be a later version;
 - clones the repository at `commit`, checks that `tag` points there, installs the dependencies
   from the lockfile with no install scripts, rebuilds the package with the plugin kit and asks for the
   same hash;
@@ -115,6 +121,20 @@ wrong. A complaint is answered, and the plugin's maintainers are told what it sa
 steals what they type, reaches hosts it does not name, or was replaced by somebody who took over the
 repository. That switch is not built yet; when it is, it will be its own signed list and its own
 document, and it will never be used for a dispute about content.
+
+## What a catalog link shows
+
+**Install in Frame Player** opens `frameplayer2://plugin/install?catalog=<id>`. The player's first
+question already shows the plugin's card — its name, description, author with a picture, glyph,
+category, version and the servers it reaches — and all of it comes from the signed index: the words
+are the package's own (the check holds the entry to them), and the author's picture is the repository
+owner's, fetched from GitHub once per site build, made a 96 px WebP of at most 64 KiB and published
+beside the index with its hash in it. Before the viewer presses, the player asks nothing of GitHub, the
+author's server or anybody but the site.
+
+A link with an address and a hash (`?url=…&hash=sha256:…`) shows only the host it downloads from and
+that nobody reviewed it: what a link says of itself is anybody's to write. Its card comes from the
+package, after the press, the download and the hash check.
 
 ## The index
 

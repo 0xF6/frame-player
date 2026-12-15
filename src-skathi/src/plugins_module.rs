@@ -181,6 +181,14 @@ impl PluginsModule {
         plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id }).map(value)
     }
 
+    /// What the signed index says of the plugin `id`, and its author's picture from beside the index: the
+    /// first question of a `?catalog=<id>` link. Nothing but the site is asked (`plugins::index::card`).
+    #[task]
+    pub fn catalog_card(&self, caller: skathi::Caller, id: String) -> Result<Value, String> {
+        page_only(&caller)?;
+        crate::net_runtime::block_on(plugins::index::card(&id))
+    }
+
     /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new.
     #[task]
     pub fn install_fetched(&self, caller: skathi::Caller, ticket: String, hash: String) -> Result<Value, String> {

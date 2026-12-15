@@ -24,6 +24,7 @@ import { player, watchOpens } from '$lib/player.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
 import type { PluginLink } from '$lib/sync/link.svelte';
 
+import { cardOfIndex, type PluginCard } from './card';
 import { cleanLine } from './film';
 import { accessOf, grantsOf, may, originPattern, type PlayerCall } from './grants';
 import { logLine } from './log';
@@ -43,6 +44,8 @@ import { stringsOf } from './words';
 export interface Downloaded {
   catalog: boolean;
   url: string;
+  /** The catalog's category and picture, from the card of the first question; only when `catalog`. */
+  from?: Pick<PluginCard, 'category' | 'avatar'>;
 }
 
 /** A question to the viewer that an installation, a switch or a plugin's request waits on. */
@@ -52,7 +55,7 @@ export type PluginAsk =
   | { kind: 'enable'; plugin: PluginRecord }
   | { kind: 'origin'; plugin: PluginRecord; origin: string }
   /** A link asks to install a plugin: nothing is downloaded until the viewer says yes. */
-  | { kind: 'link'; link: PluginLink }
+  | { kind: 'link'; link: PluginLink; card: PluginCard | null }
   /** What became of a link the viewer said yes to, when it did not end in the sheet. One button. */
   | { kind: 'notice'; message: string };
 
@@ -244,7 +247,16 @@ function askViewer(ask: PluginAsk): Promise<boolean> {
 }
 
 /** "A link asks to install a plugin": the first of a link's two questions, before anything is fetched. */
-export const askAboutLink = (link: PluginLink): Promise<boolean> => askViewer({ kind: 'link', link });
+export const askAboutLink = (link: PluginLink, card: PluginCard | null = null): Promise<boolean> => askViewer({ kind: 'link', link, card });
+
+/** What the signed catalog index says of `id`, for the first question of its link. Throws what the host said. */
+export async function catalogCardOf(id: string): Promise<PluginCard> {
+  const host = seam.host;
+  if (!host) throw new Error('plugins are not available');
+  const card = cardOfIndex(await host.catalogCard(id), locale());
+  if (!card || card.id !== id) throw new Error(`the plugin catalog does not list ${id}`);
+  return card;
+}
 
 /** What became of a link, in one sentence and one button. */
 export const tellAboutLink = (message: string): Promise<boolean> => askViewer({ kind: 'notice', message });
@@ -348,7 +360,7 @@ export type Installed = 'installed' | 'declined' | 'failed';
  * where it came from, and the same installation by the hash shown. `failed` says nothing of whether the
  * sheet was shown: `plugins.error` says what went wrong.
  */
-export function installFromLink(link: PluginLink): Promise<Installed> {
+export function installFromLink(link: PluginLink, card: PluginCard | null = null): Promise<Installed> {
   return installOffered(async (host) => {
     const fetched = link.kind === 'catalog' ? await host.fetchCatalog(link.id) : await host.fetchLink(link.url, link.hash);
     let inspection: PluginInspection;
@@ -360,7 +372,12 @@ export function installFromLink(link: PluginLink): Promise<Installed> {
     }
     return {
       inspection,
-      downloaded: { catalog: fetched.catalog === true, url: fetched.url },
+      downloaded: {
+        catalog: fetched.catalog === true,
+        url: fetched.url,
+        // The index's picture belongs on the sheet only of the files the index names.
+        ...(card && fetched.catalog === true && card.id === inspection.manifest.id ? { from: { category: card.category, avatar: card.avatar } } : {}),
+      },
       install: (hash) => host.installFetched(fetched.ticket, hash),
       drop: () => host.forgetFetched(fetched.ticket),
     };

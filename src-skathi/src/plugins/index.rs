@@ -13,12 +13,15 @@
 //!
 //! An index is never older than the newest this copy has seen (`sequence`, kept in the data folder), so an
 //! old index with an entry since withdrawn cannot be served again in its place.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use reqwest::Url;
 use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::update::parse_keys;
 
@@ -36,11 +39,16 @@ const KEYS: &str = include_str!("../../plugin-index-keys.txt");
 /// An index is a few hundred bytes a plugin.
 const MAX_INDEX: u64 = 1 << 20;
 const MAX_SIG: u64 = 1024;
+/// An author's picture: a small square, published by the site beside the index.
+const MAX_AVATAR: u64 = 64 * 1024;
 /// How long a verified index is used before it is asked for again.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
 /// One listed plugin, as the player needs it. The index carries more (the repository, the licence, the
-/// category, the commit); a field this player does not know is ignored.
+/// commit); a field this player does not know is ignored.
+///
+/// What the first question of a `?catalog=` link shows comes from here and nothing else: the words are
+/// the package's own (the catalog's check holds the entry to them), the picture the site's.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Entry {
     pub id: String,
@@ -49,6 +57,35 @@ pub struct Entry {
     pub package: String,
     pub size: u64,
     /// `sha256:<hex>`: the player's hash of its files.
+    pub hash: String,
+    #[serde(default)]
+    pub name: String,
+    /// The name in the package's languages, by language; `name` where one has none.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// The package's description, by language.
+    #[serde(default)]
+    pub description: BTreeMap<String, String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    /// The manifest's glyph: SVG path data, which the page holds to path data again before drawing it.
+    #[serde(default)]
+    pub glyph: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default, rename = "userHosts")]
+    pub user_hosts: bool,
+    #[serde(default)]
+    pub avatar: Option<Avatar>,
+}
+
+/// The author's picture beside the index: its place relative to the index's address and the hash of
+/// its bytes, so the signature covers it too.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Avatar {
+    pub path: String,
     pub hash: String,
 }
 
@@ -124,8 +161,9 @@ pub async fn current() -> Result<Index, String> {
     }
     let url = Url::parse(&index_url()).map_err(|e| format!("the catalog's address: {e}"))?;
     let sig_url = Url::parse(&format!("{url}.sig")).map_err(|e| format!("the catalog's address: {e}"))?;
-    let bytes = super::fetch::get(&url, MAX_INDEX).await?;
-    let sig = super::fetch::get(&sig_url, MAX_SIG).await?;
+    let unread = |e: String| format!("the plugin catalog cannot be read: {e}");
+    let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread)?;
+    let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread)?;
     let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen())?;
     if index.sequence > seen() {
         // Not being able to write it down makes no index acceptable that was not before.
@@ -138,6 +176,70 @@ pub async fn current() -> Result<Index, String> {
 /// The listed version of the plugin `id`; None for one the catalog does not list.
 pub async fn entry(id: &str) -> Result<Option<Entry>, String> {
     Ok(current().await?.plugins.into_iter().find(|e| e.id == id))
+}
+
+/// The first question of a `?catalog=<id>` link: what the signed index says of the plugin, and its
+/// author's picture from beside the index when it has the index's hash. Nothing is asked of the
+/// plugin's author or of anybody but the site before the viewer presses.
+pub async fn card(id: &str) -> Result<Value, String> {
+    let Some(entry) = entry(id).await? else {
+        return Err(format!("the plugin catalog does not list {id}"));
+    };
+    let avatar = match &entry.avatar {
+        Some(a) => avatar(a).await.ok(),
+        None => None,
+    };
+    Ok(json!({
+        "id": entry.id,
+        "version": entry.version,
+        "name": entry.name,
+        "names": entry.names,
+        "description": entry.description,
+        "author": entry.author,
+        "glyph": entry.glyph,
+        "category": entry.category,
+        "hosts": entry.hosts,
+        "userHosts": entry.user_hosts,
+        "avatar": avatar,
+    }))
+}
+
+/// The picture at `path` beside the index, as `{mime, data}` (base64), if it has `hash` and is a PNG or
+/// a WebP of at most [`MAX_AVATAR`].
+async fn avatar(a: &Avatar) -> Result<Value, String> {
+    let index = Url::parse(&index_url()).map_err(|e| e.to_string())?;
+    let url = beside(&index, &a.path)?;
+    let bytes = super::fetch::get(&url, MAX_AVATAR).await?;
+    avatar_of(&bytes, &a.hash)
+}
+
+/// `path` under the index's own folder, never anywhere else.
+fn beside(index: &Url, path: &str) -> Result<Url, String> {
+    if path.is_empty() || path.starts_with('/') || path.contains("..") || path.contains(':') || path.contains('?') || path.contains('#') || path.contains('\\') {
+        return Err("not a picture beside the index".into());
+    }
+    let url = index.join(path).map_err(|e| e.to_string())?;
+    let folder = index.join(".").map_err(|e| e.to_string())?;
+    if url.origin() != index.origin() || !url.path().starts_with(folder.path()) {
+        return Err("not a picture beside the index".into());
+    }
+    Ok(url)
+}
+
+fn avatar_of(bytes: &[u8], hash: &str) -> Result<Value, String> {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    if hash != format!("sha256:{hex}") {
+        return Err("the picture is not the one the index names".into());
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return Err("the picture is not a PNG or a WebP".into());
+    };
+    Ok(json!({ "mime": mime, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }))
 }
 
 #[cfg(test)]
@@ -183,6 +285,28 @@ mod tests {
         assert!(read(INDEX.as_bytes(), &sign(&other, INDEX.as_bytes()), &keys, 0).is_err());
         // No key at all.
         assert!(read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &[], 0).is_err());
+    }
+
+    #[test]
+    fn a_picture_is_taken_only_from_beside_the_index_and_by_its_hash() {
+        let index = Url::parse("https://frameplayer.app/plugins/index.json").unwrap();
+        assert_eq!(beside(&index, "avatars/example.webp").unwrap().as_str(), "https://frameplayer.app/plugins/avatars/example.webp");
+        for path in ["/avatars/x.webp", "../x.webp", "https://elsewhere.example/x.webp", "//elsewhere.example/x.webp", "avatars/x.webp?x", ""] {
+            assert!(beside(&index, path).is_err(), "{path}");
+        }
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let hash = |b: &[u8]| format!("sha256:{}", ring::digest::digest(&ring::digest::SHA256, b).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>());
+        assert_eq!(avatar_of(png, &hash(png)).unwrap()["mime"], "image/png");
+        assert!(avatar_of(png, &hash(b"other")).is_err());
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+        assert!(avatar_of(svg, &hash(svg)).is_err(), "only PNG and WebP");
+    }
+
+    #[test]
+    fn an_entry_without_the_cards_words_is_still_an_entry() {
+        let old = r#"{"id":"org.example.a","version":"1.0.0","package":"https://github.com/e/a/releases/download/v1/a.fpplugin","size":1,"hash":"sha256:00"}"#;
+        let entry: Entry = serde_json::from_str(old).unwrap();
+        assert!(entry.names.is_empty() && entry.avatar.is_none() && !entry.user_hosts);
     }
 
     #[test]

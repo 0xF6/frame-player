@@ -5,10 +5,10 @@ import { test } from 'node:test';
 
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
-import { commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems } from './catalog.mjs';
+import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems } from './catalog.mjs';
 import { compareVersions, listingOf } from './check.mjs';
 
-const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
+const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
 const files = {
   'plugin.json': Buffer.from(JSON.stringify(manifest)),
   'main.js': Buffer.from('export default 1;\n'),
@@ -18,6 +18,9 @@ const entry = () => ({
   $schema: './schema/entry.schema.json',
   id: 'org.example.shelf',
   name: 'Shelf',
+  names: { en: 'Shelf', ru: 'Полка' },
+  description: { en: 'Films from a server at home.' },
+  author: 'Example Author',
   summary: 'Plays films from a media server you run yourself.',
   category: 'own-server',
   content: 'A media server the viewer runs at home; the plugin ships no content of its own.',
@@ -91,10 +94,23 @@ test('an entry is held to its schema', () => {
 });
 
 test('the entry says what the package asks for', () => {
-  assert.deepEqual(manifestProblems(entry(), manifest), []);
+  assert.deepEqual(manifestProblems(entry(), manifest, files), []);
   const more = { ...manifest, hosts: ['api.example.com', '*.example.net'], permissions: [{ name: 'net' }, { name: 'secrets' }] };
-  assert.equal(manifestProblems(entry(), more).length, 2);
-  assert.equal(manifestProblems(entry(), { ...manifest, version: '1.3.0' }).length, 1);
+  assert.equal(manifestProblems(entry(), more, files).length, 2);
+  assert.equal(manifestProblems(entry(), { ...manifest, version: '1.3.0' }, files).length, 1);
+});
+
+test("the card is the package's own words, in its languages", () => {
+  assert.deepEqual(cardOf(manifest, files), { name: 'Shelf', names: { en: 'Shelf', ru: 'Полка' }, description: { en: 'Films from a server at home.' }, author: 'Example Author', glyph: undefined });
+  // A text of the manifest may be a key of its locales; a language with the same words as English is left out.
+  const keyed = { ...manifest, name: 'title', description: 'about', glyph: 'M4 4h16v16H4z' };
+  const words = { 'locales/en.json': Buffer.from('{"title":"Shelf","about":"From home."}'), 'locales/de.json': Buffer.from('{"title":"Shelf","about":"Von zu Hause."}') };
+  assert.deepEqual(cardOf(keyed, words), { name: 'Shelf', names: undefined, description: { en: 'From home.', de: 'Von zu Hause.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z' });
+  // A glyph that is not path data is not drawn, and is not listed.
+  assert.equal(cardOf({ ...manifest, glyph: '<script>' }).glyph, undefined);
+  // An entry whose words are not the package's is told so.
+  assert.ok(manifestProblems({ ...entry(), author: 'Somebody Else' }, manifest, files).some((p) => p.includes('author')));
+  assert.ok(schemaProblems({ ...entry(), names: { 'not a language': 'x' } }).length > 0);
 });
 
 test('a reviewer is told what is new against the listed version', () => {

@@ -32,7 +32,7 @@ These touch other people, so you suggest them and the author does them, unless t
   author opens it: it states what the source is and why viewers are entitled to it, which is theirs to state. After a
   maintainer approves it, the pull request that adds `plugins/<id>.json` comes from the same person.
 - **Listing a new version.** After a release you may *suggest* the update pull request and draft the entry's changes
-  (`version`, `tag`, `commit`, `package`, `size`, `hash`, and `hosts` / `permissions` if they changed). Do not open it,
+  (`package`, `tag`, `commit`, then `node plugins/tools/check.mjs --fill` for the fields the package decides). Do not open it,
   and do not set up a workflow, a bot or a scheduled job that opens such pull requests: every update to the catalog is
   read by a person, and it must be the author who asks for that reading.
 - **Install links.** `frameplayer2://plugin/install?url=…&hash=sha256:…` always carries the hash `pack` printed for that

@@ -47,6 +47,8 @@ export interface PluginHost {
   fetchLink(url: string, hash: string): Promise<FetchedPackage>;
   /** An entry of the signed catalog index, downloaded and checked against the index. */
   fetchCatalog(id: string): Promise<FetchedPackage>;
+  /** What the signed index says of a plugin, before anything is downloaded (`card.ts` reads it). */
+  catalogCard(id: string): Promise<unknown>;
   installFetched(ticket: string, hash: string): Promise<unknown>;
   forgetFetched(ticket: string): Promise<void>;
 }

@@ -162,9 +162,13 @@ plugin" first, and once a maintainer approves it, a pull request that adds `plug
 `Listing: #<number>`. A check downloads your package, rebuilds it from the tagged commit with this kit and compares the
 hashes, and a person reads the code.
 
-**A new version is listed by hand.** Make the release as above, then open a pull request that changes the entry's
-`version`, `tag`, `commit`, `package`, `size` and `hash` (and `hosts` or `permissions` when they changed), from one of the
-logins under its `maintainers`. Nothing opens that pull request for you, on purpose: every update is read by a person
+The catalog's link shows your plugin's card before anything is downloaded: its name and description (in every language
+of `locales/`, through `manifest.name` and `manifest.description`), `author` and `glyph` from `plugin.json`, the
+category, and your GitHub picture. They are read from the package into the entry by
+`node plugins/tools/check.mjs --fill plugins/<id>.json`, and the check holds the entry to them.
+
+**A new version is listed by hand.** Make the release as above, change the entry's `package`, `tag` and `commit`, run
+`check.mjs --fill` for the rest, and open a pull request from one of the logins under its `maintainers`. Nothing opens that pull request for you, on purpose: every update is read by a person
 before viewers get it. Until it is merged, the catalog installs the version listed now.
 
 ## The examples

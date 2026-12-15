@@ -7,6 +7,7 @@
   /// click, and a keystroke meant for something else must not be the yes.
   import Dialog from '$lib/components/Dialog.svelte';
   import Glyph from '$lib/components/start/Glyph.svelte';
+  import PluginCard from '$lib/components/plugins/PluginCard.svelte';
   import { APP_NAME } from '$lib/app-name';
   import { t } from '$lib/i18n.svelte';
   import { hostOf } from '$lib/plugins/link-install.svelte';
@@ -24,11 +25,14 @@
 
 {#if link}
   <Dialog title={t('plugin.link_title')} variant="link" onclose={() => onAnswer(false)}>
-    {#if link.kind === 'catalog'}
+    {#if link.kind === 'catalog' && ask.kind === 'link' && ask.card}
+      <!-- The signed index's card: the one server asked was the site. -->
+      <PluginCard card={ask.card} badge="listed" />
+    {:else if link.kind === 'catalog'}
       <div class="ask-body">{t('plugin.link_catalog', { id: link.id, app: APP_NAME })}</div>
     {:else}
+      <!-- Only the host: a name or a path in the link is anybody's to write. -->
       <div class="ask-body">{t('plugin.link_url', { host: hostOf(link.url) })}</div>
-      <div class="ask-address" data-selectable>{link.url}</div>
       <div class="note wait"><Glyph name="warn" />{t('plugin.link_unreviewed', { app: APP_NAME })}</div>
     {/if}
     <div class="ask-body ask-last">{t('plugin.link_nothing_yet')}</div>
@@ -60,15 +64,5 @@
     margin-bottom: 0;
     color: var(--fg3);
     font-size: 12.5px;
-  }
-
-  .ask-address {
-    margin-bottom: 12px;
-    padding: 9px 12px;
-    border-radius: var(--r1);
-    background: var(--card);
-    color: var(--fg);
-    font-size: 12.5px;
-    overflow-wrap: anywhere;
   }
 </style>
