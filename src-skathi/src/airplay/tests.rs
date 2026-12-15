@@ -373,6 +373,16 @@ fn a_held_seek_to_the_end_is_not_the_end() {
     assert_eq!(judge(&mut sh, &external(Control::Paused, 99.5, 100.0), t0 + Duration::from_secs(1)).0, "ended");
 }
 
+/// Paused at the end with a seek back still on its way: the receiver is about to move, and has not
+/// ended — the queue must not advance under the seek.
+#[test]
+fn a_seek_away_from_the_end_is_not_the_end() {
+    let t0 = Instant::now();
+    let mut sh = Shared { seek_target: Some((50.0, t0)), ..Default::default() };
+    let (state, _, time, _) = judge(&mut sh, &external(Control::Paused, 99.5, 100.0), t0 + Duration::from_millis(200));
+    assert_eq!((state, time), ("paused", 50.0));
+}
+
 /// A second open whose file is gone ends the session it replaced: nothing of it stays live.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_open_that_fails_leaves_no_session() {
