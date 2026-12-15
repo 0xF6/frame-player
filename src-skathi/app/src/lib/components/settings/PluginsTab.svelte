@@ -11,14 +11,14 @@
   import PluginSettings from '$lib/components/plugins/PluginSettings.svelte';
   import SettingRow from '$lib/components/settings/SettingRow.svelte';
   import Glyph from '$lib/components/start/Glyph.svelte';
-  import { locale, t, type MessageKey } from '$lib/i18n.svelte';
+  import { joinList, locale, t, type MessageKey } from '$lib/i18n.svelte';
   import { endWords } from '$lib/plugins/end-words';
   import { onLog, pluginLog } from '$lib/plugins/log';
   import { consentLines } from '$lib/plugins/permissions';
   import {
     canIsolate, installPluginFromFile, loadDevFolder, manager, mayRun, noteGesture, plugins, refreshPlugins, removePlugin,
     revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
-    logRefusals,
+    logRefusals, spacedFingerprint,
   } from '$lib/plugins/runtime.svelte';
   import type { Permission, PluginRecord } from '$lib/plugins/types';
   import { pluginDescription, pluginName } from '$lib/plugins/words';
@@ -48,6 +48,7 @@
     'catalog.open': 'plugin.perm_catalog',
     toast: 'plugin.perm_toast',
     image: 'plugin.perm_image',
+    browser: 'plugin.perm_browser',
   };
 
   const idOf = (plugin: PluginRecord) => plugin.manifest.id;
@@ -95,6 +96,9 @@
 
 <div class="set-group">{t('sec.plugins_installed')}</div>
 <div class="set-panel">
+  {#if plugins.unreadable}
+    <div class="plug"><ErrorLine text={plugins.unreadable.includes('later version') ? t('plugin.unreadable') : plugins.unreadable} /></div>
+  {/if}
   {#each plugins.list as plugin (idOf(plugin))}
     {@const id = idOf(plugin)}
     {@const name = pluginName(plugin, locale())}
@@ -176,12 +180,16 @@
                 <div class="plug-label">{t('plugin.addresses')}</div>
                 <div class="plug-value">
                   {#each plugin.origins as origin (origin)}
+                    {@const leads = plugin.addresses?.[origin] ?? []}
+                    {@const pinned = plugin.pins?.[origin]?.[0]}
                     <div class="plug-origin">
                       <span data-selectable>{origin}</span>
                       <button class="btn-outline btn-sm" data-tip={t('plugin.revoke_tip')} disabled={plugins.busy} onclick={() => void revokePluginOrigin(plugin, origin)}>
                         {t('plugin.revoke')}
                       </button>
                     </div>
+                    {#if leads.length}<div class="plug-hint" data-selectable>{joinList(leads)}</div>{/if}
+                    {#if pinned}<div class="plug-hint" data-tip={spacedFingerprint(pinned)}>{t('plugin.trusted_certificate')}</div>{/if}
                   {:else}
                     <div class="plug-note">{t('plugin.reaches_ask')}</div>
                   {/each}

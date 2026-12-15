@@ -6,6 +6,8 @@ export type FakePlugin = Record<string, (...args: never[]) => unknown>;
 export class FakeIsolate implements IsolateLike {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: ((event: { message: string }) => void) | null = null;
+  /** The host's word about a connection it refused (`skathi:isolator` `onnetwork`). */
+  onnetwork: ((event: unknown) => void) | null = null;
   posted: unknown[] = [];
   code = '';
   calls: [string, unknown[]][] = [];

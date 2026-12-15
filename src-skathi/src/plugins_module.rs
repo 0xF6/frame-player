@@ -203,10 +203,25 @@ impl PluginsModule {
         page_only(&caller)?.source(&id).map(value)
     }
 
-    /// Grants a plugin an address the viewer agreed to; the addresses it has afterwards.
+    /// Grants a plugin an address the viewer agreed to; the addresses it has afterwards. For a name,
+    /// `addresses` are those of the viewer's network it was shown to lead to (`privateAddresses`).
     #[task]
-    pub fn grant_origin(&self, caller: skathi::Caller, id: String, address: String) -> Result<Vec<String>, String> {
-        page_only(&caller)?.grant_origin(&id, &address)
+    pub fn grant_origin(&self, caller: skathi::Caller, id: String, address: String, addresses: Vec<String>) -> Result<Vec<String>, String> {
+        page_only(&caller)?.grant_origin(&id, &address, &addresses)
+    }
+
+    /// What the name of `origin` resolves to on this network that is a private address, in digits; nothing
+    /// for digits. The viewer is shown them before the name may lead there.
+    #[task]
+    pub fn private_addresses(&self, caller: skathi::Caller, origin: String) -> Result<Vec<String>, String> {
+        page_only(&caller)?;
+        plugins::Store::private_addresses(&origin)
+    }
+
+    /// The certificate the viewer accepted for a granted `https` origin: its SHA-256 fingerprint.
+    #[task]
+    pub fn pin_origin(&self, caller: skathi::Caller, id: String, origin: String, fingerprint: String) -> Result<(), String> {
+        page_only(&caller)?.pin_origin(&id, &origin, &fingerprint)
     }
 
     #[task]

@@ -12,13 +12,14 @@
  * Plugins run in the player's first window alone. An additional window is a process of its own, and
  * two of them would write one partition; it shows no sections, and no cards of plugins' films.
  */
-import { getVersion } from '$host/app';
+import { getVersion, openUrl } from '$host/app';
 import { open as openDialog } from '$host/dialogs';
 import { isGuestWindow } from '$host/new-window';
 
 import { loadRecent, purgePluginHistory } from '$lib/history.svelte';
 import { locale, onLocale, t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
+import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { player, watchOpens } from '$lib/player.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
@@ -29,7 +30,7 @@ import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
 import { mayReach, originOf } from './origin';
-import { seam, type HostFunctions } from './seam';
+import { seam, type HostFunctions, type NetworkEvent } from './seam';
 import type { Launch, Session } from './session';
 import { noteGone, parsePluginRef, pluginsCameLate, refOf, setActivePlugins } from './sources';
 import { PERMISSIONS, type Level, type Locales, type Manifest, type Permission, type PluginInspection, type PluginRecord } from './types';
@@ -40,7 +41,10 @@ export type PluginAsk =
   | { kind: 'install'; inspection: PluginInspection }
   /** Files the viewer has not agreed to: put there by hand, changed, or a developer's. */
   | { kind: 'enable'; plugin: PluginRecord }
-  | { kind: 'origin'; plugin: PluginRecord; origin: string };
+  /** `addresses`: for a name, the addresses of the viewer's network it leads to, in digits; they are agreed to with it. */
+  | { kind: 'origin'; plugin: PluginRecord; origin: string; addresses: string[] }
+  /** A granted server's certificate the system does not trust; `changed` when another one was accepted before. */
+  | { kind: 'certificate'; plugin: PluginRecord; origin: string; fingerprint: string; changed: boolean };
 
 class Plugins {
   list = $state<PluginRecord[]>([]);
@@ -54,6 +58,8 @@ class Plugins {
   busy = $state(false);
   /** What the last installation, switch or removal failed with. */
   error = $state('');
+  /** Why the host's list cannot be read, when it cannot: then nothing of any plugin runs (a later version's state). */
+  unreadable = $state('');
 
   /** The plugins whose code may run. */
   active = $derived(this.list.filter(mayRun));
@@ -93,11 +99,24 @@ function readRecord(raw: unknown): PluginRecord {
     on: r?.on === true,
     level: r?.level === 'process' ? 'process' : 'vm',
     origins: Array.isArray(r?.origins) ? r.origins.filter((o): o is string => typeof o === 'string' && originPattern(o) !== null) : [],
+    ...readByOrigin(r?.addresses, (o) => originPattern(o) !== null, 'addresses'),
+    ...readByOrigin(r?.pins, (f) => /^[0-9a-f]{64}$/.test(f), 'pins'),
     ...(refused.length ? { refused } : {}),
     ...(problem ? { problem } : {}),
     ...(typeof r?.from === 'string' && r.from ? { from: r.from } : {}),
     ...(r?.dev === true ? { dev: true } : {}),
   };
+}
+
+/** A map of origin to strings, as the host keeps the addresses of a name and the accepted certificates; only what reads well. */
+function readByOrigin<K extends 'addresses' | 'pins'>(raw: unknown, good: (value: string) => boolean, key: K): Partial<Record<K, Record<string, string[]>>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [origin, values] of Object.entries(raw as Record<string, unknown>)) {
+    const kept = Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string' && good(v)) : [];
+    if (originPattern(origin) !== null && kept.length) out[origin] = kept;
+  }
+  return Object.keys(out).length ? ({ [key]: out } as Partial<Record<K, Record<string, string[]>>>) : {};
 }
 
 function readInspection(raw: unknown): PluginInspection {
@@ -202,8 +221,10 @@ export async function refreshPlugins(): Promise<void> {
       }
     }
     plugins.list = read.sort((a, b) => a.manifest.id.localeCompare(b.manifest.id));
+    plugins.unreadable = '';
   } catch (e) {
     console.warn(`[plugins] list: ${String(e)}`);
+    plugins.unreadable = explain(e);
     plugins.loaded = true;
     tellActive();
     return;
@@ -244,6 +265,8 @@ export const GESTURE_MS = 60_000;
 /** The viewer pressed something of this plugin's: a button of its page, its section, a card of its film. */
 export function noteGesture(id: string): void {
   gestures.set(id, { at: Date.now(), opens: watchOpens() });
+  // A certificate question that came without a press is put at the next one.
+  if (certificates.has(id)) void askCertificate(id);
 }
 
 /** The viewer turned to something else. */
@@ -510,34 +533,160 @@ setCall('log', (plugin, level, text) => {
 /** The address a plugin's next start is told it was granted, by plugin. */
 const granted = new Map<string, string>();
 
-/** A name that only a home's own router or the system answers for: it is a private address however it is spelled. */
+/** Digits, not a name: nothing to resolve. */
+const isDigits = (hostname: string): boolean => hostname.startsWith('[') || /^[0-9.]+$/.test(hostname);
+
+/**
+ * A name that only a home's own router or the system answers for (`.local` is multicast DNS, which neither
+ * Skathi's resolver nor the gate's asks): it would be found by one program and not by the other.
+ */
 function homeName(hostname: string): boolean {
   // `media.local.` is the same name.
   const host = hostname.replace(/\.$/, '');
-  return !host.startsWith('[') && !/^[0-9.]+$/.test(host) && (!host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)) && host !== 'localhost';
+  return !isDigits(host) && (!host.includes('.') || /\.(local|lan|home|internal|home\.arpa)$/.test(host)) && host !== 'localhost';
+}
+
+/** An address in digits of the viewer's network as an origin of `origin`'s scheme and port, as the host writes it. */
+export function privateOrigin(origin: string, address: string): string {
+  const url = new URL(origin);
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  return `${url.protocol}//${address.includes(':') ? `[${address}]` : address}:${port}`;
+}
+
+/** The newest `MAX_ADDRESSES` of what a name was allowed before and what it is allowed now, as the host keeps them. */
+const MAX_ADDRESSES = 4;
+const joined = (before: readonly string[], now: readonly string[]): string[] => [...before.filter((a) => !now.includes(a)), ...now].slice(-MAX_ADDRESSES);
+
+/** The addresses of the viewer's network a granted name leads to now and was not allowed to: asked about again at a press. */
+async function newAddresses(record: PluginRecord, origin: string): Promise<string[]> {
+  if (isDigits(new URL(origin).hostname)) return [];
+  const found = (await seam.host?.privateAddresses(origin)) ?? [];
+  const allowed = record.addresses?.[origin] ?? [];
+  return found.filter((a) => !allowed.includes(privateOrigin(origin, a)));
 }
 
 setCall('requestOrigin', async (plugin, address) => {
   const origin = originOf(String(address ?? '').slice(0, 2000));
   if (!origin || originPattern(origin) === null) throw new Error('requestOrigin: not an http or https address');
-  if (mayReach(accessOf(plugin), origin)) return true;
-  // An isolate reaches a private address only by its digits (grants.ts). Asking the viewer for a
-  // name that can never work would be asking them for nothing.
-  if (homeName(new URL(origin).hostname)) throw new Error('requestOrigin: a name of a home network cannot be reached, give its address in digits (192.168.…)');
+  const hostname = new URL(origin).hostname;
+  if (homeName(hostname)) throw new Error('requestOrigin: a name only the home network answers for (.local, .lan, a bare name) is not found by every part of the player; give the server’s address in digits (192.168.…) or a name of a DNS server');
+  // A name is asked of this network first: what it leads to here is what the viewer agrees to. An isolate and the
+  // gate reach a private address by a name only when that address is granted in digits beside it (grants.ts).
+  let addresses: string[];
+  try {
+    addresses = isDigits(hostname) ? [] : ((await seam.host?.privateAddresses(origin)) ?? []);
+  } catch {
+    throw new Error(`requestOrigin: ${hostname} was not found`);
+  }
+  const allowed = plugin.addresses?.[origin] ?? [];
+  const fresh = addresses.filter((a) => !allowed.includes(privateOrigin(origin, a)));
+  if (mayReach(accessOf(plugin), origin) && !fresh.length) return true;
   const id = plugin.manifest.id;
   if (!pressedLately(id)) return false;
-  if (!(await askViewer({ kind: 'origin', plugin, origin }))) return false;
-  const origins = (await seam.host?.grantOrigin(id, origin)) ?? [];
+  if (!(await askViewer({ kind: 'origin', plugin, origin, addresses }))) return false;
+  const origins = (await seam.host?.grantOrigin(id, origin, addresses)) ?? [];
   const now = pluginById(id);
   if (!now || !mayRun(now)) return false;
   if (!origins.includes(origin)) return false;
   // This one alone: another may have been taken back while the host wrote.
-  put({ ...now, origins: [...new Set([...now.origins, origin])] });
+  const led = addresses.map((a) => privateOrigin(origin, a));
+  put({
+    ...now,
+    origins: [...new Set([...now.origins, origin])],
+    ...(led.length ? { addresses: { ...now.addresses, [origin]: joined(now.addresses?.[origin] ?? [], led) } } : {}),
+  });
   // The grant is of the next isolate. This one ends here, this call with it, and the new one is told
   // at its start which address it was (`init.granted`), with its surfaces drawn again.
   granted.set(id, origin);
   void manager.restart(id, false).catch(() => {});
   return true;
+});
+
+// ---- What the host refused of a plugin's connections ----
+
+/** A certificate question of each plugin's, waiting for a press of the viewer's in it. */
+const certificates = new Map<string, { origin: string; fingerprint: string }>();
+
+/** A fingerprint as the system shows one: pairs of large hex digits parted by colons. */
+export const spacedFingerprint = (hex: string): string => hex.toUpperCase().replace(/(..)(?!$)/g, '$1:');
+
+/**
+ * The host's word about a connection of the plugin's that it refused, which the plugin itself only sees fail.
+ * Neither the name nor the address goes to the log, which the viewer may send with a report.
+ */
+function heardNetwork(id: string, event: NetworkEvent): void {
+  if (event.kind === 'reports-dropped') {
+    logLine(id, 'warn', `${event.count} more refused connections were not reported`);
+    return;
+  }
+  if (event.kind === 'address-refused') {
+    logLine(id, 'warn', 'a connection was refused: the name of a server led to an address of this network that was not allowed for it. Call requestOrigin again from a press: the viewer is asked about the new address');
+    return;
+  }
+  const record = pluginById(id);
+  const origin = originOf(event.origin);
+  const fingerprint = event.fingerprint.replace(/:/g, '').toLowerCase();
+  // A server the author named is held to the system's trust: only the viewer's own may be one they vouch for.
+  if (!record || !origin?.startsWith('https:') || !accessOf(record).origins.includes(origin) || !/^[0-9a-f]{64}$/.test(fingerprint)) {
+    logLine(id, 'warn', 'a server’s certificate was refused: it is not one the system trusts');
+    return;
+  }
+  if (record.pins?.[origin]?.includes(fingerprint)) return;
+  certificates.set(id, { origin, fingerprint });
+  logLine(id, 'warn', 'the certificate of a server the viewer gave is not one the system trusts: they are asked whether to accept it, at once or at their next press in the plugin');
+  void askCertificate(id);
+}
+
+async function askCertificate(id: string): Promise<void> {
+  const asked = certificates.get(id);
+  if (!asked || !pressedLately(id) || plugins.ask) return;
+  certificates.delete(id);
+  const record = pluginById(id);
+  if (!record || !mayRun(record)) return;
+  const changed = !!record.pins?.[asked.origin]?.length;
+  if (!(await askViewer({ kind: 'certificate', plugin: record, ...asked, changed }))) return;
+  await seam.host?.pinOrigin(id, asked.origin, asked.fingerprint);
+  const now = pluginById(id);
+  if (!now || !mayRun(now)) return;
+  put({ ...now, pins: { ...now.pins, [asked.origin]: [asked.fingerprint] } });
+  // Grants are fixed for an isolate's life: the next one has the pin, and is told which address it was for.
+  granted.set(id, asked.origin);
+  void manager.restart(id, false).catch(() => {});
+}
+
+/** At each start: a granted name that leads elsewhere on the viewer's network now is said in the log, without the name. */
+async function checkNames(record: PluginRecord): Promise<void> {
+  for (const origin of record.origins) {
+    const moved = await newAddresses(record, origin).catch(() => []);
+    if (moved.length) logLine(record.manifest.id, 'warn', 'a granted server’s name leads to another address of this network now: requests to it fail until requestOrigin is called again from a press and the viewer agrees');
+  }
+}
+
+// ---- Opening a page in the browser ----
+
+/** At most this many pages in `OPEN_WINDOW_MS`, for each plugin. */
+const OPENS = 3;
+const OPEN_WINDOW_MS = 60_000;
+const opens = new Map<string, number[]>();
+
+setCall('openExternal', async (plugin, address) => {
+  const id = plugin.manifest.id;
+  let url: URL;
+  try {
+    url = new URL(String(address ?? '').slice(0, 4000));
+  } catch {
+    throw new Error('app.openExternal: not an address');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('app.openExternal: an https address without a user name only');
+  if (!pressStands(id)) throw new Error('app.openExternal: a page is opened in answer to the viewer’s press, not by the plugin itself');
+  const now = Date.now();
+  const recent = (opens.get(id) ?? []).filter((at) => now - at < OPEN_WINDOW_MS);
+  if (recent.length >= OPENS) throw new Error(`app.openExternal: no more than ${OPENS} pages a minute`);
+  opens.set(id, [...recent, now]);
+  // By its server alone: the rest of an address (a sign-in code, a token) is nobody's to read in a log.
+  logLine(id, 'info', `opened a page of ${url.hostname} in the browser`);
+  showOsd(t('plugin.opened_external', { host: url.hostname }));
+  await openUrl(url.href);
 });
 
 // ---- Running ----
@@ -583,6 +732,7 @@ async function launch(id: string, apart: boolean): Promise<Launch> {
   words.set(id, asLocales(source.locales));
   const origin = granted.get(id);
   granted.delete(id);
+  void checkNames(record);
   return {
     options: { ...grants, expose: { player: exposed(record, player) } },
     code: source.code,
@@ -621,6 +771,7 @@ export const manager = new PluginManager({
     for (const hook of messageHooks) hook(id, data as Record<string, unknown>);
   },
   log: logLine,
+  network: heardNetwork,
   changed: (id, state) => {
     if (state) plugins.states[id] = state;
     else delete plugins.states[id];

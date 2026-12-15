@@ -4,8 +4,9 @@
  * `open` is how a plugin plays something: it is checked (`film.ts`), given its place to begin
  * (`resume-decision.ts`), noted as that plugin's (`sources.ts`) and then opened by the player's own
  * verb, like a link the viewer gave. From then on the plugin that opened it is told when it starts,
- * where it is every few seconds and after a jump, when it is paused and resumed, and when it ends or
- * is left, with the place it was left at.
+ * where it is every few seconds and after a jump, when it is paused and resumed, when the viewer picks
+ * another audio or subtitle track, when it ends (and then, as for any other end, that it is left) or is
+ * left, with the place it was left at, and when its stream never started.
  *
  * **A plugin hears about its own films and no others**, and only one that declares `playback`. The
  * events go to the plugin named in the film's record, for a file that is in the record; what else
@@ -22,14 +23,14 @@ import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
 
-import { addressesOf, asObject, loadOptions, loggedForms, readOpen } from './film';
+import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
 import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -39,12 +40,17 @@ const PROGRESS_MS = 10_000;
 const JUMP_S = 5;
 /** After its film ended, a plugin may open the next for this long without a new press. */
 const FOLLOW_MS = 30_000;
-/** How long leaving the player waits for a plugin to pass the film's last position on. */
+/** How long leaving the player waits for a plugin to pass the film's last position on. Leaving a film for
+ * anything else waits as long as any call (`CALL_MS`), and a late answer there is not held against the plugin. */
 const LAST_WORD_MS = 1500;
+/** How long a film may take to begin moving before the viewer and its plugin are told that it did not start. */
+const STREAM_START_MS = 30_000;
 /** How long "started" waits for mpv to say where the film is and how long it is. */
 const START_WAIT_MS = 3000;
 
-export type PlaybackEvent = 'started' | 'progress' | 'paused' | 'resumed' | 'ended' | 'stopped';
+export type PlaybackEvent = 'started' | 'progress' | 'paused' | 'resumed' | 'track' | 'ended' | 'stopped' | 'failed';
+
+
 
 /** The plugin's film mpv is playing now. */
 let playing: PluginSource | null = null;
@@ -67,7 +73,7 @@ let opened = 0;
 const runs = new WeakMap<PluginSource, Attempt>();
 
 /** Tells the film's plugin. One that went idle or fell is not started again for it: it is held while its film plays. */
-function send(source: PluginSource, type: PlaybackEvent, ms?: number): Promise<void> {
+function send(source: PluginSource, type: PlaybackEvent, ms?: number, more: Record<string, unknown> = {}): Promise<void> {
   const record = pluginById(source.plugin);
   const session = manager.live(source.plugin);
   if (source.orphan || !record || !mayRun(record) || !may(record, 'playback') || !session || session.has.playback === false) return Promise.resolve();
@@ -80,8 +86,11 @@ function send(source: PluginSource, type: PlaybackEvent, ms?: number): Promise<v
     position,
     duration,
     paused: player.paused,
+    ...more,
   };
-  return session.call('fpPlayback', [event], ms).then(
+  // A goodbye is bounded and may be late: that is not the plugin falling silent.
+  const counted = type !== 'stopped';
+  return session.call('fpPlayback', [event], ms, counted).then(
     () => {},
     (e) => logLine(source.plugin, 'warn', `${type} was not taken: ${e instanceof Error ? e.message : String(e)}`),
   );
@@ -108,20 +117,56 @@ const blankLog = (source: PluginSource): Promise<void> =>
 /** The films left and not yet said goodbye to: one may have been left a moment before the player is closed. */
 const leaving = new Set<Promise<void>>();
 
-/** The film is no longer mpv's: its plugin is told where it was left, and waited for a moment. */
-function leave(): void {
+/** The film is no longer mpv's: its plugin is told where it was left. Only a player that quits cuts it short. */
+function leave(quitting = false): void {
   const source = playing;
   if (!source) return;
   // Left before it was said to have started: said now, so that the plugin never hears of an end without a beginning.
   sayStarted();
   playing = null;
+  stopWatchingStart();
   // The time is for all of it: a plugin that is starting again is waited for no longer than one that runs.
-  const told = Promise.race([send(source, 'stopped', LAST_WORD_MS), new Promise<void>((resolve) => setTimeout(resolve, LAST_WORD_MS))]);
+  const told = quitting ? Promise.race([send(source, 'stopped', LAST_WORD_MS), sleep(LAST_WORD_MS)]) : send(source, 'stopped');
   const done = Promise.all([blankLog(source), told]).then(() => {
     manager.release(source.plugin, 'film');
     leaving.delete(done);
   });
   leaving.add(done);
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The film whose stream is waited for to begin moving, and where mpv first said it was. */
+let startWatch: { source: PluginSource; timer: ReturnType<typeof setTimeout>; first: number | null } | null = null;
+
+function stopWatchingStart(): void {
+  if (startWatch) clearTimeout(startWatch.timer);
+  startWatch = null;
+}
+
+/**
+ * A film that never begins (a server that failed to start a transcode, and answers a playlist with nothing in it)
+ * left mpv waiting at no length and no picture, and the viewer with no word. After `STREAM_START_MS` they are told,
+ * and so is the plugin (`failed`), unless something else was opened meanwhile.
+ */
+function watchStart(source: PluginSource): void {
+  stopWatchingStart();
+  const timer = setTimeout(() => {
+    if (startWatch?.source !== source) return;
+    startWatch = null;
+    if (runs.get(source)?.stale) return;
+    const record = pluginById(source.plugin);
+    logLine(source.plugin, 'warn', `its film did not start within ${STREAM_START_MS / 1000} s`);
+    // On screen only over the film itself: one that failed to open at all has said so already (`loadFailed`).
+    if (record && player.filePath === source.url) showOsd(t('plugin.stream_failed', { name: pluginName(record, locale()) }));
+    void send(source, 'failed');
+  }, STREAM_START_MS);
+  startWatch = { source, timer, first: null };
+}
+
+/** The viewer picked a track of the film in the player (`tracks.svelte.ts`): its plugin hears which, to remember it. */
+function trackPicked(track: PickedTrack): void {
+  if (playing) void send(playing, 'track', undefined, { track });
 }
 
 /** A file opened in mpv (`file-loaded`, from the bridge). */
@@ -178,6 +223,11 @@ export function pluginPropertyChanged(name: string, data?: unknown): void {
       // mpv has no place between files and while one opens, which the mirror has as 0.
       if (data === null) break;
       const now = player.timePos;
+      // It moves: it started. Where mpv first says it is may be the place it was asked to begin at.
+      if (startWatch?.source === playing) {
+        if (startWatch.first === null) startWatch.first = now;
+        else if (Math.abs(now - startWatch.first) >= 1) stopWatchingStart();
+      }
       const jumped = Math.abs(now - position) > JUMP_S;
       position = now;
       if (starting) {
@@ -189,6 +239,8 @@ export function pluginPropertyChanged(name: string, data?: unknown): void {
       break;
     }
     case 'pause':
+      // Paused by the viewer before it moved: whether it would have is not known, and not theirs to be told.
+      if (player.paused && startWatch?.source === playing) stopWatchingStart();
       if (!starting) tell(player.paused ? 'paused' : 'resumed');
       break;
     case 'eof-reached':
@@ -256,16 +308,20 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     if (!now || !mayRun(now) || !may(now, 'player.open')) throw new Error('player.open: the plugin is off');
     still();
     noteCarried([proxy, ...Object.values(request.headers).flatMap(loggedForms), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
+    const pins = now.pins;
     const source: PluginSource = {
       ...film,
       group: request.group,
-      url: addressOfOpening(request.url),
+      url: addressOfOpening(mpvAddress(request.url, pins)),
       title: request.title,
       session: ++opened,
       options: loadOptions(request, proxy, cookies?.file ?? null),
       start: decideStart(request, ownRecordOf(pluginRef(film)), Date.now()),
       audio: request.audio,
       subtitle: request.subtitle,
+      ...(request.subtitles.length ? { subtitles: request.subtitles.map((file) => ({ ...file, url: mpvAddress(file.url, pins) })) } : {}),
+      ...(request.chapters.length ? { chapters: request.chapters } : {}),
+      ...(request.skip.intro || request.skip.credits ? { skip: request.skip } : {}),
     };
     addPluginSource(source);
     runs.set(source, run);
@@ -275,6 +331,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     parkPluginSection();
     setTimeout(() => void blankLog(source), OPENED_MS);
     if (!(await loadFiles([source.url], run))) still();
+    watchStart(source);
     return { session: source.session };
   } catch (e) {
     // The busy state is this open's to take down, unless a newer one has it.
@@ -340,10 +397,12 @@ async function openFilm(ref: string): Promise<void> {
 /** The plugins' films: opened, and reported on. Call once, at start. */
 export function initPluginPlayback(): void {
   setPluginOpener(openFilm);
+  onPluginTrackPicked(trackPicked);
   // The player is closing: the film's last position reaches its plugin before the window goes.
   onBeforeQuit(async () => {
-    leave();
-    await Promise.all(leaving);
+    leave(true);
+    // A film left a moment before is still being said goodbye to, with its own longer time: not waited for past this.
+    await Promise.race([Promise.all(leaving), sleep(LAST_WORD_MS)]);
   });
   // The plugin's own arguments end here.
   setCall('open', (plugin, args) => open(plugin, args));

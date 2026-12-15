@@ -14,9 +14,15 @@
 //!   host:port` for `https:`, where the encryption stays between FFmpeg and the server.
 //!
 //! **A name is resolved here and the address found is the one dialled**, so a name that changes its
-//! answer between a check and a connection changes nothing. A name may lead to a public address only; a private
-//! one is reached by its digits, when the viewer granted it: the rule Skathi holds an isolate to
-//! (`public_address`, its `webapi/isolate/network.rs`), so a plugin gains nothing by asking the player.
+//! answer between a check and a connection changes nothing. A name may lead to a public address, and to an
+//! address of a private network only when the viewer granted that address in digits for the same scheme and
+//! port (they saw it when they allowed the name): the rule Skathi holds an isolate to (argon-chat/skathi#444,
+//! `public_address` in its `webapi/isolate/network.rs`), so a plugin gains nothing by asking the player.
+//!
+//! **A certificate the viewer accepted (`pin.rs`) is checked here**, for an `https` origin they granted whose
+//! certificate the system does not trust. mpv is never told to check nothing: the page hands it the film's
+//! address as `http:` and the gate, seeing a pin for the `https` origin of the same host and port, makes the
+//! connection itself and holds the server to the pin. The plain hop is the loopback alone.
 //!
 //! A ticket is a random word the page never shows. Another program of this computer that finds the port has
 //! nothing to say to it.
@@ -89,18 +95,27 @@ pub(super) fn public_address(addr: IpAddr) -> bool {
     }
 }
 
-/// Of what a name resolved to, what may be dialled. `localhost` is a developer's: `Access` lets no other
-/// plugin name it.
-fn dialable(name: &str, found: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
-    let local = name.eq_ignore_ascii_case("localhost");
-    found.into_iter().filter(|a| if local { a.ip().to_canonical().is_loopback() } else { public_address(a.ip()) }).collect()
+/// Which private addresses a name may lead to: those the viewer granted in digits for the scheme and port the
+/// name is asked by. None for a request with no record behind it.
+#[derive(Clone, Copy)]
+struct Granted<'a> {
+    access: Option<&'a Access>,
+    scheme: &'a str,
 }
 
-async fn resolve(name: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+/// Of what a name resolved to, what may be dialled. `localhost` is a developer's: `Access` lets no other
+/// plugin name it.
+fn dialable(name: &str, found: impl IntoIterator<Item = SocketAddr>, granted: Granted<'_>) -> Vec<SocketAddr> {
+    let local = name.eq_ignore_ascii_case("localhost");
+    let private = |a: &SocketAddr| granted.access.is_some_and(|access| access.private_allowed(granted.scheme, a.ip(), a.port()));
+    found.into_iter().filter(|a| if local { a.ip().to_canonical().is_loopback() } else { public_address(a.ip()) || private(a) }).collect()
+}
+
+async fn resolve(name: &str, port: u16, granted: Granted<'_>) -> Result<Vec<SocketAddr>, String> {
     let found = tokio::net::lookup_host((name, port)).await.map_err(|_| format!("{name} was not found"))?;
-    let good = dialable(name, found);
+    let good = dialable(name, found, granted);
     if good.is_empty() {
-        return Err(format!("{name} is an address of a private network, which a plugin reaches by its digits only"));
+        return Err(format!("{name} leads to an address of a private network the viewer did not allow for it"));
     }
     Ok(good)
 }
@@ -137,7 +152,7 @@ async fn dial(access: &Access, url: &Url) -> Result<TcpStream, String> {
         let host = url.host_str().unwrap_or_default();
         let addresses = match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
-            Err(_) => resolve(host, port).await?,
+            Err(_) => resolve(host, port, Granted { access: Some(access), scheme: url.scheme() }).await?,
         };
         first_of(addresses).await.ok_or_else(|| format!("{} does not answer", url.host_str().unwrap_or_default()))
     };
@@ -333,16 +348,28 @@ async fn serve_film(mut stream: TcpStream, head: &Head) {
     };
     let tunnel = head.method == "CONNECT";
     let address = if tunnel { format!("https://{}/", head.target) } else { head.target.clone() };
-    let Some(url) = Url::parse(&address).ok().filter(|u| tunnel || u.scheme() == "http") else {
+    let Some(mut url) = Url::parse(&address).ok().filter(|u| tunnel || u.scheme() == "http") else {
         return say(&mut stream, "400 Bad Request", "").await;
     };
     let of = id.clone();
-    let access = crate::net_runtime::spawn_blocking(move || store.film_access(&of)).await.map_err(|e| e.to_string()).and_then(|access| access);
-    let dialled = match access {
-        Ok(access) => dial(&access, &url).await,
-        Err(why) => Err(why),
+    let access = match crate::net_runtime::spawn_blocking(move || store.film_access(&of)).await.map_err(|e| e.to_string()).and_then(|access| access) {
+        Ok(access) => access,
+        Err(why) => {
+            note(&id, format!("a film was not opened: {why}"));
+            return say(&mut stream, "403 Forbidden", "").await;
+        }
     };
-    let mut server = match dialled {
+    // The page writes a pinned origin's film as `http:` (`pin.rs`): its `https` twin is what is asked for.
+    let pins = if tunnel { None } else { pinned_twin(&access, &url) };
+    if let Some((twin, _)) = &pins {
+        url = twin.clone();
+    }
+    if tunnel && access.pins_of(&url).is_some() {
+        // Its certificate is checked here or nowhere: FFmpeg would hold it to the system's trust and fail.
+        note(&id, format!("a film was not opened: {} is reached by its accepted certificate through the player, not directly", host_of(&url)));
+        return say(&mut stream, "403 Forbidden", "").await;
+    }
+    let mut server = match dial(&access, &url).await {
         Ok(server) => server,
         Err(why) => {
             note(&id, format!("a film was not opened: {why}"));
@@ -355,16 +382,125 @@ async fn serve_film(mut stream: TcpStream, head: &Head) {
         }
         return;
     }
+    let mut server: Box<dyn Connection> = match &pins {
+        None => Box::new(server),
+        Some((_, fingerprints)) => match pinned(server, &url, fingerprints).await {
+            Ok(tls) => Box::new(tls),
+            Err(why) => {
+                note(&id, format!("a film was not opened: {why}"));
+                return say(&mut stream, "502 Bad Gateway", "").await;
+            }
+        },
+    };
     if server.write_all(forwarded(head, &url).as_bytes()).await.is_err() {
         return say(&mut stream, "502 Bad Gateway", "").await;
     }
     let (mut asks, mut takes) = stream.split();
     let mut more = [0u8; 1];
+    // What the server calls its own `https` address is told to mpv as the `http:` one it came by.
+    let plain = pins.as_ref().map(|_| (origin_text(&url), origin_text(&plain_twin(&url))));
     // One request to a connection: whatever else the player writes is not passed to this server.
     tokio::select! {
-        _ = async { let _ = tokio::io::copy(&mut server, &mut takes).await; let _ = takes.shutdown().await; } => {}
+        _ = async { let _ = relay_answer(&mut server, &mut takes, plain.as_ref()).await; let _ = takes.shutdown().await; } => {}
         _ = asks.read(&mut more) => {}
     }
+}
+
+/// A connection to a server, plain or within TLS.
+trait Connection: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Connection for T {}
+
+fn host_of(url: &Url) -> String {
+    url.host_str().unwrap_or_default().to_string()
+}
+
+/// `scheme://host:port`, the port always written: how a redirect's address is compared.
+fn origin_text(url: &Url) -> String {
+    format!("{}://{}:{}", url.scheme(), url.host_str().unwrap_or_default(), url.port_or_known_default().unwrap_or_default())
+}
+
+fn plain_twin(url: &Url) -> Url {
+    let mut plain = url.clone();
+    let port = url.port_or_known_default();
+    let _ = plain.set_scheme("http");
+    let _ = plain.set_port(port);
+    plain
+}
+
+/// For a plain `http:` request, the `https` address of the same host and port when the viewer accepted a
+/// certificate for it, and that certificate's fingerprints.
+fn pinned_twin(access: &Access, url: &Url) -> Option<(Url, Vec<String>)> {
+    let mut twin = url.clone();
+    let port = url.port_or_known_default()?;
+    twin.set_scheme("https").ok()?;
+    twin.set_port(Some(port)).ok()?;
+    let pins = access.pins_of(&twin)?.to_vec();
+    Some((twin, pins))
+}
+
+/// TLS over `tcp` to the server of `url`, held to the accepted certificates.
+async fn pinned(tcp: TcpStream, url: &Url, fingerprints: &[String]) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
+    let config = super::pin::config(fingerprints)?;
+    let name = super::pin::server_name(url.host_str().unwrap_or_default())?;
+    let shake = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp);
+    tokio::time::timeout(DIAL_TIME, shake)
+        .await
+        .map_err(|_| format!("{} did not finish its handshake", host_of(url)))?
+        .map_err(|e| format!("{}: {e}", host_of(url)))
+}
+
+/// The server's answer to the player. With `plain` (the `https` origin and its `http:` twin), a redirect to
+/// the same server is told by the address the player asked by, so that it comes back through the pin.
+async fn relay_answer<R, W>(server: &mut R, player: &mut W, plain: Option<&(String, String)>) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin + ?Sized,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let Some((secure, twin)) = plain else {
+        tokio::io::copy(server, player).await?;
+        return Ok(());
+    };
+    let mut head = Vec::with_capacity(1024);
+    let mut part = [0u8; 2048];
+    let end = loop {
+        if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            break Some(at);
+        }
+        if head.len() > MAX_HEAD {
+            break None;
+        }
+        let n = server.read(&mut part).await?;
+        if n == 0 {
+            break None;
+        }
+        head.extend_from_slice(&part[..n]);
+    };
+    match end.and_then(|at| String::from_utf8(head[..at].to_vec()).ok().map(|text| (at, text))) {
+        Some((at, text)) => {
+            let lines: Vec<String> = text.split("\r\n").map(|line| redirected(line, secure, twin)).collect();
+            player.write_all(lines.join("\r\n").as_bytes()).await?;
+            player.write_all(&head[at..]).await?;
+        }
+        None => player.write_all(&head).await?,
+    }
+    tokio::io::copy(server, player).await?;
+    Ok(())
+}
+
+/// A `Location` to `secure` (with or without its port written) as one to `twin`; any other line as it is.
+fn redirected(line: &str, secure: &str, twin: &str) -> String {
+    let Some((name, value)) = line.split_once(':') else { return line.to_string() };
+    if !name.trim().eq_ignore_ascii_case("location") {
+        return line.to_string();
+    }
+    let value = value.trim();
+    let bare = secure.strip_suffix(":443").unwrap_or(secure);
+    for prefix in [secure, bare] {
+        if let Some(rest) = value.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+            return format!("{name}: {twin}{rest}");
+        }
+    }
+    line.to_string()
 }
 
 /// The request as the server is to see it: its own path, and nothing that was said to the proxy.
@@ -449,10 +585,59 @@ struct Names;
 impl reqwest::dns::Resolve for Names {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async move {
-            let found = resolve(name.as_str(), 0).await?;
+            let found = resolve(name.as_str(), 0, Granted { access: None, scheme: "" }).await?;
             Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+/// The client for one hop. The shared one dials public addresses alone and trusts what the system trusts; a
+/// name the viewer allowed to lead into their network, or an origin whose certificate they accepted, has a
+/// client of its own: told the addresses checked here, and holding the server to the pin.
+async fn client_for(access: &Access, url: &Url) -> Result<reqwest::Client, String> {
+    let host = host_of(url);
+    let port = url.port_or_known_default().ok_or("an address without a port")?;
+    let pins = access.pins_of(url).map(<[String]>::to_vec);
+    let digits = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok();
+    let addresses = if digits {
+        Vec::new()
+    } else {
+        let found = resolve(&host, port, Granted { access: Some(access), scheme: url.scheme() }).await?;
+        // Every one public: the shared client finds the same by itself.
+        if pins.is_none() && found.iter().all(|a| public_address(a.ip())) {
+            return client().cloned();
+        }
+        found
+    };
+    if pins.is_none() && digits {
+        return client().cloned();
+    }
+    static OWN: OnceLock<Mutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
+    let key = format!("{host}|{addresses:?}|{pins:?}");
+    let mut own = OWN.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = own.get(&key) {
+        return Ok(found.clone());
+    }
+    let mut builder = reqwest::Client::builder()
+        .user_agent("FramePlayer")
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(Names))
+        .connect_timeout(DIAL_TIME)
+        .timeout(PICTURE_TIME);
+    if !addresses.is_empty() {
+        builder = builder.resolve_to_addrs(&host, &addresses);
+    }
+    if let Some(pins) = &pins {
+        builder = builder.tls_backend_preconfigured(super::pin::config(pins)?);
+    }
+    let made = builder.build().map_err(|e| e.to_string())?;
+    // A handful in a run: a plugin's servers. More are a plugin going round names.
+    if own.len() >= 32 {
+        own.clear();
+    }
+    own.insert(key, made.clone());
+    Ok(made)
 }
 
 fn client() -> Result<&'static reqwest::Client, String> {
@@ -502,8 +687,9 @@ async fn fetch_picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Re
     let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
     let mut way = Vec::new();
     for _ in 0..MAX_HOPS {
-        now(grants).await?.check(&url)?;
-        let mut request = client()?.get(url.clone()).header("accept", "image/*");
+        let access = now(grants).await?;
+        access.check(&url)?;
+        let mut request = client_for(&access, &url).await?.get(url.clone()).header("accept", "image/*");
         let cookies = cookies_for(id, &url, jar).await;
         if let Some(cookies) = &cookies {
             request = request.header("cookie", cookies);
@@ -671,7 +857,7 @@ mod tests {
     }
 
     fn granted(origins: &[&str]) -> Grants {
-        let access = Access { hosts: Vec::new(), origins: origins.iter().map(|o| o.to_string()).collect() };
+        let access = Access { origins: origins.iter().map(|o| o.to_string()).collect(), ..Access::default() };
         Arc::new(move || Ok(access.clone()))
     }
 
@@ -684,13 +870,35 @@ mod tests {
             "10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "198.18.0.1", "224.0.0.1", "255.255.255.255", "::1", "::",
             "::ffff:192.168.1.1", "64:ff9b::c0a8:101", "2002:c0a8:0101::1", "2001::1", "fe80::1", "fd00::1", "ff02::1",
         ];
+        let none = Granted { access: None, scheme: "https" };
         for ip in private {
-            assert!(dialable("shelf.example", [at(ip)]).is_empty(), "{ip}");
+            assert!(dialable("shelf.example", [at(ip)], none).is_empty(), "{ip}");
             // A public address beside it is the only one dialled.
-            assert_eq!(dialable("shelf.example", [at(ip), at("93.184.216.34")]), [at("93.184.216.34")]);
+            assert_eq!(dialable("shelf.example", [at(ip), at("93.184.216.34")], none), [at("93.184.216.34")]);
         }
-        assert_eq!(dialable("shelf.example", [at("2606:2800:220:1::1")]).len(), 1);
-        assert_eq!(dialable("localhost", [at("127.0.0.1"), at("192.168.1.1"), at("93.184.216.34")]), [at("127.0.0.1")]);
+        assert_eq!(dialable("shelf.example", [at("2606:2800:220:1::1")], none).len(), 1);
+        assert_eq!(dialable("localhost", [at("127.0.0.1"), at("192.168.1.1"), at("93.184.216.34")], none), [at("127.0.0.1")]);
+    }
+
+    #[test]
+    fn a_name_leads_to_a_private_address_the_viewer_granted_in_digits_for_its_scheme_and_port() {
+        let at = |ip: &str, port: u16| SocketAddr::new(ip.parse().unwrap(), port);
+        let access = Access { origins: vec!["https://media.example.net:443".into(), "https://192.168.1.20:443".into()], ..Access::default() };
+        let https = Granted { access: Some(&access), scheme: "https" };
+        assert_eq!(dialable("media.example.net", [at("192.168.1.20", 443), at("192.168.1.21", 443)], https), [at("192.168.1.20", 443)]);
+        assert!(dialable("media.example.net", [at("192.168.1.20", 8443)], https).is_empty(), "another port");
+        assert!(dialable("media.example.net", [at("192.168.1.20", 443)], Granted { access: Some(&access), scheme: "http" }).is_empty(), "another scheme");
+    }
+
+    #[test]
+    fn a_redirect_to_the_pinned_server_comes_back_by_its_plain_address() {
+        let (secure, twin) = ("https://192.168.1.20:8920", "http://192.168.1.20:8920");
+        assert_eq!(redirected("Location: https://192.168.1.20:8920/a?b", secure, twin), "Location: http://192.168.1.20:8920/a?b");
+        assert_eq!(redirected("location:https://192.168.1.20:8920", secure, twin), "location: http://192.168.1.20:8920");
+        assert_eq!(redirected("Location: https://192.168.1.20:89201/a", secure, twin), "Location: https://192.168.1.20:89201/a", "another port");
+        assert_eq!(redirected("Location: https://other.example/a", secure, twin), "Location: https://other.example/a");
+        assert_eq!(redirected("Location: https://media.example.net/a", "https://media.example.net:443", "http://media.example.net:443"), "Location: http://media.example.net:443/a");
+        assert_eq!(redirected("X-Location: https://192.168.1.20:8920/", secure, twin), "X-Location: https://192.168.1.20:8920/");
     }
 
     #[tokio::test]
@@ -755,7 +963,7 @@ mod tests {
         })
         .await;
         *held.lock().unwrap() = vec![first.clone(), second];
-        let grants: Grants = Arc::new(move || Ok(Access { hosts: Vec::new(), origins: held.lock().unwrap().clone() }));
+        let grants: Grants = Arc::new(move || Ok(Access { origins: held.lock().unwrap().clone(), ..Access::default() }));
         assert!(fetch_picture(&grants, "org.example.taken", &format!("{first}/poster"), NO_JAR).await.map(|p| p.kind).unwrap_err().contains("may reach"));
         assert_eq!(second_asked.load(Ordering::SeqCst), 0);
     }
@@ -829,7 +1037,7 @@ mod tests {
     fn film_of(id: &str, origins: &[&str]) -> (Store, std::path::PathBuf, String) {
         let (store, dir) = super::super::tests::store(id);
         super::super::tests::running(&store, &dir, id, true, r#"[{"name":"net"}]"#);
-        origins.iter().for_each(|o| drop(store.grant_origin(id, o).unwrap()));
+        origins.iter().for_each(|o| drop(store.grant_origin(id, o, &[]).unwrap()));
         let proxy = film(&store, id).unwrap();
         let ticket = proxy.strip_prefix("http://film:").unwrap().split('@').next().unwrap().to_string();
         (store, dir, ticket)

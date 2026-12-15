@@ -10,7 +10,7 @@
  *
  * Pure.
  */
-import { mayReach, type Access } from './origin';
+import { mayReach, originOf, type Access } from './origin';
 import { referable, type TrackChoice } from './sources';
 import type { ServiceRecord } from './resume-decision';
 
@@ -25,12 +25,43 @@ export interface OpenRequest {
   resume: ServiceRecord | null;
   audio: TrackChoice | null;
   subtitle: TrackChoice | null;
+  /** Subtitle files beside the film (a server's `.srt` and `.ass`), each at an address the plugin may reach. */
+  subtitles: SubtitleFile[];
+  /** The service's chapters, for a stream that carries none of its own (a transcoded one). */
+  chapters: FilmChapter[];
+  /** Where the service says the opening and the closing credits are: what the Skip button offers. */
+  skip: FilmSkip;
+}
+
+export interface SubtitleFile {
+  url: string;
+  title: string;
+  lang: string;
+}
+
+export interface FilmChapter {
+  /** Seconds. */
+  start: number;
+  title: string;
+}
+
+export interface Span {
+  start: number;
+  end: number;
+}
+
+export interface FilmSkip {
+  intro?: Span;
+  credits?: Span;
 }
 
 const MAX_URL = 4000;
 const MAX_HEADERS = 16;
 const MAX_HEADER = 4000;
 const MAX_NAME = 200;
+/** A server lists every subtitle file it has beside a film: a release may carry dozens of languages. */
+const MAX_SUBTITLES = 32;
+const MAX_CHAPTERS = 500;
 /** The connection's own, and the ones mpv writes itself to read a file in parts. */
 const REFUSED = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'upgrade', 'range', 'te', 'trailer', 'keep-alive', 'expect', 'icy-metadata']);
 
@@ -58,6 +89,44 @@ function name(v: unknown, what: string): string {
 }
 
 const seconds = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(v, 1e7) : null);
+
+/** A stretch of the film in seconds, or null when it is not one. */
+function span(v: unknown): Span | null {
+  const o = asObject(v);
+  const start = seconds(o.start);
+  const end = seconds(o.end);
+  return start !== null && end !== null && end > start ? { start, end } : null;
+}
+
+function subtitleFiles(v: unknown, access: Access): SubtitleFile[] {
+  const files = v === undefined ? [] : Array.isArray(v) ? v : fail('subtitles is a list');
+  if (files.length > MAX_SUBTITLES) fail(`no more than ${MAX_SUBTITLES} subtitle files`);
+  return files.map((file) => {
+    const o = asObject(file);
+    const at = typeof o.url === 'string' && o.url.length <= MAX_URL ? o.url.trim() : fail('a subtitle file needs an address');
+    if (!mayReach(access, at)) fail('a subtitle file is not at an address this plugin may reach');
+    return { url: new URL(at).href, title: cleanLine(o.title, 200), lang: cleanLine(o.lang, 35) };
+  });
+}
+
+function chapterList(v: unknown): FilmChapter[] {
+  const list = v === undefined ? [] : Array.isArray(v) ? v : fail('chapters is a list');
+  if (list.length > MAX_CHAPTERS) fail(`no more than ${MAX_CHAPTERS} chapters`);
+  const chapters = list.map((c) => {
+    const o = asObject(c);
+    const start = seconds(o.start);
+    return start === null ? fail('a chapter needs a start in seconds') : { start, title: cleanLine(o.title, 200) };
+  });
+  // In the order of the film, one to a moment.
+  return chapters.sort((a, b) => a.start - b.start).filter((c, i, all) => i === 0 || c.start !== all[i - 1].start);
+}
+
+function skipOf(v: unknown): FilmSkip {
+  const o = asObject(v);
+  const intro = span(o.intro);
+  const credits = span(o.credits);
+  return { ...(intro ? { intro } : {}), ...(credits ? { credits } : {}) };
+}
 
 function track(v: unknown, none: boolean): TrackChoice | null {
   if (v === false) return none ? false : null;
@@ -102,7 +171,26 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
     resume: position === null ? null : { position, updatedAt },
     audio: track(a.audio, false),
     subtitle: track(a.subtitle, true),
+    subtitles: subtitleFiles(a.subtitles, access),
+    chapters: chapterList(a.chapters),
+    skip: skipOf(a.skip),
   };
+}
+
+/**
+ * The address mpv is given for one the plugin may reach. An `https` origin whose certificate the viewer
+ * accepted (`pins`) is written as `http:` with its port: the gate sees the pin for the `https` origin of the same
+ * host and port, connects itself and holds the server to it (`plugins/pin.rs`), so mpv is never told to check
+ * nothing. The plain hop is the loopback alone.
+ */
+export function mpvAddress(url: string, pins: Readonly<Record<string, readonly string[]>> | undefined): string {
+  const origin = originOf(url);
+  if (!origin?.startsWith('https:') || !pins?.[origin]?.length) return url;
+  const plain = new URL(url);
+  const port = plain.port || '443';
+  plain.protocol = 'http:';
+  plain.port = port;
+  return plain.href;
 }
 
 /**

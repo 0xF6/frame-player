@@ -31,6 +31,8 @@ export interface HostInfo {
   enabled: boolean;
   approved: boolean;
   origins: string[];
+  addresses?: Record<string, string[]>;
+  pins?: Record<string, string[]>;
   level: 'vm' | 'process';
   source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
   error: string | null;
@@ -74,6 +76,8 @@ export function recordOf(info: HostInfo): PluginRecord {
     on: info.enabled,
     level: info.level,
     origins: info.origins,
+    ...(info.addresses && Object.keys(info.addresses).length ? { addresses: info.addresses } : {}),
+    ...(info.pins && Object.keys(info.pins).length ? { pins: info.pins } : {}),
     ...(refused.length ? { refused } : {}),
     ...(info.error ? { problem: info.error } : {}),
     ...(info.source ? { from: info.source.kind === 'file' ? info.source.name : info.source.path } : {}),

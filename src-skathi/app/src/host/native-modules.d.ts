@@ -383,7 +383,7 @@ declare module 'native:plugins' {
     title: string;
     search: boolean;
   }
-  type Permission = 'net' | 'storage' | 'storage.synced' | 'secrets' | 'player.open' | 'playback' | 'catalog.open' | 'toast' | 'image';
+  type Permission = 'net' | 'storage' | 'storage.synced' | 'secrets' | 'player.open' | 'playback' | 'catalog.open' | 'toast' | 'image' | 'browser';
   type Level = 'vm' | 'process';
   /** The package's own words, for one language. */
   interface Labels {
@@ -416,6 +416,10 @@ declare module 'native:plugins' {
     approved: boolean;
     /** Addresses of their own the viewer let it reach, `scheme://host:port`. */
     origins: string[];
+    /** For a granted name, the addresses of the viewer's network it may lead to, as origins in digits. */
+    addresses: Record<string, string[]>;
+    /** The certificates the viewer accepted, by `https` origin: SHA-256 fingerprints, 64 small hex digits. */
+    pins: Record<string, string[]>;
     level: Level;
     /** Where it was installed from; null for a folder put there by hand and for a package not installed. */
     source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
@@ -439,8 +443,12 @@ declare module 'native:plugins' {
   export function remove(id: string): Promise<void>;
   /** The code of a plugin that is on and whose files are the approved ones. */
   export function source(id: string): Promise<{ main: string; locales: Record<string, Record<string, string>>; hash: string }>;
-  /** The addresses the plugin has after one more is granted. */
-  export function grantOrigin(id: string, address: string): Promise<string[]>;
+  /** The addresses the plugin has after one more is granted; for a name, with the private `addresses` it was shown to lead to. */
+  export function grantOrigin(id: string, address: string, addresses: string[]): Promise<string[]>;
+  /** What the name of `origin` resolves to that is an address of a private network, in digits; nothing for digits. */
+  export function privateAddresses(origin: string): Promise<string[]>;
+  /** The certificate the viewer accepted for a granted `https` origin: its SHA-256 fingerprint. */
+  export function pinOrigin(id: string, origin: string, fingerprint: string): Promise<void>;
   export function revokeOrigin(id: string, origin: string): Promise<string[]>;
   /**
    * The plugin's session for mpv to open `url` with: what it reads as its `cookies-file`, and each cookie as

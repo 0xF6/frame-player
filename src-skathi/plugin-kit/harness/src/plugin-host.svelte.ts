@@ -83,6 +83,7 @@ class Harness {
       open: (film: { key: string; url: string }) => say(`open ${JSON.stringify(film)}`),
       toast: (text: string) => say(`toast ${text}`),
       catalogOpen: (query: unknown) => say(`catalog ${JSON.stringify(query)}`),
+      openExternal: (url: string) => say(`browser ${url}`),
       log: (level: string, text: string) => say(`${level}: ${text}`),
       // The viewer says yes. A right is fixed when an isolate is made, so there is a new one.
       requestOrigin: (url: string) => {

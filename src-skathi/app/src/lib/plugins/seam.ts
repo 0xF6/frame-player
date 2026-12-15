@@ -25,7 +25,12 @@ export interface PluginHost {
   remove(id: string): Promise<void>;
   /** The code of a plugin that is on, of the files the viewer agreed to. */
   source(id: string): Promise<PluginCode>;
-  grantOrigin(id: string, origin: string): Promise<string[]>;
+  /** `addresses`: for a name, those of the viewer's network it was shown to lead to (`privateAddresses`). */
+  grantOrigin(id: string, origin: string, addresses: string[]): Promise<string[]>;
+  /** What a name resolves to on this network that is a private address, in digits; nothing for digits. */
+  privateAddresses(origin: string): Promise<string[]>;
+  /** The certificate the viewer accepted for a granted `https` origin (its SHA-256). */
+  pinOrigin(id: string, origin: string, fingerprint: string): Promise<void>;
   revokeOrigin(id: string, origin: string): Promise<string[]>;
   /** For the next isolate. */
   setLevel(id: string, level: Level): Promise<void>;
@@ -53,6 +58,12 @@ export interface IsolateExit {
   storageError?: string;
 }
 
+/** What the host tells of an isolate's connections and nothing tells the isolate: a trusted event of Skathi's. */
+export type NetworkEvent =
+  | { kind: 'address-refused'; host: string; address: string; port: number }
+  | { kind: 'certificate-refused'; origin: string; fingerprint: string }
+  | { kind: 'reports-dropped'; count: number };
+
 export interface ModuleLike {
   readonly exports: readonly string[];
   call(name: string, ...args: unknown[]): Promise<unknown>;
@@ -62,6 +73,8 @@ export interface IsolateLike {
   readonly exited: Promise<IsolateExit>;
   onmessage: ((event: MessageEvent) => void) | null;
   onerror: ((event: ErrorEvent) => void) | null;
+  /** Absent from a host before argon-chat/skathi#459. */
+  onnetwork?: ((event: Event & NetworkEvent) => void) | null;
   define(specifier: string, source: string | { source: string; url?: string }): void;
   import(specifier: string): Promise<ModuleLike>;
   postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;
@@ -75,9 +88,8 @@ export interface CreateOptions {
   name: string;
   partition: string;
   modules: readonly string[];
-  net?: { fetch: readonly string[]; cookies: 'own'; cache: true };
+  net?: { fetch: readonly string[]; cookies: 'own'; cache: true; pins?: Record<string, string[]> };
   limits: { memory: number; taskTime: number };
-  jit?: true;
   wasm: false;
   expose: { player: HostFunctions };
 }

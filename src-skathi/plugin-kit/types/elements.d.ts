@@ -176,7 +176,7 @@ export interface FpElements {
     shape?: 'poster' | 'wide' | 'square' | null;
     /** A button at the title’s end with this text; `onmore` hears it. (Up to 200 characters.) */
     more?: string | null;
-    /** More is on its way: placeholders after the last card. */
+    /** More is on its way: placeholders after the last card. `onend` comes all the same. */
     busy?: boolean | null;
     /** The button at the title’s end was pressed. */
     onmore?: Handler | null;
@@ -190,7 +190,7 @@ export interface FpElements {
     label: string;
     /** The shape of its cards; `poster` unless said. */
     shape?: 'poster' | 'wide' | 'square' | null;
-    /** More is on its way: placeholders after the last card. */
+    /** More is on its way: placeholders after the last card. `onend` comes all the same. */
     busy?: boolean | null;
     /** The viewer is near the last card. Comes once for each length, so load the next page here. */
     onend?: Handler | null;
@@ -202,7 +202,7 @@ export interface FpElements {
     label: string;
     /** The shape of their pictures; `wide` unless said. */
     shape?: 'poster' | 'wide' | 'square' | null;
-    /** More is on its way: placeholders after the last card. */
+    /** More is on its way: placeholders after the last card. `onend` comes all the same. */
     busy?: boolean | null;
     /** The viewer is near the last card. Comes once for each length, so load the next page here. */
     onend?: Handler | null;

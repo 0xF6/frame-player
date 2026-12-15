@@ -2,7 +2,7 @@
 import { createIsolate, pluginLevelSupport } from '$host/isolator';
 import {
   blankPluginLog, devPluginFolder, grantPluginOrigin, inspectPlugin, installPlugin, listPlugins, pluginCode, pluginFilmCookies, pluginFilmProxy,
-  pluginPictures, pluginRefusals, removePlugin,
+  pinPluginOrigin, pluginPictures, pluginRefusals, privateAddresses, removePlugin,
   revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission,
 } from '$host/plugins';
 
@@ -28,6 +28,8 @@ export function connect(): void {
       source: async (id) => codeOf(await pluginCode(id)),
       grantOrigin: grantPluginOrigin,
       revokeOrigin: revokePluginOrigin,
+      privateAddresses,
+      pinOrigin: pinPluginOrigin,
       setLevel: setPluginLevel,
       setPermission: setPluginPermission,
       filmCookies: pluginFilmCookies,

@@ -12,9 +12,13 @@
  * address from a parsed URL, and the colons inside an IPv6 address are escaped, where `:fd00` would
  * otherwise be a named group that matches anything.
  *
- * A private address is reached only when its pattern names it literally (Skathi's rule): a grant of
- * `http://192.168.1.20:8420` works, a grant of a *name* that a home router resolves to that address
- * does not, whatever the pattern says. `requestOrigin` tells the viewer so.
+ * A private address is reached only when its pattern names it literally (Skathi's rule, argon-chat/skathi#444):
+ * a grant of `http://192.168.1.20:8420` works, and a *name* that the viewer's network resolves to that address
+ * works when the same scheme, port and path are granted in digits beside it. `requestOrigin` asks the viewer
+ * about the name with the addresses it was found to lead to, and those come with it (`addresses`).
+ *
+ * A certificate the viewer accepted for one of their own servers (`pins`) goes to `net.pins`: for that origin
+ * Skathi takes a match in place of the system's trust, and refuses any other certificate.
  *
  * Pure.
  */
@@ -26,11 +30,6 @@ import type { Level, Manifest, Permission, PluginRecord } from './types';
 const MIB = 1024 * 1024;
 const MEMORY: Record<Level, number> = { vm: 64 * MIB, process: 192 * MIB };
 const TASK_MS = 2000;
-/**
- * The helper's JIT, off by default. On while argon-chat/skathi#450 stands: without one, calling
- * something that is not a function kills the helper. Goes when a pin has the fix.
- */
-const JIT_AT_PROCESS = true;
 
 /** Standard modules that compute and reach nothing. */
 export const PURE_MODULES = [
@@ -44,17 +43,16 @@ export const PURE_MODULES = [
   'skathi:units',
 ] as const;
 
-export type PlayerCall = 'open' | 'toast' | 'catalogOpen' | 'requestOrigin' | 'log';
+export type PlayerCall = 'open' | 'toast' | 'catalogOpen' | 'requestOrigin' | 'openExternal' | 'log';
 
 export interface Grants {
   level: Level;
   name: string;
   partition: string;
   modules: string[];
-  net?: { fetch: string[]; cookies: 'own'; cache: true };
+  net?: { fetch: string[]; cookies: 'own'; cache: true; pins?: Record<string, string[]> };
   limits: { memory: number; taskTime: number };
   wasm: false;
-  jit?: true;
   /** The functions of `host:player` this plugin gets. */
   player: PlayerCall[];
 }
@@ -86,13 +84,24 @@ export function originPattern(origin: string): string | null {
 }
 
 /** What the page's own check reads: the same hosts and addresses the isolate's patterns are made from. */
-export function accessOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refused'>): Access {
+export function accessOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refused' | 'addresses'>): Access {
   const manifest = asGranted(record);
-  return {
-    hosts: manifest.hosts,
-    // Addresses the viewer granted to a version that could ask for them do not outlive that right.
-    origins: manifest.userHosts ? record.origins.filter((o) => originPattern(o) !== null) : [],
-  };
+  // Addresses the viewer granted to a version that could ask for them do not outlive that right; a name brings
+  // the addresses in digits it was allowed to lead to.
+  const granted = manifest.userHosts ? record.origins.flatMap((o) => [o, ...(record.addresses?.[o] ?? [])]) : [];
+  return { hosts: manifest.hosts, origins: [...new Set(granted)].filter((o) => originPattern(o) !== null) };
+}
+
+/** The certificates the viewer accepted, of origins the plugin may reach now, for `net.pins`. */
+export function pinsOf(record: Pick<PluginRecord, 'manifest' | 'origins' | 'refused' | 'addresses' | 'pins'>): Record<string, string[]> {
+  const reach = accessOf(record).origins;
+  const pins: Record<string, string[]> = {};
+  for (const [origin, fingerprints] of Object.entries(record.pins ?? {})) {
+    const good = fingerprints.filter((f) => /^[0-9a-f]{64}$/.test(f));
+    // Skathi keys a pin by the origin as a URL writes it: the port of `https` left out.
+    if (origin.startsWith('https://') && reach.includes(origin) && good.length) pins[origin.replace(/:443$/, '')] = good;
+  }
+  return pins;
 }
 
 function playerCalls(manifest: Manifest): PlayerCall[] {
@@ -101,6 +110,7 @@ function playerCalls(manifest: Manifest): PlayerCall[] {
   if (has(manifest, 'toast')) calls.push('toast');
   if (has(manifest, 'catalog.open')) calls.push('catalogOpen');
   if (manifest.userHosts) calls.push('requestOrigin');
+  if (has(manifest, 'browser')) calls.push('openExternal');
   calls.push('log');
   return calls;
 }
@@ -117,15 +127,15 @@ export function grantsOf(record: PluginRecord): Grants {
   const fetch = has(manifest, 'net')
     ? [...access.hosts.map(hostPattern), ...access.origins.map((o) => originPattern(o) as string)]
     : [];
+  const pins = fetch.length ? pinsOf(record) : {};
   return {
     level,
     name: manifest.id,
     partition: manifest.id,
     modules,
-    ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const } } : {}),
+    ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const, ...(Object.keys(pins).length ? { pins } : {}) } } : {}),
     limits: { memory: MEMORY[level], taskTime: TASK_MS },
     wasm: false,
-    ...(level === 'process' && JIT_AT_PROCESS ? { jit: true as const } : {}),
     player: playerCalls(manifest),
   };
 }
