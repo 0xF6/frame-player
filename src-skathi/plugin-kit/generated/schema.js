@@ -652,7 +652,7 @@ export const SCHEMA = {
     "type": "string",
     "max": 12,
     "line": true,
-    "doc": "A value over the picture’s other top corner, opposite `badge`: a rating."
+    "doc": "A value over the picture’s other top corner, opposite `badge`: a rating. Say it here or in `marks`, not in both: the corner is where ratings are compared across a grid or a list, so a rating goes here and `marks` keep the other facts."
    },
    "cornertone": {
     "type": "enum",
@@ -670,7 +670,7 @@ export const SCHEMA = {
     "type": "marks",
     "max": 4,
     "each": 24,
-    "doc": "A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size=\"l\"`) a line of their own."
+    "doc": "A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size=\"l\"`) a line of their own. What `corner` or `watched` already says is not repeated here."
    },
    "progress": {
     "type": "number",

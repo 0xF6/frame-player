@@ -4,7 +4,7 @@
  * **The words are the player's.** A plugin gives the facts (which hosts, which permissions) and one
  * line of its own reason for each, shown as the author's and never in place of what the permission
  * means. The lines are ordered by what they cost: what could be used against the viewer first, what
- * costs nothing folded under the rest.
+ * costs nothing said in one sentence after the rest (`sheetLines`).
  *
  * Pure: it names keys of the dictionaries and gives no text.
  */
@@ -61,6 +61,18 @@ export function switchLines(manifest: Manifest, lines: readonly ConsentLine[]): 
     out.set(line.id, name);
   }
   return out;
+}
+
+/**
+ * A sheet's lines as it shows them: what costs nothing and has no switch (`quiet`) is said in one sentence
+ * after the list, without a fold to open; everything else is a line, an optional permission's line with its
+ * switch among them, however little it costs: what the viewer can decide is never out of sight.
+ */
+export function sheetLines(lines: readonly ConsentLine[], switches: ReadonlyMap<LineId, Permission>): { listed: ConsentLine[]; quiet: ConsentLine[] } {
+  const listed: ConsentLine[] = [];
+  const quiet: ConsentLine[] = [];
+  for (const line of lines) (line.tier === 'info' && !switches.has(line.id) ? quiet : listed).push(line);
+  return { listed, quiet };
 }
 
 /** From this many hosts on, "which servers" is no longer something a viewer can weigh. */

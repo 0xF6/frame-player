@@ -102,6 +102,14 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
   never the computer's graphics or screen), and it is asked without a press.
 - **A code to type elsewhere** (`<fp-code>`): a sign-in or pairing code, shown large with the player's own Copy button.
   The player copies it when the viewer presses that button; a plugin never reaches the clipboard itself.
+- **A rating on a card** goes in one place: `corner` over the picture, where it is compared across a grid or a list.
+  `marks` then carry what the corner and the tick do not say (a genre, "new", the quality), and a film seen to the end
+  is `watched`, not a mark as well:
+
+  ```svelte
+  <fp-card title={film.title} image={film.poster} corner={film.rating.toFixed(1)} cornertone={film.rating >= 7 ? 'ok' : 'normal'}
+    marks={[{ text: film.genre, tone: 'muted' }]} watched={film.seen} />
+  ```
 - **What the plugin hears of it** (`playback`): `started`, `progress`, `paused`, `resumed`, `track` when the viewer
   picks one, `ended` when it played to its end, and `stopped` once for every opening, after `ended` too. `failed` when the
   stream did not begin within 30 seconds. An answer is waited for as any call; `stopped` for 1.5 seconds when the player

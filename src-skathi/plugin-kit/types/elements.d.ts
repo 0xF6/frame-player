@@ -246,11 +246,11 @@ export interface FpElements {
     image?: string | null;
     /** A few letters over the picture’s corner. (Up to 24 characters.) */
     badge?: string | null;
-    /** A value over the picture’s other top corner, opposite `badge`: a rating. (One line, up to 12 characters.) */
+    /** A value over the picture’s other top corner, opposite `badge`: a rating. Say it here or in `marks`, not in both: the corner is where ratings are compared across a grid or a list, so a rating goes here and `marks` keep the other facts. (One line, up to 12 characters.) */
     corner?: string | null;
     /** The colour of `corner`, by meaning; `normal` unless said. */
     cornertone?: Tone | null;
-    /** A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. (Up to 4, 24 characters each, one line.) */
+    /** A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. What `corner` or `watched` already says is not repeated here. (Up to 4, 24 characters each, one line.) */
     marks?: readonly Mark[] | null;
     /** How much was watched, as a bar over the picture. (0 to 1.) */
     progress?: number | null;

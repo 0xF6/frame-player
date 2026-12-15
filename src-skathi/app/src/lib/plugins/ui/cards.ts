@@ -50,11 +50,12 @@ export function shelfCells(shape: Shape): Cells {
   return { columns: 1, ...one, stepX: one.width + GAP, stepY: one.height };
 }
 
-/// A large row's picture: a poster 104 wide, the other shapes as tall as they stand well beside its words.
+/// A large row's picture: a poster 80 wide, the other shapes as tall as they stand well beside its words. A
+/// row is 136 high, about four and a half in a sheet: at 104 by 156 it was 176, and three were seen.
 const LARGE: Record<Shape, { width: number; height: number }> = {
-  poster: { width: 104, height: 156 },
-  wide: { width: 208, height: 117 },
-  square: { width: 120, height: 120 },
+  poster: { width: 80, height: 120 },
+  wide: { width: 160, height: 90 },
+  square: { width: 96, height: 96 },
 };
 
 /** A row: the picture 72 high at its left, 8 around it; `large` (`size="l"`), the picture of `LARGE`. */

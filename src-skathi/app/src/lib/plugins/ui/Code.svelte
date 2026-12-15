@@ -45,12 +45,14 @@
 {/if}
 
 <style>
+  /* As wide as the column it stands in (a stack stretches what it holds unless told otherwise), up to a
+     narrow sheet's: its edges are the text's above it and the buttons' below, and Copy stands at the
+     far end. In a wide page it stops at 520. */
   .pcode {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    align-self: flex-start;
-    max-width: 100%;
+    max-width: 520px;
     padding: 12px 14px 14px 16px;
     border-radius: var(--r1);
     background: var(--card);
@@ -66,6 +68,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    justify-content: space-between;
     gap: 8px 18px;
     min-width: 0;
   }

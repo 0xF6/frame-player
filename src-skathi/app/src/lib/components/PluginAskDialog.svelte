@@ -14,7 +14,8 @@
   import { APP_NAME } from '$lib/app-name';
   import { locale, t } from '$lib/i18n.svelte';
   import { sheetChoice, type Choice } from '$lib/plugins/grants';
-  import { consentChange, consentLines, offline, sameFile, switchLines } from '$lib/plugins/permissions';
+  import { alsoCan } from '$lib/plugins/consent-words';
+  import { consentChange, consentLines, offline, sameFile, sheetLines, switchLines } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
   import { spacedFingerprint } from '$lib/plugins/runtime.svelte';
   import { pluginName } from '$lib/plugins/words';
@@ -34,8 +35,6 @@
   const name = $derived(pluginName(pack, locale()));
   const change = $derived(was ? consentChange(was.manifest, manifest, was.refused) : null);
   const asked = $derived(change ? change.added : consentLines(manifest));
-  const weighty = $derived(asked.filter((l) => l.tier !== 'info'));
-  const small = $derived(asked.filter((l) => l.tier === 'info'));
   const moved = $derived(was?.from && pack.from && !sameFile([was.from, was.manifest.version], [pack.from, pack.manifest.version]) ? pack.from : null);
   const title = $derived(
     ask.kind === 'origin' ? t('plugin.ask_origin_title', { name })
@@ -46,6 +45,9 @@
   );
   /// The switches of optional permissions: one on the first line of each, off unless the viewer gave it before.
   const switches = $derived(ask.kind === 'install' || ask.kind === 'enable' ? switchLines(manifest, [...asked, ...(change?.same ?? [])]) : new Map());
+  /// The lines, and what costs nothing and has no switch said in one sentence after them: nothing to unfold.
+  const sheet = $derived(sheetLines(asked, switches));
+  const quiet = $derived(alsoCan(sheet.quiet));
   let choice = $state<Choice>({});
   $effect.pre(() => {
     choice = ask.kind === 'install' ? sheetChoice(manifest, was) : ask.kind === 'enable' ? sheetChoice(manifest, ask.plugin) : {};
@@ -85,21 +87,16 @@
     {#if change}
       {#if change.added.length}<div class="ask-head">{t('plugin.ask_added')}</div>{:else}<div class="ask-body">{t('plugin.ask_nothing_new')}</div>{/if}
     {/if}
-    <ConsentLines of={pack} lines={weighty} {was} {switches} bind:choice />
+    <ConsentLines of={pack} lines={sheet.listed} {was} {switches} bind:choice />
+    {#if quiet}<div class="ask-body ask-quiet">{quiet}</div>{/if}
     {#if !change && offline(manifest)}<div class="ask-body">{t('plugin.ask_no_network')}</div>{/if}
-    {#if small.length}
-      <details class="ask-more" open={!weighty.length}>
-        <summary>{t('plugin.ask_also')}</summary>
-        <ConsentLines of={pack} lines={small} flat {switches} bind:choice />
-      </details>
-    {/if}
     {#if change?.removed.length && was}
       <div class="ask-head">{t('plugin.ask_removed')}</div>
       <ConsentLines of={was} lines={change.removed} gone flat />
     {/if}
     {#if change?.same.length}
       <details class="ask-more">
-        <summary>{t('plugin.ask_same')}</summary>
+        <summary><span class="ask-chevron"><Glyph name="next" size={12} /></span>{t('plugin.ask_same', { n: change.same.length })}</summary>
         <ConsentLines of={pack} lines={change.same} flat {switches} bind:choice />
       </details>
     {/if}
@@ -158,10 +155,39 @@
     line-height: 1.5;
   }
 
+  .ask-quiet {
+    color: var(--fg3);
+    font-size: 12.5px;
+  }
+
+  /* A fold of the player's own: its chevron, turned down while open, and no marker of the engine's (a
+     flex box has none). */
   .ask-more summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin-bottom: 6px;
     color: var(--fg2);
     font-size: 13px;
     cursor: default;
+  }
+
+  .ask-chevron {
+    display: grid;
+    place-items: center;
+    width: 12px;
+    height: 12px;
+    color: var(--fg3);
+    transition: transform 0.15s ease;
+  }
+
+  .ask-more[open] .ask-chevron {
+    transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ask-chevron {
+      transition: none;
+    }
   }
 </style>

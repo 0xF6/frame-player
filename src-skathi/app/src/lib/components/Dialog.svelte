@@ -17,7 +17,7 @@
   /// prunes CSS selectors it cannot statically see used in the template: a
   /// `class={sheetClass}` passed in from outside would leave `.link-dialog`
   /// looking unused and it would be dropped from the bundle.
-  import { onMount, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import Parts from '$lib/components/Parts.svelte';
   import ScrollFade from '$lib/components/ScrollFade.svelte';
   import { blockContextMenu, keepFocusInView } from '$lib/dom';
@@ -77,6 +77,17 @@
   }: Props = $props();
 
   let sheetEl = $state<HTMLElement | undefined>();
+
+  /// A sheet that turns narrow or wide while open (a plugin's section, from its sign-in to its library)
+  /// comes in again, as a sheet that opens, rather than jumping: opacity and scale, which lay nothing out.
+  /// Two like animations by turns, since one restarts only when its name changes (in a browser, and in
+  /// Skathi's animator). The width it opens at is no turn.
+  let turns = $state(0);
+  let widthWas: boolean | null = null;
+  $effect.pre(() => {
+    if (widthWas !== null && widthWas !== compact) untrack(() => turns++);
+    widthWas = compact;
+  });
   /// The body has more under the footer: then, and only then, a line stands over the footer, as a
   /// shade does under a head (the owner's choice of «Детали 2», 14: 20px round, no line at rest).
   let more = $state(false);
@@ -156,6 +167,8 @@
     class:catalog-dialog={variant === 'catalog' && !compact}
     class:diag-dialog={variant === 'diag' || (variant === 'catalog' && compact)}
     class:split={variant === 'split'}
+    class:turn-a={turns % 2 === 1}
+    class:turn-b={turns > 0 && turns % 2 === 0}
     role="dialog"
     aria-label={label ?? title}
     aria-modal="true"
@@ -241,6 +254,28 @@
     border-radius: var(--r3);
     box-shadow: var(--shade);
     color: var(--fg);
+  }
+
+  .settings.turn-a {
+    animation: sheet-turn-a 0.2s ease-out;
+  }
+
+  .settings.turn-b {
+    animation: sheet-turn-b 0.2s ease-out;
+  }
+
+  @keyframes sheet-turn-a {
+    from {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+
+  @keyframes sheet-turn-b {
+    from {
+      opacity: 0;
+      transform: scale(0.98);
+    }
   }
 
   /* Narrower than the default: it holds one field. */
@@ -439,6 +474,11 @@
     .settings-backdrop,
     .split > :global(*) {
       transition: none;
+    }
+
+    .settings.turn-a,
+    .settings.turn-b {
+      animation: none;
     }
   }
 </style>

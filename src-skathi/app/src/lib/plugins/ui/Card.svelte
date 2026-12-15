@@ -21,7 +21,7 @@
     tab?: boolean;
     /// A row of a large list (`size="l"`).
     large?: boolean;
-    /// A numbered list: the digits of its longest number, which its column is as wide as.
+    /// A numbered list: the digits of its longest number; its column is as wide as that, two at the least.
     digits?: number;
   }
 
@@ -56,16 +56,12 @@
     aria-label={[digits ? String(index + 1) : '', p.title, p.subtitle, ...marks.map((m) => m.text), p.badge, p.corner].filter(Boolean).join(', ')}
     onclick={() => surface.fire(node, 'press')}
   >
-    {#if digits}<span class="pcard-place" style="min-width: {digits}ch" aria-hidden="true">{index + 1}</span>{/if}
+    {#if digits}<span class="pcard-place" style="min-width: {Math.max(2, digits)}ch" aria-hidden="true">{index + 1}</span>{/if}
     <span class="pcard-pic" style="width: {cells.picture.width}px; height: {cells.picture.height}px">
       <Picture src={surface.pictureAt(p.image)} width={cells.picture.width} height={cells.picture.height} name={row ? '' : p.title} />
       {#if p.badge}<span class="pcard-badge">{p.badge}</span>{/if}
-      {#if p.corner || p.watched}
-        <span class="pcard-corners">
-          {#if p.corner}<span class="pcard-corner" style="color: {toneOver(p.cornertone)}">{p.corner}</span>{/if}
-          {#if p.watched}<span class="pcard-seen"><Glyph name="check" size={13} /></span>{/if}
-        </span>
-      {/if}
+      {#if p.corner}<span class="pcard-corner" style="color: {toneOver(p.cornertone)}">{p.corner}</span>{/if}
+      {#if p.watched}<span class="pcard-seen"><Glyph name="check" size={13} /></span>{/if}
       {#if done > 0 && !p.watched}
         <span class="pcard-bar"><span style="width: {Math.max(2, done * 100)}%"></span></span>
       {/if}
@@ -151,17 +147,13 @@
     line-height: 14px;
   }
 
-  /* The second top corner: `corner` and the tick, side by side when there are both. */
-  .pcard-corners {
+  /* One thing to a corner: the badge top left, `corner` top right, the tick bottom right, where a
+     progress bar would be and a film seen to the end has none. On a poster of 80 the three did not fit
+     two to the top. */
+  .pcard-corner {
     position: absolute;
     right: 6px;
     top: 6px;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .pcard-corner {
     padding: 2px 6px;
     border-radius: 5px;
     background: rgba(0, 0, 0, 0.72);
@@ -172,6 +164,9 @@
   }
 
   .pcard-seen {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
     display: grid;
     place-items: center;
     width: 20px;
@@ -243,13 +238,16 @@
     line-height: 18px;
   }
 
+  /* Two digits wide at the least, so that a list of nine has the column of a list of ninety, and held
+     close to its picture: the number is the row's, not a column of its own. */
   .pcard-place {
     flex: none;
+    margin-right: -4px;
     color: var(--fg3);
     font-size: 14px;
     line-height: 20px;
     font-weight: 500;
-    text-align: right;
+    text-align: center;
   }
 
   .pcard-more {
@@ -289,6 +287,7 @@
   }
 
   .pcard.large .pcard-place {
+    margin-right: -8px;
     font-size: 18px;
     line-height: 24px;
   }

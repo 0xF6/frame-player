@@ -224,9 +224,9 @@ A film, a series, an episode. In a shelf or a grid it is a picture over two line
 | `text` | `string` | In a list: two more lines of description. Its line breaks are kept. Up to 600 characters. |
 | `image` | `string` | The picture. Without one the title stands in its place. An address on a host of the manifest. |
 | `badge` | `string` | A few letters over the picture’s corner. Up to 24 characters. |
-| `corner` | `string` | A value over the picture’s other top corner, opposite `badge`: a rating. One line, up to 12 characters. |
+| `corner` | `string` | A value over the picture’s other top corner, opposite `badge`: a rating. Say it here or in `marks`, not in both: the corner is where ratings are compared across a grid or a list, so a rating goes here and `marks` keep the other facts. One line, up to 12 characters. |
 | `cornertone` | a tone | The colour of `corner`, by meaning; `normal` unless said. |
-| `marks` | `readonly Mark[]` | A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. Up to 4, 24 characters each, one line. |
+| `marks` | `readonly Mark[]` | A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. What `corner` or `watched` already says is not repeated here. Up to 4, 24 characters each, one line. |
 | `progress` | `number` | How much was watched, as a bar over the picture. 0 to 1. |
 | `watched` | `boolean` | A tick over the picture: seen to the end. |
 | `disabled` | `boolean` | Cannot be opened. |
