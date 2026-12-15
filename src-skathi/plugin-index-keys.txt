@@ -6,12 +6,13 @@
 # Its own key, never the update feed's (losing or leaking one must not touch the other), and its own
 # prefix in what is signed, "FramePlayer2 plugin index v1\n" (index.rs `DOMAIN`), never the feed's.
 #
-# PLACEHOLDER — no key yet. Until the owner makes the key pair and puts its public half on a line of
-# its own below, no index verifies and `frameplayer2://plugin/install?catalog=<id>` says the catalog
-# cannot be read. To make it (the private key is never printed):
+# To rotate: make a new pair with
 #
 #   node src-skathi/scripts/plugin-index.mjs keygen ~/somewhere-private
 #
-# then the PEM (PKCS#8, as V2_FEED_SIGNING_KEY) goes into the repository secret PLUGINS_INDEX_KEY, an encrypted copy offline, and the
-# printed public key here. To rotate: add the new key, ship a release, then sign with it and take the
-# old line out.
+# (the private key is never printed), add its public half on a line below, ship a release, then put
+# the new PEM (PKCS#8, as V2_FEED_SIGNING_KEY) into the repository secret PLUGINS_INDEX_KEY and take
+# the old line out once copies older than that release no longer matter.
+#
+# Key 1, made 2026-12-15; its PEM is the secret PLUGINS_INDEX_KEY.
+4f935ee8adf9c8e6077f9dda89bac2598b51b6eb0a6db6fc1657a059dfe97f3f

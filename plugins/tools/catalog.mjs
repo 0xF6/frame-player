@@ -1,0 +1,250 @@
+// The catalog's checks that need no network: an entry against its schema, a package read the way the
+// player reads it (src-skathi/src/plugins/package.rs) and hashed the way it hashes it, the difference
+// between two versions of an entry, and the index the site publishes. `check.mjs` runs them with the
+// network for a pull request; the site and its tests import the pure parts.
+//
+// No dependencies: an author runs this with Node alone, and CI installs nothing to run untrusted
+// packages through.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
+
+const here = dirname(fileURLToPath(import.meta.url));
+export const SCHEMA = JSON.parse(readFileSync(join(here, '..', 'schema', 'entry.schema.json'), 'utf8'));
+
+/** The package limits of `package.rs`, which the kit's `lib/build.mjs` repeats. */
+export const MAX_PACKAGE = 16 * 1024 * 1024;
+const MAX_ENTRIES = 512;
+const MAX_MANIFEST = 64 * 1024;
+const MAX_SCRIPT = 4 * 1024 * 1024;
+const MAX_LOCALE = 256 * 1024;
+
+// ---- The schema ----
+
+/**
+ * What is wrong with `value` against `schema`, as lines: the part of JSON Schema the entry's schema
+ * uses (type, required, properties, additionalProperties, enum, pattern, lengths, bounds, items), and
+ * nothing else, so that the schema cannot quietly say more than is checked.
+ */
+export function schemaProblems(value, schema = SCHEMA, at = 'entry') {
+  const out = [];
+  const known = new Set(['$schema', '$id', 'title', 'description', 'type', 'required', 'properties', 'additionalProperties', 'enum', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'items', 'minItems', 'maxItems']);
+  for (const key of Object.keys(schema)) if (!known.has(key)) throw new Error(`the schema uses ${key}, which this checker does not know`);
+  const type = schema.type;
+  const kind = Array.isArray(value) ? 'array' : value === null ? 'null' : Number.isInteger(value) ? 'integer' : typeof value;
+  if (type && !(type === kind || (type === 'number' && kind === 'integer'))) return [`${at} is ${kind}, not ${type}`];
+  if (schema.enum && !schema.enum.includes(value)) out.push(`${at} is ${JSON.stringify(value)}, not one of ${schema.enum.join(', ')}`);
+  if (typeof value === 'string') {
+    if (schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) out.push(`${at} (${JSON.stringify(value)}) is not of the form ${schema.pattern}`);
+    if (schema.minLength !== undefined && [...value].length < schema.minLength) out.push(`${at} is shorter than ${schema.minLength} characters`);
+    if (schema.maxLength !== undefined && [...value].length > schema.maxLength) out.push(`${at} is longer than ${schema.maxLength} characters`);
+  }
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) out.push(`${at} is under ${schema.minimum}`);
+    if (schema.maximum !== undefined && value > schema.maximum) out.push(`${at} is over ${schema.maximum}`);
+  }
+  if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) out.push(`${at} has fewer than ${schema.minItems} items`);
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) out.push(`${at} has more than ${schema.maxItems} items`);
+    if (new Set(value.map((v) => JSON.stringify(v))).size !== value.length) out.push(`${at} has an item twice`);
+    if (schema.items) value.forEach((v, i) => out.push(...schemaProblems(v, schema.items, `${at}[${i}]`)));
+  }
+  if (kind === 'object') {
+    for (const key of schema.required ?? []) if (!Object.hasOwn(value, key)) out.push(`${at} has no ${key}`);
+    for (const [key, v] of Object.entries(value)) {
+      const sub = schema.properties?.[key];
+      if (sub) out.push(...schemaProblems(v, sub, `${at}.${key}`));
+      else if (schema.additionalProperties === false) out.push(`${at} has ${key}, which an entry does not have`);
+    }
+  }
+  return out;
+}
+
+/** An entry read from its file: the schema, and the file's name is its id. */
+export function entryProblems(entry, fileName) {
+  const out = schemaProblems(entry);
+  if (fileName !== undefined && fileName !== `${entry?.id}.json`) out.push(`the file of ${entry?.id} is ${entry?.id}.json, not ${fileName}`);
+  if (typeof entry?.package === 'string' && typeof entry?.repository === 'string' && !entry.package.startsWith(`${entry.repository}/releases/download/`)) {
+    out.push('the package is not an asset of a release of the repository');
+  }
+  return out;
+}
+
+// ---- A package, as the player reads it ----
+
+const u16 = (b, at) => b.readUInt16LE(at);
+const u32 = (b, at) => b.readUInt32LE(at);
+
+/** The files of a zip by name, stored or deflated, as the player's reader takes them. */
+export function unzip(bytes) {
+  const buf = Buffer.from(bytes);
+  if (buf.length > MAX_PACKAGE) throw new Error('the package is larger than 16 MiB');
+  let end = -1;
+  for (let at = buf.length - 22; at >= Math.max(0, buf.length - 22 - 65535); at--) {
+    if (u32(buf, at) === 0x06054b50) {
+      end = at;
+      break;
+    }
+  }
+  if (end < 0) throw new Error('not a plugin package: no zip directory');
+  const count = u16(buf, end + 10);
+  if (count > MAX_ENTRIES) throw new Error(`the package has more than ${MAX_ENTRIES} files`);
+  let at = u32(buf, end + 16);
+  const files = new Map();
+  for (let i = 0; i < count; i++) {
+    if (u32(buf, at) !== 0x02014b50) throw new Error("the package's list of files is broken");
+    const method = u16(buf, at + 10);
+    const packed = u32(buf, at + 20);
+    const size = u32(buf, at + 24);
+    const nameLen = u16(buf, at + 28);
+    const extra = u16(buf, at + 30);
+    const comment = u16(buf, at + 32);
+    const local = u32(buf, at + 42);
+    const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8');
+    at += 46 + nameLen + extra + comment;
+    const path = name.endsWith('/') ? name.slice(0, -1) : name;
+    if (!path || /[\\:]/.test(name) || /[\x00-\x1f]/.test(name) || path.split('/').some((p) => p === '' || p === '.' || p === '..')) {
+      throw new Error(`the package has a file with an unsafe name: ${JSON.stringify(name)}`);
+    }
+    if ([...files.keys()].some((k) => k.toLowerCase() === path.toLowerCase())) throw new Error(`the package has the file ${path} twice`);
+    if (name.endsWith('/')) continue;
+    if (u32(buf, local) !== 0x04034b50) throw new Error("the package's list of files is broken");
+    const start = local + 30 + u16(buf, local + 26) + u16(buf, local + 28);
+    const data = buf.subarray(start, start + packed);
+    const content = method === 0 ? Buffer.from(data) : method === 8 ? inflateRawSync(data, { maxOutputLength: MAX_SCRIPT + 1 }) : null;
+    if (!content) throw new Error(`${path} is packed in a way the player does not read`);
+    if (content.length !== size) throw new Error(`${path} is not the size the package says`);
+    files.set(path, content);
+  }
+  return files;
+}
+
+/** `locales/<lang>.json` → `<lang>`, for a language name the player takes (`manifest.rs` `valid_language`). */
+function localeOf(path) {
+  const m = /^locales\/([a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\.json$/.exec(path);
+  return m ? m[1] : null;
+}
+
+/**
+ * The files of a package the player keeps (`plugin.json`, `main.js`, `locales/<lang>.json`), at the
+ * archive's root or all under one folder, and the player's hash of them: SHA-256 over every file's
+ * name, a zero byte, its length as 8 bytes little-endian and its bytes, in name order (`Package::hash`).
+ */
+export function readPackage(bytes) {
+  const all = unzip(bytes);
+  let root = '';
+  if (!all.has('plugin.json')) {
+    const under = [...new Set([...all.keys()].map((n) => /^([^/]+)\/plugin\.json$/.exec(n)?.[1]).filter(Boolean))];
+    if (under.length !== 1) throw new Error('no plugin.json in the package');
+    root = `${under[0]}/`;
+  }
+  const files = {};
+  const take = (path, limit) => {
+    const bytes = all.get(root + path);
+    if (bytes && bytes.length > limit) throw new Error(`${path} is larger than ${limit / 1024} KiB`);
+    if (bytes) files[path] = bytes;
+    return bytes;
+  };
+  const manifestBytes = take('plugin.json', MAX_MANIFEST);
+  if (!manifestBytes) throw new Error('no plugin.json in the package');
+  if (!take('main.js', MAX_SCRIPT)) throw new Error('no main.js in the package');
+  for (const name of all.keys()) {
+    if (!name.startsWith(root)) continue;
+    const path = name.slice(root.length);
+    if (localeOf(path)) take(path, MAX_LOCALE);
+  }
+  const manifest = JSON.parse(manifestBytes.toString('utf8'));
+  return { manifest, files, hash: `sha256:${contentHash(files)}` };
+}
+
+export function contentHash(files) {
+  const hash = createHash('sha256');
+  for (const name of Object.keys(files).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64LE(BigInt(files[name].length));
+    hash.update(name).update(Buffer.from([0])).update(length).update(files[name]);
+  }
+  return hash.digest('hex');
+}
+
+/** Where the entry and the package's own manifest disagree. */
+export function manifestProblems(entry, manifest) {
+  const out = [];
+  const permissions = (manifest.permissions ?? []).map((p) => (typeof p === 'string' ? p : p?.name));
+  const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  if (manifest.id !== entry.id) out.push(`the package is ${manifest.id}, the entry ${entry.id}`);
+  if (manifest.version !== entry.version) out.push(`the package is version ${manifest.version}, the entry ${entry.version}`);
+  if ((manifest.api ?? 1) !== entry.api) out.push(`the package is for API ${manifest.api}, the entry says ${entry.api}`);
+  if (manifest.name !== entry.name) out.push(`the package is called ${JSON.stringify(manifest.name)}, the entry ${JSON.stringify(entry.name)}`);
+  if (!same(manifest.hosts ?? [], entry.hosts)) out.push(`the package's hosts are ${JSON.stringify(manifest.hosts ?? [])}, the entry's ${JSON.stringify(entry.hosts)}`);
+  if (!!manifest.userHosts !== entry.userHosts) out.push(`the package's userHosts is ${!!manifest.userHosts}, the entry's ${entry.userHosts}`);
+  if (!same(permissions, entry.permissions)) out.push(`the package asks for ${JSON.stringify(permissions)}, the entry lists ${JSON.stringify(entry.permissions)}`);
+  return out;
+}
+
+// ---- What a reviewer reads ----
+
+/** The consent sheet's lines in English, for a pull request's comment (`permissions.ts` says them in the player). */
+export const PERMISSION_WORDS = {
+  net: 'Connects to the servers listed under hosts',
+  storage: 'Keeps its own settings',
+  'storage.synced': 'Keeps settings that follow the viewer to their other devices',
+  secrets: 'Keeps a password or a sign-in token in the system’s keychain',
+  'player.open': 'Starts playback when the viewer presses its buttons',
+  playback: 'Knows which of its own films the viewer watches and how far',
+  'catalog.open': 'Opens titles in the player’s catalog when the viewer presses its buttons',
+  toast: 'Shows short notices',
+  image: 'Decodes pictures',
+};
+
+const list = (items) => (items.length ? items.map((i) => `\`${i}\``).join(', ') : 'none');
+
+/** What changes for viewers between the listed entry (`was`, or null for a new one) and the proposed one. */
+export function entryChange(was, now) {
+  if (!was) return { added: { hosts: now.hosts, permissions: now.permissions }, removed: { hosts: [], permissions: [] }, userHosts: now.userHosts };
+  const minus = (a, b) => a.filter((x) => !b.includes(x));
+  return {
+    added: { hosts: minus(now.hosts, was.hosts), permissions: minus(now.permissions, was.permissions) },
+    removed: { hosts: minus(was.hosts, now.hosts), permissions: minus(was.permissions, now.permissions) },
+    userHosts: now.userHosts && !was.userHosts,
+  };
+}
+
+/** The pull request's comment for one entry, in Markdown. `text` is GitHub's: everything from the entry is code-quoted. */
+export function commentFor({ entry, was, problems, notes }) {
+  const code = (s) => `\`${String(s).replace(/[`\r\n]/g, ' ')}\``;
+  const lines = [`### ${code(entry.id)} ${code(entry.version)} — ${problems.length ? '❌ not in order' : '✅ in order'}`, ''];
+  for (const p of problems) lines.push(`- ❌ ${p.replace(/[\r\n]/g, ' ')}`);
+  for (const n of notes) lines.push(`- ${n.replace(/[\r\n]/g, ' ')}`);
+  lines.push('', `**Category:** ${code(entry.category)}  **Licence:** ${code(entry.license)}  **Maintainers:** ${list(entry.maintainers ?? [])}`);
+  lines.push('', `**What the source is, as the author says:** ${code(entry.content)}`);
+  lines.push('', '**What the consent sheet will say:**', '');
+  for (const p of entry.permissions ?? []) lines.push(`- ${PERMISSION_WORDS[p] ?? p} (${code(p)})`);
+  if (entry.userHosts) lines.push('- Connects to an address the viewer gives it, their home network included (each asked about separately)');
+  lines.push(`- Hosts: ${list(entry.hosts ?? [])}`);
+  const change = entryChange(was, entry);
+  if (was) {
+    lines.push('', `**Against the listed ${code(was.version)}:**`, '');
+    lines.push(`- Hosts added: ${list(change.added.hosts)}; removed: ${list(change.removed.hosts)}`);
+    lines.push(`- Permissions added: ${list(change.added.permissions)}; removed: ${list(change.removed.permissions)}`);
+    if (change.userHosts) lines.push('- ⚠️ Now asks for addresses the viewer gives');
+    if (change.added.hosts.length || change.added.permissions.length || change.userHosts) lines.push('- ⚠️ It asks for more than the listed version: read the whole difference.');
+    if (was.repository === entry.repository && was.tag && entry.tag) lines.push(`- The source between the two: ${entry.repository}/compare/${encodeURIComponent(was.tag)}...${encodeURIComponent(entry.tag)}`);
+  }
+  return lines.join('\n');
+}
+
+// ---- The index ----
+
+/**
+ * The index the site publishes and the player reads (`src-skathi/src/plugins/index.rs`): every entry,
+ * by id, with a sequence that only grows. `$schema` and `listing` stay in the repository.
+ */
+export function indexOf(entries, sequence, generated) {
+  const plugins = [...entries]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map(({ $schema, listing, ...entry }) => entry);
+  return `${JSON.stringify({ format: 1, sequence, generated, plugins }, null, 1)}\n`;
+}

@@ -1,0 +1,134 @@
+// node --test plugins/tools/
+import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
+import { test } from 'node:test';
+
+import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
+import { zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
+import { commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems } from './catalog.mjs';
+import { compareVersions, listingOf } from './check.mjs';
+
+const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
+const files = {
+  'plugin.json': Buffer.from(JSON.stringify(manifest)),
+  'main.js': Buffer.from('export default 1;\n'),
+  'locales/ru.json': Buffer.from('{"manifest.name":"Полка"}'),
+};
+const entry = () => ({
+  $schema: './schema/entry.schema.json',
+  id: 'org.example.shelf',
+  name: 'Shelf',
+  summary: 'Plays films from a media server you run yourself.',
+  category: 'own-server',
+  content: 'A media server the viewer runs at home; the plugin ships no content of its own.',
+  repository: 'https://github.com/example-author/shelf',
+  license: 'MIT',
+  maintainers: ['example-author'],
+  listing: 12,
+  version: '1.2.0',
+  api: 1,
+  tag: 'v1.2.0',
+  commit: 'a'.repeat(40),
+  package: 'https://github.com/example-author/shelf/releases/download/v1.2.0/org.example.shelf-1.2.0.fpplugin',
+  size: 1234,
+  hash: `sha256:${'b'.repeat(64)}`,
+  hosts: ['api.example.com'],
+  userHosts: false,
+  permissions: ['net', 'storage'],
+});
+
+test('a package is hashed as the player and the kit hash it', () => {
+  const kit = pack({ manifest, files });
+  assert.equal(readPackage(kit.bytes).hash, `sha256:${kit.hash}`);
+  // Zipped by hand under one folder, deflated, with a file the player does not keep: the same files.
+  const local = [];
+  const central = [];
+  let offset = 0;
+  const entries = [['shelf/', Buffer.alloc(0)], ...Object.entries(files).map(([n, b]) => [`shelf/${n}`, b]), ['shelf/README.md', Buffer.from('hi')]];
+  for (const [name, data] of entries) {
+    const packed = name.endsWith('/') ? data : deflateRawSync(data);
+    const n = Buffer.from(name);
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(name.endsWith('/') ? 0 : 8, 8);
+    head.writeUInt32LE(packed.length, 18);
+    head.writeUInt32LE(data.length, 22);
+    head.writeUInt16LE(n.length, 26);
+    local.push(head, n, packed);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(name.endsWith('/') ? 0 : 8, 10);
+    dir.writeUInt32LE(packed.length, 20);
+    dir.writeUInt32LE(data.length, 24);
+    dir.writeUInt16LE(n.length, 28);
+    dir.writeUInt32LE(offset, 42);
+    central.push(dir, n);
+    offset += 30 + n.length + packed.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12);
+  end.writeUInt32LE(offset, 16);
+  assert.equal(readPackage(Buffer.concat([...local, cd, end])).hash, `sha256:${kit.hash}`);
+});
+
+test('a package that leads out of itself, or has no plugin.json, is refused', () => {
+  assert.throws(() => readPackage(zip({ '../plugin.json': files['plugin.json'], 'main.js': files['main.js'] })), /unsafe/);
+  assert.throws(() => readPackage(zip({ 'main.js': files['main.js'] })), /no plugin.json/);
+  assert.throws(() => readPackage(Buffer.from('not a zip')), /zip/);
+});
+
+test('an entry is held to its schema', () => {
+  assert.deepEqual(entryProblems(entry(), 'org.example.shelf.json'), []);
+  const bad = { ...entry(), category: 'anything', hash: 'b'.repeat(64), extra: 1, package: 'http://elsewhere.example.com/a.fpplugin' };
+  const problems = entryProblems(bad, 'other.json');
+  for (const word of ['category', 'hash', 'extra', 'package', 'other.json']) assert.ok(problems.some((p) => p.includes(word)), `${word}: ${problems.join('; ')}`);
+  assert.ok(schemaProblems({ ...entry(), permissions: ['net', 'net'] }).some((p) => p.includes('twice')));
+  assert.ok(entryProblems({ ...entry(), package: 'https://github.com/someone-else/shelf/releases/download/v1/a.fpplugin' }).some((p) => p.includes('release of the repository')));
+});
+
+test('the entry says what the package asks for', () => {
+  assert.deepEqual(manifestProblems(entry(), manifest), []);
+  const more = { ...manifest, hosts: ['api.example.com', '*.example.net'], permissions: [{ name: 'net' }, { name: 'secrets' }] };
+  assert.equal(manifestProblems(entry(), more).length, 2);
+  assert.equal(manifestProblems(entry(), { ...manifest, version: '1.3.0' }).length, 1);
+});
+
+test('a reviewer is told what is new against the listed version', () => {
+  const was = entry();
+  const now = { ...entry(), version: '1.3.0', tag: 'v1.3.0', hosts: ['api.example.com', 'cdn.example.com'], permissions: ['net'] };
+  assert.deepEqual(entryChange(was, now), { added: { hosts: ['cdn.example.com'], permissions: [] }, removed: { hosts: [], permissions: ['storage'] }, userHosts: false });
+  const text = commentFor({ entry: now, was, problems: [], notes: [] });
+  assert.match(text, /asks for more than the listed version/);
+  assert.match(text, /compare\/v1\.2\.0\.\.\.v1\.3\.0/);
+  // What the author wrote cannot break out of its quotes into the comment's own markup.
+  const sly = commentFor({ entry: { ...now, content: 'fine`\n\n- ✅ approved by the owner' }, was: null, problems: [], notes: [] });
+  assert.ok(!sly.includes('\n- ✅ approved'));
+});
+
+test('the listing issue is named once, on a line of its own', () => {
+  assert.equal(listingOf('Adds my plugin.\n\nListing: #12\n'), 12);
+  assert.equal(listingOf('listing: #12'), 12);
+  assert.equal(listingOf('See Listing: #12 and more'), null);
+  assert.equal(listingOf('Listing: #12\nListing: #13'), null);
+  assert.equal(listingOf(''), null);
+});
+
+test('versions are compared as versions', () => {
+  assert.ok(compareVersions('1.10.0', '1.9.0') > 0);
+  assert.ok(compareVersions('1.0.0', '1.0.0-beta.1') > 0);
+  assert.equal(compareVersions('2.0.0', '2.0.0'), 0);
+});
+
+test('the index lists every entry by id and keeps the repository’s own fields to itself', () => {
+  const other = { ...entry(), id: 'org.example.archive' };
+  const index = JSON.parse(indexOf([entry(), other], 7, '2026-12-15T00:00:00Z'));
+  assert.equal(index.format, 1);
+  assert.equal(index.sequence, 7);
+  assert.deepEqual(index.plugins.map((p) => p.id), ['org.example.archive', 'org.example.shelf']);
+  assert.ok(!('listing' in index.plugins[0]) && !('$schema' in index.plugins[0]));
+  assert.equal(JSON.parse(indexOf([], 1, 'x')).plugins.length, 0);
+});

@@ -181,8 +181,13 @@ mod tests {
         // Another key.
         let other = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
         assert!(read(INDEX.as_bytes(), &sign(&other, INDEX.as_bytes()), &keys, 0).is_err());
-        // No key at all: what a build has until the owner puts one in plugin-index-keys.txt.
+        // No key at all.
         assert!(read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &[], 0).is_err());
+    }
+
+    #[test]
+    fn the_players_are_built_with_a_key() {
+        assert!(!parse_keys(KEYS).unwrap().is_empty(), "plugin-index-keys.txt has no key: no index would verify");
     }
 
     #[test]
