@@ -166,7 +166,12 @@ pub(super) fn prepare_key(path: &std::path::Path, meta: &std::fs::Metadata, audi
 /// LRU by mtime; the file just produced is never pruned — a cap of zero
 /// therefore means "keep nothing but the current session's file", and the
 /// frontend deletes that one too when the session ends.
+///
+/// A partial file written to lately is another run's, still going (one that began as this one
+/// ended): it is not a cache entry, and deleting it fails that run at its rename. One untouched
+/// for `STALE_PART` is what a run that never finished left, and is pruned like the rest.
 pub(super) fn prune_cast_cache(dir: &std::path::Path, keep: &std::path::Path, cap: u64) {
+    const STALE_PART: std::time::Duration = std::time::Duration::from_secs(3600);
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -178,7 +183,12 @@ pub(super) fn prune_cast_cache(dir: &std::path::Path, keep: &std::path::Path, ca
                 return None;
             }
             let m = e.metadata().ok()?;
-            Some((p, m.len(), m.modified().ok()?))
+            let modified = m.modified().ok()?;
+            let writing = p.extension().is_some_and(|x| x == "part") && !modified.elapsed().is_ok_and(|age| age >= STALE_PART);
+            if writing {
+                return None;
+            }
+            Some((p, m.len(), modified))
         })
         .collect();
     let keep_size = keep.metadata().map(|m| m.len()).unwrap_or(0);
@@ -386,6 +396,7 @@ pub(super) fn run_sound_prepare(
     sound: &SoundOut,
     duration: f64,
     cap_bytes: u64,
+    generation: u64,
 ) -> Result<(), String> {
     let args = sound_args(sound)?;
     let mut cmd = ffmpeg_command(ffmpeg);
@@ -398,11 +409,12 @@ pub(super) fn run_sound_prepare(
         .args(["-vn", "-sn", "-dn"])
         .args(&args)
         .arg(tmp);
-    finish_prepare(service, cmd, tmp, out, duration, cap_bytes)
+    finish_prepare(service, cmd, tmp, out, duration, cap_bytes, generation)
 }
 
 /// Run a prepare's ffmpeg and put its file in place: the partial file goes on failure, the cache
-/// is pruned around the new one on success.
+/// is pruned around the new one on success. `generation` is the cancel generation the prepare was
+/// asked for in (`run_ffmpeg_job`).
 fn finish_prepare(
     service: &Arc<CastService>,
     cmd: std::process::Command,
@@ -410,8 +422,9 @@ fn finish_prepare(
     out: &std::path::Path,
     duration: f64,
     cap_bytes: u64,
+    generation: u64,
 ) -> Result<(), String> {
-    if let Err(e) = run_ffmpeg_job(service, cmd, duration) {
+    if let Err(e) = run_ffmpeg_job(service, cmd, duration, generation) {
         let _ = std::fs::remove_file(tmp);
         return Err(e);
     }
@@ -523,6 +536,7 @@ pub(super) fn run_prepare(
     hevc_tag: bool,
     duration: f64,
     cap_bytes: u64,
+    generation: u64,
 ) -> Result<(), String> {
     let mut cmd = ffmpeg_command(ffmpeg);
     cmd.arg("-y")
@@ -531,7 +545,7 @@ pub(super) fn run_prepare(
         .arg("-i")
         .arg(src)
         .args(["-map", "0:v:0"])
-        .args(["-map", &format!("0:a:{}", audio_index.max(0))])
+        .args(["-map", &audio_map(audio_index)])
         .args(["-c:v", "copy"]);
     if hevc_tag {
         // The tag the receiver's MP4 parser expects for HEVC; wrong on H.264,
@@ -549,7 +563,17 @@ pub(super) fn run_prepare(
         cmd.args(["-c:a", "copy"]);
     }
     cmd.args(["-movflags", "+faststart", "-f", "mp4"]).arg(tmp);
-    finish_prepare(service, cmd, tmp, out, duration, cap_bytes)
+    finish_prepare(service, cmd, tmp, out, duration, cap_bytes, generation)
+}
+
+/// The audio `-map` of a prepare. The first track is what the page asks for when a file has no
+/// sound at all (it names no track), so that one is optional: a film without sound is copied
+/// without it. Any other is a track somebody chose, and a file without it is an error.
+pub(super) fn audio_map(audio_index: i64) -> String {
+    match audio_index.max(0) {
+        0 => "0:a:0?".to_string(),
+        n => format!("0:a:{n}"),
+    }
 }
 
 /// Spawn one ffmpeg, park it for cancellation, forward its progress, reap it.
@@ -559,10 +583,15 @@ pub(super) fn run_prepare(
 /// One job at a time is what the page asks for, and what is kept when it does not: a job that
 /// starts while another runs ends the other (its child is killed, and it answers "canceled"), and a
 /// job that ends takes back the child with its own number only.
+///
+/// `generation` is the cancel generation the job was asked for in (`prepare_generation`): a
+/// cancel since then ends it wherever it is — before its ffmpeg starts, once it is parked, and
+/// after it has finished, before the caller puts its output in place.
 pub(crate) fn run_ffmpeg_job(
     service: &Arc<CastService>,
     mut cmd: std::process::Command,
     duration: f64,
+    generation: u64,
 ) -> Result<(), String> {
     use std::io::BufRead as _;
 
@@ -570,8 +599,13 @@ pub(crate) fn run_ffmpeg_job(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
 
-    // The service is going away (the player is quitting): nothing new starts.
-    if service.closing.load(std::sync::atomic::Ordering::Relaxed) {
+    let canceled = || {
+        service.closing.load(std::sync::atomic::Ordering::Relaxed)
+            || service.cancels.load(std::sync::atomic::Ordering::SeqCst) != generation
+    };
+    // The service is going away (the player is quitting), or the job was canceled while it waited
+    // to start: nothing new starts.
+    if canceled() {
         return Err("canceled".into());
     }
     let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
@@ -582,15 +616,33 @@ pub(crate) fn run_ffmpeg_job(
 
     // Parked in the service so `cast_prepare_cancel` can kill it.
     let job = service.jobs.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let displaced = service.prepare.lock().unwrap_or_else(|p| p.into_inner()).replace((job, child));
+    let displaced = {
+        let mut parked = service.prepare.lock().unwrap_or_else(|p| p.into_inner());
+        // A cancel since the check above: this attempt is stale, and it ends its own child rather
+        // than displace one a start after the cancel parked there.
+        if canceled() {
+            drop(parked);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("canceled".into());
+        }
+        parked.replace((job, child))
+    };
     if let Some((_, mut old)) = displaced {
         let _ = old.kill();
         let _ = old.wait();
     }
-    // A quit that came between the check above and the parking has already looked for a child to
-    // kill and found none: this one must not outlive the player.
-    if service.closing.load(std::sync::atomic::Ordering::Relaxed) {
-        super::prepare_cancel(service);
+    // A quit or a cancel that came between the check above and the parking has already looked
+    // for a child to kill and found none: this one, if it is still the parked one, is ended here.
+    if canceled() {
+        let mine = {
+            let mut parked = service.prepare.lock().unwrap_or_else(|p| p.into_inner());
+            if parked.as_ref().is_some_and(|(id, _)| *id == job) { parked.take() } else { None }
+        };
+        if let Some((_, mut child)) = mine {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     // Drain stderr on its own thread: `-loglevel error` keeps it tiny, but a
@@ -661,12 +713,39 @@ pub(crate) fn run_ffmpeg_job(
         let tail = err.lines().last().unwrap_or("ffmpeg failed").to_string();
         return Err(tail);
     }
+    // A cancel after the child left the slot found nothing to kill: the output it made is not put
+    // in place (a private file's copy must not outlive the session that ended).
+    if canceled() {
+        return Err("canceled".into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run's partial file is spared while it is being written, and pruned once it is a leftover.
+    #[test]
+    fn the_prune_spares_a_partial_file_being_written() {
+        let dir = std::env::temp_dir().join(format!("frameplayer2-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keep = dir.join("new.mp4");
+        std::fs::write(&keep, b"new").unwrap();
+        let old = dir.join("old.mp4");
+        std::fs::write(&old, b"old").unwrap();
+        let running = dir.join("k.7.part");
+        std::fs::write(&running, b"part").unwrap();
+        let left = dir.join("k.3.part");
+        std::fs::write(&left, b"part").unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        std::fs::File::options().write(true).open(&left).unwrap().set_modified(day_ago).unwrap();
+        prune_cast_cache(&dir, &keep, 0);
+        assert!(keep.exists() && running.exists());
+        assert!(!old.exists() && !left.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tracks_args_map_every_track_and_dedupe_inputs() {

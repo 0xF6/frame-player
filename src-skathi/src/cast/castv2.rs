@@ -625,6 +625,18 @@ impl Pump {
                     };
                     let player_state = entry["playerState"].as_str().unwrap_or("");
                     let idle_reason = entry["idleReason"].as_str().unwrap_or("");
+                    // While our LOAD is pending, a status of the media it displaces (an answer to
+                    // the poll, a broadcast) says nothing about the new media: taken as its answer,
+                    // it cleared the pending LOAD, and the LOAD's own failure that followed was then
+                    // nobody's — the page went on showing playback. The answer to the LOAD carries
+                    // its requestId, whatever session number the receiver gives the new media.
+                    if let Some(load) = self.load_request {
+                        let answers_load = payload["requestId"].as_u64() == Some(load);
+                        let displaced = self.media_session.is_some() && entry["mediaSessionId"].as_i64() == self.media_session;
+                        if displaced && !answers_load {
+                            return Ok(false);
+                        }
+                    }
                     // A LOAD in flight displaces the previous media session,
                     // and the receiver announces that as MEDIA_STATUS
                     // IDLE/INTERRUPTED for the OLD session before the new one
@@ -927,16 +939,25 @@ pub(crate) async fn probe_receiver(ip: IpAddr, port: u16) -> Result<String, Stri
             return Err("no RECEIVER_STATUS within 6 s".into());
         }
         let mut len = [0u8; 4];
-        if tokio::time::timeout(left, rd.read_exact(&mut len)).await.is_err() {
-            return Err("no RECEIVER_STATUS within 6 s".into());
+        match tokio::time::timeout(left, rd.read_exact(&mut len)).await {
+            Err(_) => return Err("no RECEIVER_STATUS within 6 s".into()),
+            // Closed before a frame began: nothing more will come, so the check ends now rather than
+            // reading an empty socket until its deadline.
+            Ok(Err(_)) => return Err("connection closed".into()),
+            Ok(Ok(_)) => {}
         }
         let n = u32::from_be_bytes(len) as usize;
         if n > MAX_FRAME {
             return Err("oversized frame".into());
         }
+        // The body is held to the same deadline: a receiver that sends a length and then stalls
+        // must not keep the device check waiting with no limit.
         let mut buf = vec![0u8; n];
-        if rd.read_exact(&mut buf).await.is_err() {
-            return Err("connection closed mid-frame".into());
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rd.read_exact(&mut buf)).await {
+            Err(_) => return Err("no RECEIVER_STATUS within 6 s".into()),
+            Ok(Err(_)) => return Err("connection closed mid-frame".into()),
+            Ok(Ok(_)) => {}
         }
         let Some(msg) = wire::decode(&buf) else {
             continue;

@@ -36,6 +36,9 @@ pub(crate) enum Fault {
     NoFetch,
     /// The connection is dropped right after LOAD.
     Vanish,
+    /// A LOAD after the first is answered with LOAD_FAILED, after a status of the media it
+    /// displaces (the order a receiver may send them in).
+    StaleThenFail,
 }
 
 /// One request the receiver made of the URL it was given.
@@ -99,9 +102,14 @@ pub(crate) fn fnv(bytes: &[u8]) -> u64 {
 }
 
 /// One request as a receiver makes it, recorded.
+///
+/// Only ever on loopback (no test speaks to a device on the network): a URL whose host is not a
+/// loopback address is not fetched, and a redirect is not followed — it is the answer.
 pub(crate) async fn fetch(method: &str, url: &str, range: Option<&str>, headers: &[(&str, &str)]) -> Fetch {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| reqwest::Client::builder().no_proxy().build().expect("client"));
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().expect("client")
+    });
     let mut req = client.request(reqwest::Method::from_bytes(method.as_bytes()).expect("method"), url);
     if let Some(range) = range {
         req = req.header("Range", range);
@@ -119,6 +127,10 @@ pub(crate) async fn fetch(method: &str, url: &str, range: Option<&str>, headers:
         bytes: 0,
         hash: 0,
     };
+    if !super::url_on_loopback(url) {
+        eprintln!("[fake] not fetched, not on loopback: {url}");
+        return out;
+    }
     let Ok(res) = req.timeout(std::time::Duration::from_secs(10)).send().await else {
         return out;
     };
@@ -273,6 +285,10 @@ async fn serve(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, f
                         send(&mut wr, TRANSPORT, NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": request })).await
                     }
                     Fault::Vanish => return,
+                    Fault::StaleThenFail if p.url.is_some() => {
+                        send(&mut wr, TRANSPORT, NS_MEDIA, media_status(&p, &json!(0), None)).await
+                            && send(&mut wr, TRANSPORT, NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": request })).await
+                    }
                     Fault::NoFetch => {
                         p.url = Some(url);
                         p.playing = false;

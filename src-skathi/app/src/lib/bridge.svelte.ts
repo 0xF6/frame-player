@@ -322,6 +322,7 @@ async function checkReorder(pos: number, path: string | null) {
 }
 
 function onFileLoaded() {
+  player.fileLoads++;
   noteFileOpened();
   upNextFileLoaded();
   // The demo's own load, landing while a file of the viewer's is being opened, is not that file's

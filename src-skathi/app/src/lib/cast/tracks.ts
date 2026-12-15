@@ -18,10 +18,14 @@ import { noteMime, noteRefusal } from './record';
 import { restartConversion } from './session';
 import { cast, session } from './state.svelte';
 
-/// Whether the television refuses this sound track (`castSwitchAudio` says so): a converted stream
-/// carries only the film's own tracks, never a dub from a separate file.
+/// Whether the television refuses this sound track (`castSwitchAudio` says so): a converted stream,
+/// and a Google Cast copy of a film, carry only the film's own tracks, never a dub from a separate
+/// file. A sound file's external track is copied from its own file, so it is not refused. Only where
+/// `castSwitchAudio` goes on to say so: a session with no source of its own (a torrent's stream)
+/// switches nothing and says nothing, and the local switch keeps its own message.
 export function castRefusesAudio(track: Track): boolean {
-  return cast.remote && !!session.conversion && convertAudioIndex(player.audioTracks, track) === null;
+  if (!cast.remote || !session.castSrcPath || convertAudioIndex(player.audioTracks, track) !== null) return false;
+  return !!session.conversion || (cast.transport === 'cast' && !soundOnly(player));
 }
 
 /**
@@ -63,29 +67,39 @@ export async function castSwitchAudio(track: Track): Promise<void> {
     return;
   }
   const codec = track.codec?.toLowerCase() ?? null;
-  // A sound file's track is cut out into a copy of its own, whatever the file is in (`sound.ts`).
+  // A sound file's track is cut out into a copy of its own, whatever the file is in (`sound.ts`),
+  // an external one from its own file.
   const sound = soundOnly(player) ? soundCopy(codec ?? '', 'cast', track.sampleRate ?? 0) : undefined;
+  // Otherwise the prepare opens the film and nothing beside it: a dub from a separate file cannot go,
+  // and the television keeps the track it has.
+  const audioIndex = sound ? 0 : convertAudioIndex(player.audioTracks, track);
+  if (audioIndex === null) {
+    showOsd(t('cast.external_audio'));
+    return;
+  }
   const transcode = sound ? sound.codec !== 'copy' : !(codec && CAST_AUDIO_COPY.includes(codec));
-  const audioIndex = Math.max(0, player.audioTracks.indexOf(track));
   const channels = track.channels ?? 6;
   const hidden = isPrivatePath(src);
   // The session this switch belongs to, and what its receiver was told the film is called: a session
-  // that ended or was replaced while the copy was made gets nothing of it.
+  // that ended or was replaced while the copy was made gets nothing of it. And the pick: a later one
+  // (a track already cached, loaded while this one is still being made) is what the viewer chose.
   const mine = session.attempt;
   const turn = ++session.switchSeq;
   const overtaken = () => !cast.active || session.attempt !== mine || session.switchSeq !== turn;
   const title = session.castTitle;
   // The kind of copy is fixed now: a session that replaces this one may be HLS while this copy is an MP4.
   const progressive = !session.sessionHls;
+  // No prepare is started, and no popup put up, for a switch already overtaken.
+  const alive = () => !overtaken();
   try {
     // The switch follows the session's transport: an HLS session gets a fresh
     // rendition (the displaced session dir is cleaned by cast_load Rust-side),
     // a progressive one re-prepares the MP4 (cached per track).
     const prepared = session.sessionHls
-      ? await prepareHls(src, transcode, audioIndex, channels, session.sessionHls === 'fmp4')
+      ? await prepareHls(src, transcode, audioIndex, channels, session.sessionHls === 'fmp4', alive)
       : sound
-        ? await prepareSound(src, sound, track)
-        : await prepareForCast(src, transcode, audioIndex, channels);
+        ? await prepareSound(src, sound, track, alive)
+        : await prepareForCast(src, transcode, audioIndex, channels, undefined, alive);
     if (overtaken()) {
       // Made for a session that is gone, or a switch a newer one overtook: a private copy is not left
       // in the cache, and the receiver is not given a track the viewer has already moved past.
@@ -130,9 +144,10 @@ export async function castSwitchAudio(track: Track): Promise<void> {
     showOsd(track.parts ?? track.label);
   } catch (e) {
     console.warn('castSwitchAudio failed:', e);
-    if (session.attempt !== mine || loadSuperseded(String(e))) return;
+    // Overtaken (a session that ended or was replaced, or a later pick) or superseded: that one speaks.
+    if (overtaken() || loadSuperseded(String(e))) return;
     // The session survives on the old track; the popup must still be replaced.
-    if (cast.active) showOsd(t('cast.prepare_failed'));
+    showOsd(t('cast.prepare_failed'));
   }
 }
 
@@ -179,8 +194,9 @@ async function dlnaSwitchSub(track: Track | null): Promise<void> {
   const mine = session.attempt;
   session.dlnaSubPath = next;
   // The load begins with a Stop, and the poll must not read that as the
-  // viewer stopping the film — the same guard as moving to the next episode.
-  session.advancing = true;
+  // viewer stopping the film — the same guard as moving to the next episode. Counted: a reload
+  // overtaken by another must not lift it while that one still sends its Stop.
+  session.advancing++;
   try {
     const mime = await dlnaLoad({
       path: src,
@@ -194,7 +210,6 @@ async function dlnaSwitchSub(track: Track | null): Promise<void> {
     showOsd(track!.parts ?? track!.label);
   } catch (e) {
     console.warn('dlna subtitle switch failed:', e);
-    session.advancing = false;
     // A newer load (another subtitle picked, the queue) took the renderer over: nothing ended.
     if (session.attempt !== mine || loadSuperseded(String(e))) return;
     // A reload the renderer refused says so in the report, with the MIME this load offered.
@@ -202,6 +217,6 @@ async function dlnaSwitchSub(track: Track | null): Promise<void> {
     if (refusal) noteRefusal(refusal.phase, refusal.mime);
     if (cast.active) await endCast({ osd: t('cast.err_load'), resumeLocal: true });
   } finally {
-    session.advancing = false;
+    session.advancing = Math.max(0, session.advancing - 1);
   }
 }

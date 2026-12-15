@@ -68,7 +68,7 @@ pub(crate) use castv2::probe_receiver;
 pub(crate) use prepare::{ffmpeg_bin, ffmpeg_command, run_ffmpeg_job, HLS_DIR};
 pub(crate) use server::{
     attach_caption, caption_mime, cast_mime_for, lan_ip_for_device, release_server, serve_conversion, serve_dir,
-    serve_one_file, server_hits, server_peers, server_remote_hits, CAPTION_DIR, LIVE_FEATURES,
+    serve_one_file, server_hits, server_peers, server_remote_hits, torrent_served_as, CAPTION_DIR, LIVE_FEATURES,
 };
 
 use castv2::{run_session, Cmd, StatusInner};
@@ -76,7 +76,7 @@ use discovery::Discovery;
 use prepare::{
     prepare_key, prune_cast_cache, resolve_sound, run_prepare, run_sound_prepare, sound_caps, sound_key, tracks_command, tracks_key,
 };
-use server::{cast_mime, ensure_server, stop_server, Registered, Server};
+use server::{cast_mime, ensure_server_for, release_registration, stop_server, Registered, Server, TorrentSource};
 use util::{dir_size, urlencode};
 
 // ---- The cast session ------------------------------------------------------
@@ -117,6 +117,10 @@ pub struct CastService {
     /// so canceling never contends with the session lock.
     prepare: Mutex<Option<(u64, std::process::Child)>>,
     jobs: AtomicU64,
+    /// Bumped by every `prepare_cancel`. A prepare reads it when it is asked for, and a cancel
+    /// that comes before its ffmpeg is parked (nothing there to kill yet), or after its ffmpeg
+    /// has left the slot, still ends it: `run_ffmpeg_job` checks it at both ends.
+    cancels: AtomicU64,
     /// Set by `shutdown`: no ffmpeg starts after it.
     closing: AtomicBool,
     /// Who hears how far a prepare has got, 0..1 (`native:cast`'s `prepare` event).
@@ -304,6 +308,18 @@ pub fn connect(service: &Arc<CastService>, device: CastDeviceInfo) -> Result<(),
     Ok(())
 }
 
+/// The LAN server for a load, bound only while the load is the newest: one a newer load superseded
+/// while its listener was being bound answers `superseded`, as it would at any later check.
+async fn server_for_load(
+    service: &Arc<CastService>,
+    device_ip: IpAddr,
+    ticket: u64,
+) -> Result<(IpAddr, u16, Arc<server::ServeShared>), String> {
+    ensure_server_for(service, device_ip, || service.newest_load(ticket))
+        .await
+        .map_err(|e| if service.newest_load(ticket) { e } else { SUPERSEDED.into() })
+}
+
 /// Register the file with the LAN server and tell the TV to open it.
 ///
 /// `hidden` is the privacy gate: the URL carries the token instead of the
@@ -331,6 +347,15 @@ pub async fn load(
     } else {
         file.clone()
     };
+    // A session directory is served whole and removed when it is displaced, so it must be one the
+    // segmenter made: directly inside the cache's HLS folder, compared after both are resolved.
+    if is_hls {
+        let base = service.cache_dir().join(HLS_DIR).canonicalize().ok();
+        let parent = serve_root.canonicalize().ok().and_then(|d| d.parent().map(std::path::Path::to_path_buf));
+        if base.is_none() || parent != base {
+            return Err("not a prepared session".into());
+        }
+    }
 
     let (device_ip, cmd_tx) = {
         let inner = service.lock();
@@ -339,7 +364,23 @@ pub async fn load(
     };
     let device_ip: IpAddr = device_ip.parse().map_err(|_| "bad device ip".to_string())?;
 
-    let (ip, port, shared) = ensure_server(service, device_ip).await?;
+    // From here to the send, one load at a time, and only the newest: two loads that both bound
+    // their server would otherwise register and send in either order, the receiver ending on the
+    // older item — under the older item's title — while its token no longer served anything. The
+    // listener is taken inside the turn too: one taken before it could be released by the load
+    // ahead (its session gone) while this one waited, and this one's URL would name a listener
+    // that is stopped.
+    let _turn = service.load_turn.lock().await;
+    // A load a newer one has superseded does not bind a listener, nor replace the newer one's.
+    if !service.newest_load(ticket) {
+        return Err(SUPERSEDED.into());
+    }
+    let (ip, port, shared) = server_for_load(service, device_ip, ticket).await?;
+    // Asked again once the listener is there: an existing one is reused without the `wanted` test,
+    // and a load superseded meanwhile answers so rather than registering and sending.
+    if !service.newest_load(ticket) {
+        return Err(SUPERSEDED.into());
+    }
 
     let basename = file
         .file_name()
@@ -348,24 +389,15 @@ pub async fn load(
     let mime = if is_hls { "application/x-mpegURL" } else { cast_mime(&basename) };
     let token = format!("{:032x}", rand::random::<u128>());
     let url_name = if !is_hls && hidden {
-        let ext = basename.rsplit('.').next().unwrap_or("mp4").to_ascii_lowercase();
-        format!("{token}.{ext}")
+        util::private_url_name(&token, &basename)
     } else {
         urlencode(&basename)
     };
     let url = format!("http://{}/c/{token}/{url_name}", std::net::SocketAddr::new(ip, port));
-
-    // From here to the send, one load at a time, and only the newest: two loads that both bound
-    // their server would otherwise register and send in either order, the receiver ending on the
-    // older item — under the older item's title — while its token no longer served anything.
-    let _turn = service.load_turn.lock().await;
-    if !service.newest_load(ticket) {
-        return Err(SUPERSEDED.into());
-    }
     let replaced = {
         let mut reg = shared.reg.lock().unwrap_or_else(|p| p.into_inner());
         let old = reg.take();
-        *reg = Some(Registered { token, path: serve_root.clone(), mime, dir: is_hls, caption: None, torrent: None });
+        *reg = Some(Registered { token: token.clone(), path: serve_root.clone(), mime, dir: is_hls, caption: None, torrent: None });
         shared.hits.store(0, Ordering::Relaxed);
         shared.peers.lock().unwrap_or_else(|p| p.into_inner()).clear();
         shared.remote_hits.store(0, Ordering::Relaxed);
@@ -373,9 +405,12 @@ pub async fn load(
     };
     // A displaced HLS session (the audio switch) leaves its segment directory
     // behind; it is transient by contract, so it goes now rather than at
-    // disconnect. Never the one just registered.
+    // disconnect. Never the one just registered, and never a conversion's that is
+    // still the current one: that directory is its owner's to remove (`convert::stop`),
+    // and a later converted load would serve it again.
     if let Some(old) = replaced {
-        if old.dir && old.path != serve_root {
+        let converting = convert::current(service).is_some_and(|c| c.dir == old.path);
+        if old.dir && old.path != serve_root && !converting {
             let _ = std::fs::remove_dir_all(&old.path);
         }
     }
@@ -385,7 +420,7 @@ pub async fn load(
     // stay up with its file and its token and nobody to end it. It goes, and the load with it.
     let current = service.lock().session.as_ref().is_some_and(|s| s.cmd_tx.same_channel(&cmd_tx));
     if !current {
-        release_server(service);
+        release_registration(service, &token);
         return Err("session ended".into());
     }
     cmd_tx
@@ -414,10 +449,16 @@ pub async fn load_converted(service: &Arc<CastService>, position: f64, title: Op
     if !service.newest_load(ticket) {
         return Err(SUPERSEDED.into());
     }
-    let url = serve_conversion(service, device_ip, conversion.clone(), "application/x-mpegURL").await?;
+    // Committed and registered only while this is the newest load, which a disconnect is not.
+    let url = serve_conversion(service, device_ip, conversion.clone(), "application/x-mpegURL", || service.newest_load(ticket))
+        .await
+        .map_err(|e| if service.newest_load(ticket) { e } else { SUPERSEDED.into() })?;
     let current = service.lock().session.as_ref().is_some_and(|s| s.cmd_tx.same_channel(&cmd_tx));
     if !current {
-        release_server(service);
+        // What this load registered, and only that: the token is the URL's segment after `/c/`.
+        if let Some(token) = url.split("/c/").nth(1).and_then(|rest| rest.split('/').next()) {
+            release_registration(service, token);
+        }
         return Err("session ended".into());
     }
     // Sent while the conversion is still the current one: a newer conversion's load, on this same
@@ -461,6 +502,10 @@ pub fn load_url(
 /// they feed mpv, turning the television's own Range requests into piece
 /// priority. The privacy rule is unchanged: one source behind a random token,
 /// and a private-root file is named after the token instead of itself.
+///
+/// It is a load like the others in what it replaces: it takes a number when it is asked for, so a
+/// local load asked for earlier and still binding answers `superseded` instead of replacing the
+/// torrent with an older film, and it registers only while it is itself the newest.
 pub async fn serve_torrent(
     service: &Arc<CastService>,
     info_hash: String,
@@ -469,13 +514,27 @@ pub async fn serve_torrent(
     device_ip: String,
     hidden: bool,
 ) -> Result<String, String> {
+    let ticket = service.begin_load();
     let device_ip: IpAddr = device_ip.parse().map_err(|_| "bad device address".to_string())?;
-    let (ip, port, shared) = ensure_server(service, device_ip).await?;
+    // The listener is taken inside the turn, as `load` takes it.
+    let _turn = service.load_turn.lock().await;
+    if !service.newest_load(ticket) {
+        return Err(SUPERSEDED.into());
+    }
+    let (ip, port, shared) = server_for_load(service, device_ip, ticket).await?;
     let token = format!("{:032x}", rand::random::<u128>());
-    let ext = name.rsplit('.').next().unwrap_or("mkv").to_ascii_lowercase();
-    let url_name = if hidden { format!("{token}.{ext}") } else { urlencode(&name) };
+    let url_name = if hidden { util::private_url_name(&token, &name) } else { urlencode(&name) };
     let url = format!("http://{}/c/{token}/{url_name}", std::net::SocketAddr::new(ip, port));
     {
+        // Under the service's lock, where a disconnect supersedes it: the listener is still the
+        // installed one and this is still the newest load, or nothing is registered.
+        let inner = service.lock();
+        if !service.newest_load(ticket) {
+            return Err(SUPERSEDED.into());
+        }
+        if !inner.server.as_ref().is_some_and(|s| Arc::ptr_eq(&s.shared, &shared)) {
+            return Err("canceled".into());
+        }
         let mut reg = shared.reg.lock().unwrap_or_else(|p| p.into_inner());
         *reg = Some(Registered {
             token,
@@ -485,7 +544,7 @@ pub async fn serve_torrent(
             mime: cast_mime(&name),
             dir: false,
             caption: None,
-            torrent: Some((info_hash.to_ascii_lowercase(), index, name)),
+            torrent: Some(TorrentSource { hash: info_hash.to_ascii_lowercase(), index, name, mime: None }),
         });
         shared.hits.store(0, Ordering::Relaxed);
         shared.peers.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -547,6 +606,9 @@ pub fn disconnect(service: &Arc<CastService>) -> f64 {
 fn end_session(service: &Arc<CastService>) -> (f64, Option<crate::net_runtime::JoinHandle<()>>) {
     let (session, server) = {
         let mut inner = service.lock();
+        // Every load still on its way is superseded, under the lock its listener is committed and a
+        // torrent registered under: none of them installs a listener or a file after the session.
+        service.begin_load();
         (inner.session.take(), inner.server.take())
     };
     let mut last = 0.0;
@@ -653,7 +715,17 @@ pub struct PrepareArgs {
     pub sound: Option<SoundOut>,
 }
 
+/// A partial file of its own for each prepare run. Two runs of one copy (the same file asked for
+/// twice) shared `<key>.part`: the second ffmpeg opened it before it displaced the first, and the
+/// first, canceled, deleted the second's file — whose rename then failed (macOS) once it finished.
+/// Each run now removes only its own partial file; the copy's name is still the key's.
+fn partial_path(dir: &std::path::Path, key: &str) -> PathBuf {
+    static RUN: AtomicU64 = AtomicU64::new(0);
+    dir.join(format!("{key}.{}.part", RUN.fetch_add(1, Ordering::Relaxed)))
+}
+
 pub async fn prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<String, String> {
+    let generation = prepare_generation(service);
     let src = PathBuf::from(&a.path);
     let meta = src.metadata().map_err(|e| format!("{e}"))?;
     let dir = service.cache_dir();
@@ -668,19 +740,20 @@ pub async fn prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<Strin
     }
     // A name of its own for each run: a run that a newer one displaced cleans up its own partial
     // file, never the newer one's under the same key.
-    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
-    let tmp = dir.join(format!("{stem}.{}.part", RUN.fetch_add(1, Ordering::Relaxed)));
+    let tmp = partial_path(&dir, stem);
 
     let service = service.clone();
     let out_result = out.clone();
     crate::net_runtime::spawn_blocking(move || {
         let cap = a.cap_bytes.max(0.0) as u64;
         match &sound {
-            Some(sound) => run_sound_prepare(&service, &ffmpeg, &src, &tmp, &out_result, a.audio_index, sound, a.duration, cap),
+            Some(sound) => {
+                run_sound_prepare(&service, &ffmpeg, &src, &tmp, &out_result, a.audio_index, sound, a.duration, cap, generation)
+            }
             None => run_prepare(
                 &service, &ffmpeg, &src, &tmp, &out_result,
-                a.audio_index, a.transcode_audio, a.channels, a.hevc_tag, a.duration, cap,
+                a.audio_index, a.transcode_audio, a.channels, a.hevc_tag, a.duration, cap, generation,
             ),
         }
     })
@@ -716,6 +789,7 @@ pub struct TracksArgs {
 ///
 /// `probe` answers only from the cache: `Some` if this exact copy exists.
 pub async fn prepare_tracks(service: &Arc<CastService>, a: TracksArgs) -> Result<Option<String>, String> {
+    let generation = prepare_generation(service);
     let src = PathBuf::from(&a.path);
     let meta = src.metadata().map_err(|e| format!("{e}"))?;
     let dir = service.cache_dir();
@@ -730,13 +804,13 @@ pub async fn prepare_tracks(service: &Arc<CastService>, a: TracksArgs) -> Result
         return Ok(None);
     }
     let ffmpeg = ffmpeg_bin().ok_or("no ffmpeg binary")?;
-    let tmp = dir.join(format!("{key}.part"));
+    let tmp = partial_path(&dir, &key);
     let cmd = tracks_command(&ffmpeg, &src, &tmp, &a.audio, &a.subs, a.hevc_tag);
     let service = service.clone();
     let out_result = out.clone();
     let (duration, cap) = (a.duration, a.cap_bytes.max(0.0) as u64);
     crate::net_runtime::spawn_blocking(move || {
-        if let Err(e) = run_ffmpeg_job(&service, cmd, duration) {
+        if let Err(e) = run_ffmpeg_job(&service, cmd, duration, generation) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
@@ -788,6 +862,7 @@ fn served(service: &Arc<CastService>) -> Option<PathBuf> {
 /// here — skipping whatever directory is currently being served.
 pub async fn hls_prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<String, String> {
     let PrepareArgs { path, audio_index, transcode_audio, channels, fmp4, duration, .. } = a;
+    let generation = prepare_generation(service);
     let src = PathBuf::from(&path);
     if !src.is_file() {
         return Err("no such file".into());
@@ -826,7 +901,7 @@ pub async fn hls_prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<S
             .arg("-i")
             .arg(&src)
             .args(["-map", "0:v:0"])
-            .args(["-map", &format!("0:a:{}", audio_index.max(0))])
+            .args(["-map", &prepare::audio_map(audio_index)])
             .args(["-c:v", "copy"]);
         // **The audio ladder is a property of the transport, not of the file.**
         // The progressive path passes E-AC-3 through to the TV's own decoder
@@ -889,7 +964,7 @@ pub async fn hls_prepare(service: &Arc<CastService>, a: PrepareArgs) -> Result<S
         }
         cmd.arg(&playlist);
 
-        let result = run_ffmpeg_job(&service, cmd, duration);
+        let result = run_ffmpeg_job(&service, cmd, duration, generation);
         if result.is_err() {
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -949,7 +1024,13 @@ pub fn clear_cache(service: &Arc<CastService>) -> u64 {
     freed
 }
 
+/// The cancel generation a prepare asked for now belongs to (`CastService::cancels`).
+pub(crate) fn prepare_generation(service: &Arc<CastService>) -> u64 {
+    service.cancels.load(Ordering::SeqCst)
+}
+
 pub fn prepare_cancel(service: &Arc<CastService>) {
+    service.cancels.fetch_add(1, Ordering::SeqCst);
     let child = service.prepare.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some((_, mut child)) = child {
         let _ = child.kill();
@@ -964,6 +1045,25 @@ pub fn prepare_cancel(service: &Arc<CastService>) {
 pub fn forget_prepared(service: &Arc<CastService>, path: String) -> Result<(), String> {
     let dir = service.cache_dir();
     let target = PathBuf::from(&path);
+    // An AirPlay rendition the page cut and the receiver never took (a later pick overtook it, its
+    // replace failed): a session directory of `airplay_hls`, directly under its root, never the one
+    // being served. Nothing registers it, so nothing else would take it away at the end.
+    if crate::airplay_hls::is_session_dir(&target) {
+        let root = crate::airplay_hls::sessions_root(service).canonicalize();
+        let parent = target.parent().and_then(|p| p.canonicalize().ok());
+        return match (parent, root) {
+            (Some(parent), Ok(root)) if parent == root => {
+                let real = target.canonicalize().ok();
+                if real.is_some() && real == served(service).and_then(|p| p.canonicalize().ok()) {
+                    return Ok(());
+                }
+                let _ = std::fs::remove_dir_all(&target);
+                Ok(())
+            }
+            (None, _) | (_, Err(_)) => Ok(()),
+            _ => Err("not a prepared file".into()),
+        };
+    }
     let inside = match (target.parent().and_then(|p| p.canonicalize().ok()), dir.canonicalize()) {
         (Some(parent), Ok(dir)) => parent == dir,
         // No such folder: nothing was prepared, so there is nothing to forget.

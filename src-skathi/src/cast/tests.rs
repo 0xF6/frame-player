@@ -220,6 +220,18 @@ async fn each_failure_is_its_own_error() {
         disconnect(&service);
     }
 
+    // A second LOAD that fails after a status of the media it displaces: the failure is the new
+    // LOAD's, and the status of the old media does not stand in for its answer.
+    let tv = fake::start(Fault::StaleThenFail).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    connect(&service, tv.device()).unwrap();
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "playing").await;
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "error").await;
+    assert_eq!(status(&service).error.as_deref(), Some("load_failed"));
+    disconnect(&service);
+
     // LOAD accepted, nothing fetched: no error from the receiver, and zero requests.
     let tv = fake::start(Fault::NoFetch).await;
     let service = CastService::with_cache(dir.join("cache"));
@@ -270,6 +282,149 @@ async fn a_load_that_lost_its_session_leaves_no_server() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A load that ends without sending lets go of what it registered, never of what a newer load
+/// registered on the same listener since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_releases_only_its_own_registration() {
+    let dir = scratch("own-registration");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let tv = fake::start(Fault::None).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    connect(&service, tv.device()).unwrap();
+    load(&service, file.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "playing").await;
+    let url = tv.log.lock().unwrap().loads[0]["media"]["contentId"].as_str().unwrap().to_string();
+    server::release_registration(&service, "0123456789abcdef0123456789abcdef");
+    assert!(served_url_for_tests(&service).is_some(), "another load's registration was released");
+    server::release_registration(&service, token_of(&url));
+    assert!(served_url_for_tests(&service).is_none());
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A torrent asked for while an older local load is still on its way supersedes it: the older
+/// load sends nothing, and what the server answers for is the torrent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_supersedes_an_older_local_load() {
+    let dir = scratch("torrent-newest");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let tv = fake::start(Fault::None).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    connect(&service, tv.device()).unwrap();
+    state_is(&service, "connected").await;
+    // Both are held at the turn until both have taken their numbers.
+    let turn = service.load_turn.lock().await;
+    let older = {
+        let (svc, path) = (service.clone(), file.to_string_lossy().into_owned());
+        tokio::spawn(async move { load(&svc, path, 0.0, None, false, None).await })
+    };
+    wait_for("the local load's number", 10, || service.loads.load(Ordering::SeqCst) == 1).await;
+    let torrent = {
+        let svc = service.clone();
+        let ip = tv.device().ip;
+        tokio::spawn(async move { serve_torrent(&svc, "ab".repeat(20), 0, "film.mkv".into(), ip, false).await })
+    };
+    wait_for("the torrent's number", 10, || service.loads.load(Ordering::SeqCst) == 2).await;
+    drop(turn);
+    assert_eq!(older.await.unwrap().unwrap_err(), SUPERSEDED);
+    let url = torrent.await.unwrap().unwrap();
+    assert_eq!(token_of(&served_url_for_tests(&service).unwrap()), token_of(&url));
+    assert!(tv.log.lock().unwrap().loads.is_empty(), "the older load reached the receiver");
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A disconnect while a torrent is still on its way supersedes it: no listener and no file are left
+/// behind after the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_supersedes_a_torrent_on_its_way() {
+    let service = CastService::with_cache(scratch("torrent-disconnect"));
+    let turn = service.load_turn.lock().await;
+    let torrent = {
+        let svc = service.clone();
+        tokio::spawn(async move { serve_torrent(&svc, "ab".repeat(20), 0, "film.mkv".into(), "127.0.0.1".into(), false).await })
+    };
+    wait_for("the torrent's number", 10, || service.loads.load(Ordering::SeqCst) == 1).await;
+    disconnect(&service);
+    drop(turn);
+    assert_eq!(torrent.await.unwrap().unwrap_err(), SUPERSEDED);
+    assert!(service.lock().server.is_none(), "a listener outlived the session");
+}
+
+/// A conversion's registration the caller no longer wants (a newer load asked for, a disconnect)
+/// installs no listener of its own: the one serving the newer load stays up, and serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unwanted_conversion_does_not_replace_the_listener() {
+    let dir = scratch("conversion-unwanted");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let service = CastService::with_cache(dir.join("cache"));
+    let newer = serve_one_file(&service, "127.0.0.1".parse().unwrap(), &file, false, None).await.unwrap();
+    let conversion = convert::by_hand_for(&service, convert::Target::Hls);
+    // Another address, so the commit would replace the listener if it were let.
+    let other: IpAddr = "::1".parse().unwrap();
+    let refused = serve_conversion(&service, other, conversion, "application/x-mpegURL", || false).await;
+    assert_eq!(refused.unwrap_err(), "canceled");
+    assert_eq!(fetch("GET", &newer, None, &[]).await.status, 200);
+    release_server(&service);
+    convert::stop(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A load waiting for the turn takes its listener only once it has it: the load ahead may let go of
+/// the listener on its way out, and a URL taken before that would name one that is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_load_waiting_for_the_turn_serves_from_a_live_listener() {
+    let dir = scratch("turn-listener");
+    let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
+    blob(&a, 2000);
+    blob(&b, 3000);
+    let tv = fake::start(Fault::None).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    connect(&service, tv.device()).unwrap();
+    state_is(&service, "connected").await;
+    load(&service, a.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    let first = served_url_for_tests(&service).unwrap();
+    let turn = service.load_turn.lock().await;
+    let next = {
+        let (svc, path) = (service.clone(), b.to_string_lossy().into_owned());
+        tokio::spawn(async move { load(&svc, path, 0.0, None, false, None).await })
+    };
+    wait_for("the second load's number", 10, || service.loads.load(Ordering::SeqCst) == 2).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // The load ahead lets go of what it registered, as one whose session ended does.
+    server::release_registration(&service, token_of(&first));
+    drop(turn);
+    next.await.unwrap().unwrap();
+    wait_for("the second LOAD", 10, || tv.log.lock().unwrap().loads.len() == 2).await;
+    let sent = tv.log.lock().unwrap().loads[1]["media"]["contentId"].as_str().unwrap().to_string();
+    assert_eq!(fetch("GET", &sent, None, &[]).await.status, 200);
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A request for the file registered before is answered 404 and is nobody's fetch of the file
+/// registered now: who asked is counted only for what they asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_for_the_previous_file_is_not_counted_for_this_one() {
+    let dir = scratch("peers");
+    let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
+    blob(&a, 2000);
+    blob(&b, 3000);
+    let service = CastService::with_cache(dir.join("cache"));
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let old = serve_one_file(&service, loopback, &a, false, None).await.unwrap();
+    let new = serve_one_file(&service, loopback, &b, false, None).await.unwrap();
+    assert_eq!(fetch("GET", &old, None, &[]).await.status, 404);
+    assert!(server_peers(&service).is_empty(), "{:?}", server_peers(&service));
+    assert_eq!(fetch("GET", &new, None, &[]).await.status, 200);
+    assert_eq!(server_peers(&service), vec![loopback]);
+    release_server(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A subtitle's extension cannot put anything into the URL or the header it is named in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caption_url_is_made_of_the_token() {
@@ -277,13 +432,34 @@ async fn a_caption_url_is_made_of_the_token() {
     let file = dir.join("a.mp4");
     blob(&file, 100);
     let service = CastService::with_cache(dir.join("cache"));
-    serve_one_file(&service, "127.0.0.1".parse().unwrap(), &file, false, None).await.unwrap();
+    let video = serve_one_file(&service, "127.0.0.1".parse().unwrap(), &file, false, None).await.unwrap();
+    // Not to a registration it was not made for.
+    assert!(attach_caption(&service, &dir.join("x.srt"), false, "http://127.0.0.1:1/c/another/a.mp4").is_none());
     for (name, ext) in [("x.SRT", "srt"), ("x.s r\rt", "srt"), ("x.a/b", "srt"), ("x", "srt"), ("x.vtt", "vtt")] {
-        let url = attach_caption(&service, &dir.join(name)).unwrap();
+        let url = attach_caption(&service, &dir.join(name), false, &video).unwrap();
         let token = token_of(&url).to_string();
         assert_eq!(url.rsplit('/').next(), Some(format!("{token}.{ext}").as_str()), "{name}");
     }
     release_server(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A torrent registration takes the type a DLNA load negotiated, and only the torrent registered now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_is_answered_with_the_type_its_load_named() {
+    let dir = scratch("torrent-type");
+    let service = CastService::with_cache(dir.join("cache"));
+    let hash = "ab".repeat(20);
+    let url = serve_torrent(&service, hash.clone(), 0, "Film.mkv".into(), "127.0.0.1".into(), false).await.unwrap();
+    assert!(!torrent_served_as(&service, "http://127.0.0.1:1/c/another/Film.mkv", "video/x-mkv"));
+    assert!(torrent_served_as(&service, &url, "video/x-mkv"));
+    {
+        let inner = service.inner.lock().unwrap();
+        let reg = inner.server.as_ref().unwrap().shared.reg.lock().unwrap();
+        assert_eq!(reg.as_ref().unwrap().torrent.as_ref().unwrap().mime.as_deref(), Some("video/x-mkv"));
+    }
+    release_server(&service);
+    assert!(!torrent_served_as(&service, &url, "video/x-mkv"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -335,6 +511,15 @@ async fn a_rendition_is_one_flat_directory() {
     let service = CastService::with_cache(dir.join("cache"));
     connect(&service, tv.device()).unwrap();
     state_is(&service, "connected").await;
+    // A playlist anywhere else is not served as a session: its folder would be served whole, and
+    // removed when displaced.
+    let elsewhere = dir.join("index.m3u8");
+    std::fs::write(&elsewhere, "#EXTM3U\n").unwrap();
+    let refused = load(&service, elsewhere.to_string_lossy().into_owned(), 0.0, None, false, Some("ts".into())).await;
+    assert_eq!(refused.unwrap_err(), "not a prepared session");
+    let nested = session.join("inner").join("index.m3u8");
+    std::fs::write(&nested, "#EXTM3U\n").unwrap();
+    assert!(load(&service, nested.to_string_lossy().into_owned(), 0.0, None, false, Some("ts".into())).await.is_err());
     load(&service, session.join("index.m3u8").to_string_lossy().into_owned(), 0.0, Some("T".into()), true, Some("ts".into())).await.unwrap();
     state_is(&service, "playing").await;
     let sent = tv.log.lock().unwrap().loads[0].clone();
@@ -451,6 +636,32 @@ async fn a_sound_copy_carries_the_sound_alone_in_its_own_container() {
     assert!(std::fs::read_dir(dir.join("cache")).unwrap().flatten().all(|e| e.path().extension().is_none_or(|x| x != "part")));
 }
 
+/// A film with no sound at all is copied as it is: the page names the first track for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_film_without_sound_is_prepared_without_it() {
+    let dir = scratch("silent");
+    let Some(ffmpeg) = ffmpeg_bin() else {
+        eprintln!("SKIPPED: no ffmpeg CLI");
+        return;
+    };
+    let src = dir.join("silent.mkv");
+    let made = ffmpeg_command(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5:duration=2", "-c:v", "mpeg4"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let service = CastService::with_cache(dir.join("cache"));
+    let out = prepare(&service, args(&src, true, 2.0)).await.unwrap();
+    let held = streams(Path::new(&out));
+    assert!(held.contains("Video: mpeg4") && !held.contains("Audio:"), "{held}");
+    let playlist = hls_prepare(&service, args(&src, false, 2.0)).await.unwrap();
+    assert!(Path::new(&playlist).parent().unwrap().join("seg00000.ts").exists());
+    // A track somebody chose that the file does not have is still an error.
+    assert!(prepare(&service, PrepareArgs { audio_index: 1, ..args(&src, true, 2.0) }).await.is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prepared_copy_is_made_cached_and_served() {
     let dir = scratch("prepare");
@@ -504,6 +715,18 @@ async fn a_prepared_copy_is_made_cached_and_served() {
     disconnect(&service);
     forget_prepared(&service, out.clone()).unwrap();
     assert!(!Path::new(&out).exists());
+
+    // An AirPlay rendition nobody took goes whole; a directory of another name does not.
+    let root = crate::airplay_hls::sessions_root(&service);
+    let rendition = root.join("ap-00000000000000aa");
+    std::fs::create_dir_all(&rendition).unwrap();
+    std::fs::write(rendition.join("master.m3u8"), "#EXTM3U").unwrap();
+    let other = root.join("conv-1");
+    std::fs::create_dir_all(&other).unwrap();
+    forget_prepared(&service, rendition.to_string_lossy().into_owned()).unwrap();
+    assert!(!rendition.exists());
+    assert!(forget_prepared(&service, other.to_string_lossy().into_owned()).is_err());
+    assert!(other.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -612,6 +835,57 @@ async fn a_prepare_is_canceled_and_leaves_nothing() {
     let svc = service.clone();
     std::thread::spawn(move || shutdown(&svc)).join().unwrap();
     assert_eq!(two.await.unwrap().unwrap_err(), "canceled");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cancel that comes before the job's ffmpeg exists (nothing parked to kill) still ends it: the
+/// job never starts, and a prepare asked for after the cancel runs as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_before_ffmpeg_starts_ends_the_job() {
+    let dir = scratch("cancel-early");
+    let Some(ffmpeg) = ffmpeg_bin() else {
+        eprintln!("SKIPPED: no ffmpeg CLI");
+        return;
+    };
+    let service = CastService::with_cache(dir.join("cache"));
+    let out = dir.join("out.mkv");
+    let command = || {
+        let mut cmd = ffmpeg_command(&ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5:duration=1", "-c:v", "mpeg4"]).arg(&out);
+        cmd
+    };
+    let asked = prepare_generation(&service);
+    prepare_cancel(&service);
+    assert_eq!(run_ffmpeg_job(&service, command(), 1.0, asked).unwrap_err(), "canceled");
+    assert!(!out.exists(), "ffmpeg ran for a canceled job");
+    run_ffmpeg_job(&service, command(), 1.0, prepare_generation(&service)).unwrap();
+    assert!(out.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same copy asked for twice: the later run displaces the earlier one and puts the copy in
+/// place, its partial file untouched by the earlier one's cleanup.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_run_of_the_same_copy_is_the_one_that_lands() {
+    let dir = scratch("same-copy");
+    let Some(src) = clip(&dir, 600) else {
+        eprintln!("SKIPPED: no ffmpeg CLI");
+        return;
+    };
+    let service = CastService::with_cache(dir.join("cache"));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    service.on_progress(move |f| {
+        let _ = tx.send(f);
+    });
+    let run = |service: Arc<CastService>, src: PathBuf| tokio::spawn(async move { prepare(&service, args(&src, true, 600.0)).await });
+    let one = run(service.clone(), src.clone());
+    let _ = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("progress");
+    let two = run(service.clone(), src.clone());
+    assert_eq!(one.await.unwrap().unwrap_err(), "canceled");
+    let out = two.await.unwrap().expect("the second run lands");
+    assert!(Path::new(&out).is_file());
+    let parts: Vec<_> = std::fs::read_dir(dir.join("cache")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "part")).collect();
+    assert!(parts.is_empty(), "{parts:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -801,9 +1075,12 @@ async fn a_picture_cast_cannot_decode_is_converted_while_it_plays() {
     // Past the film's end there is nothing to wait for.
     let past = fetch("GET", &format!("{root}seg00008.ts"), None, &[]).await;
     assert_eq!(past.status, 503);
+    // A reading, not a pace: a loaded or slow machine may convert slower than real time. The runs
+    // report it every half second and at their end, so on a slow machine the run that made the
+    // segment behind may not have said it yet: it is waited for, not assumed.
+    wait_for("a speed reading", 10, || convert::status(&service).speed != 0.0).await;
     let st = convert::status(&service);
     assert_eq!(st.info.as_ref().map(|i| i.encoder), Some(encoder));
-    // A reading, not a pace: a loaded or slow machine may convert slower than real time.
     assert!(st.speed.is_finite() && st.speed > 0.0, "{}", st.speed);
 
     // The end of the session ends the encoder and takes its files.
@@ -921,7 +1198,7 @@ fn the_film_is_as_long_as_its_picture_and_is_its_picture() {
         };
         let s = convert::probe(&file, 0).unwrap();
         assert!((s.duration - 12.0).abs() < 0.2, "{name}: {}", s.duration);
-        assert_eq!(convert::segment_count(s.duration), 3, "{name}");
+        assert_eq!(convert::segment_count(s.duration, s.fps), 3, "{name}");
     }
     // Two pictures (an alternative angle, larger, second) and a cover marked as one (MP4, which
     // lists it last): what is measured is the stream the encode maps, and never the cover.
@@ -968,11 +1245,13 @@ async fn a_stop_while_the_file_is_read_leaves_nothing() {
     let service = CastService::with_cache(dir.join("cache"));
     service.convert_pause.store(600, std::sync::atomic::Ordering::Relaxed);
     let args = convert::ConvertArgs { path: src.to_string_lossy().into_owned(), target: convert::Target::Hls, position: 0.0, audio_index: 0 };
+    // The stop comes once the attempt holds its number, whenever the task first runs.
+    let before = convert::epoch_for_tests(&service);
     let attempt = {
         let service = service.clone();
         tokio::spawn(async move { convert::start(&service, args).await })
     };
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    wait_for("the attempt to take its number", 10, || convert::epoch_for_tests(&service) > before).await;
     convert::stop(&service);
     assert_eq!(attempt.await.unwrap().unwrap_err(), "canceled");
     assert!(convert::current(&service).is_none());
@@ -982,12 +1261,13 @@ async fn a_stop_while_the_file_is_read_leaves_nothing() {
     // Of two attempts, the later one owns the conversion and the earlier one ends.
     service.convert_pause.store(300, std::sync::atomic::Ordering::Relaxed);
     let args = |p: f64| convert::ConvertArgs { path: src.to_string_lossy().into_owned(), target: convert::Target::Hls, position: p, audio_index: 0 };
+    let before = convert::epoch_for_tests(&service);
     let first = {
         let service = service.clone();
         let a = args(0.0);
         tokio::spawn(async move { convert::start(&service, a).await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_for("the first attempt to take its number", 10, || convert::epoch_for_tests(&service) > before).await;
     let second = convert::start(&service, args(4.5)).await.unwrap();
     assert_eq!(first.await.unwrap().unwrap_err(), "canceled");
     assert_eq!(convert::current(&service).map(|c| c.info.start), Some(second.start));
