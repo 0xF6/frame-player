@@ -758,10 +758,10 @@ pub async fn control(service: &Arc<DlnaService>, action: String, value: Option<f
                     if seeked.is_ok() {
                         s.time = target;
                         s.reported_at = Some(std::time::Instant::now());
-                        if paused.is_ok() {
-                            s.seek_target = Some((target, std::time::Instant::now() + PAUSED_SEEK_HOLD));
-                        }
                     }
+                    // The hold is this seek's or none: one left by an earlier paused seek would
+                    // otherwise turn away the reports of where this one went.
+                    s.seek_target = (seeked.is_ok() && paused.is_ok()).then(|| (target, std::time::Instant::now() + PAUSED_SEEK_HOLD));
                     if paused.is_ok() {
                         s.state = "paused".into();
                         s.settle_until = Some(std::time::Instant::now() + SETTLE);
