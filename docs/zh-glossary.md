@@ -197,6 +197,7 @@ Frame Player, mpv, mpv.conf, FFmpeg, yt-dlp, OpenSubtitles, BitTorrent, DHT, MSE
 | English | zh-CN | Note |
 |---|---|---|
 | plugin | 插件 | not yet read by the native reviewer; the word every mainland app uses |
+| the plugin catalog (the reviewed list on the site, and the badge on the consent sheet) | 插件库 | after 片库 (the film catalog); never 插件目录 |
 | a plugin's section (of the start screen) | 栏目 | the plugin's own area; 分区 reads as a disk partition |
 | allow / revoke (an address granted to a plugin) | 允许 / 撤销 | |
 | network access (what a plugin may connect to, Settings, Plugins) | 网络访问 | |

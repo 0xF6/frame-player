@@ -62,6 +62,18 @@ jobs:
           UPDATES_ORIGIN: ${{ vars.R2_PUBLIC_URL_UPDATES }}
         run: bun run build
 
+      # The plugin catalog's index (dist/plugins/index.json, from plugins/*.json) is signed before
+      # anything is deployed, with the key installed players carry the public half of
+      # (src-skathi/plugin-index-keys.txt). The script refuses a key that is not on that list, and a
+      # missing secret stops the deploy: an unsigned or wrongly signed index is never published. A pull
+      # request's preview has no secret and an index no player accepts.
+      - name: Sign the plugin index
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          PLUGINS_INDEX_KEY: ${{ secrets.PLUGINS_INDEX_KEY }}
+        run: node src-skathi/scripts/plugin-index.mjs sign site/dist/plugins/index.json
+
       # Prints which account the token can see and which permissions it carries.
       # A deploy that fails with "No access to the specified resource" says
       # nothing about which of the two secrets is wrong; this does.

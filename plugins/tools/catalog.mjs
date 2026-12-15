@@ -238,13 +238,4 @@ export function commentFor({ entry, was, problems, notes }) {
 
 // ---- The index ----
 
-/**
- * The index the site publishes and the player reads (`src-skathi/src/plugins/index.rs`): every entry,
- * by id, with a sequence that only grows. `$schema` and `listing` stay in the repository.
- */
-export function indexOf(entries, sequence, generated) {
-  const plugins = [...entries]
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map(({ $schema, listing, ...entry }) => entry);
-  return `${JSON.stringify({ format: 1, sequence, generated, plugins }, null, 1)}\n`;
-}
+export { indexOf } from './index-file.mjs';
