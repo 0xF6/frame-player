@@ -287,12 +287,6 @@
   },
   {
     "name": "bitflags",
-    "version": "1.3.2",
-    "license": "MIT/Apache-2.0",
-    "repository": "https://github.com/bitflags/bitflags"
-  },
-  {
-    "name": "bitflags",
     "version": "2.13.2",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/bitflags/bitflags"
@@ -760,9 +754,16 @@
   },
   {
     "name": "dirs",
-    "version": "6.0.0",
+    "version": "5.0.1",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/soc/dirs-rs",
+    "platforms": "macOS"
+  },
+  {
+    "name": "dirs-sys",
+    "version": "0.4.1",
+    "license": "MIT OR Apache-2.0",
+    "repository": "https://github.com/dirs-dev/dirs-sys-rs",
     "platforms": "macOS"
   },
   {
@@ -1417,12 +1418,6 @@
     "version": "0.2.4",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/image-rs/image-webp"
-  },
-  {
-    "name": "imagesize",
-    "version": "0.14.0",
-    "license": "MIT",
-    "repository": "https://github.com/Roughsketch/imagesize"
   },
   {
     "name": "imagesize",
@@ -2410,12 +2405,6 @@
   },
   {
     "name": "png",
-    "version": "0.17.16",
-    "license": "MIT OR Apache-2.0",
-    "repository": "https://github.com/image-rs/image-png"
-  },
-  {
-    "name": "png",
     "version": "0.18.1",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/image-rs/image-png"
@@ -2675,13 +2664,13 @@
   },
   {
     "name": "redjs",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/redjs"
   },
   {
     "name": "redjs-macros",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/redjs"
   },
@@ -2720,12 +2709,6 @@
     "version": "0.13.5",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/seanmonstar/reqwest"
-  },
-  {
-    "name": "resvg",
-    "version": "0.46.0",
-    "license": "Apache-2.0 OR MIT",
-    "repository": "https://github.com/linebender/resvg"
   },
   {
     "name": "resvg",
@@ -3065,116 +3048,116 @@
   },
   {
     "name": "sk-app",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-clipboard",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-css",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-desktop",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-editor",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-effects",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-elements",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-ffi",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-intrinsics",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-isolate",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-locale",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-payload",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-permissions",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-resample",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-runtime",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-storage",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-tree",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "sk-windows",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi",
     "platforms": "Windows"
   },
   {
     "name": "skathi",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
@@ -3219,13 +3202,13 @@
   },
   {
     "name": "skathi-macros",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/argon-chat/skathi"
   },
   {
     "name": "skathi-taffy",
-    "version": "0.16.1",
+    "version": "0.16.2",
     "license": "MIT",
     "repository": "https://github.com/argon-chat/taffy"
   },
@@ -3481,21 +3464,9 @@
   },
   {
     "name": "tiny-skia",
-    "version": "0.11.4",
-    "license": "BSD-3-Clause",
-    "repository": "https://github.com/RazrFalcon/tiny-skia"
-  },
-  {
-    "name": "tiny-skia",
     "version": "0.12.0",
     "license": "BSD-3-Clause",
     "repository": "https://github.com/linebender/tiny-skia"
-  },
-  {
-    "name": "tiny-skia-path",
-    "version": "0.11.4",
-    "license": "BSD-3-Clause",
-    "repository": "https://github.com/RazrFalcon/tiny-skia/tree/master/path"
   },
   {
     "name": "tiny-skia-path",
@@ -3788,12 +3759,6 @@
     "version": "0.6.0",
     "license": "MIT",
     "repository": "https://github.com/denoland/rust-urlpattern"
-  },
-  {
-    "name": "usvg",
-    "version": "0.46.0",
-    "license": "Apache-2.0 OR MIT",
-    "repository": "https://github.com/linebender/resvg"
   },
   {
     "name": "usvg",
