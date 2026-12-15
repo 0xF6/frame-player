@@ -394,6 +394,9 @@ async function castTorrentStream(
       infoHash: stream.infoHash,
       index: stream.index,
     }).catch(() => null);
+    // Ended or replaced while the status was asked: a start that broke out of the lead now would
+    // disconnect the transport a newer start is using.
+    if (!live(mine)) return false;
     const done = status?.file_done ?? 0;
     if (status?.file_size) fileSize = status.file_size;
     const target = Math.min(STREAM_LEAD_BYTES, status?.file_size ?? STREAM_LEAD_BYTES);
