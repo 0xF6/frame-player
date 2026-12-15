@@ -3,8 +3,9 @@
 //!
 //! The entries are `plugins/<id>.json` in the player's repository; the site builds the index from them
 //! and CI signs it (`scripts/plugin-index.mjs`), with a key of its own, never the update feed's: losing or
-//! leaking one must not touch the other. The signature is the update feed's scheme
-//! (`update::signed_message`) with the channel [`CHANNEL`], so a feed's signature is never an index's.
+//! leaking one must not touch the other. The signature is the update feed's kind (ed25519 over a fixed
+//! prefix and the bytes exactly as served, 128 hex digits in `index.json.sig`) with a prefix of its own,
+//! [`DOMAIN`], so a feed's signature is never an index's, whichever key made it.
 //!
 //! **"From the catalog" is earned here and nowhere else**: a package is the catalog's when the index this
 //! copy verified names its id with these very files (its hash). A link, a page or a package that says so
@@ -19,14 +20,14 @@ use std::time::{Duration, Instant};
 use reqwest::Url;
 use serde::Deserialize;
 
-use crate::update::{parse_keys, verify_feed};
+use crate::update::parse_keys;
 
 /// Where the player reads the index. `FPUI_PLUGIN_INDEX_URL` replaces it (a test of a signed index of
 /// one's own, with `FPUI_PLUGIN_INDEX_KEY`).
 pub const INDEX_URL: &str = "https://frameplayer.app/plugins/index.json";
 
-/// What the signature is for, after the update feed's domain: never a channel of the feed.
-pub const CHANNEL: &str = "plugins-catalog";
+/// What the signature covers before the index's own bytes: not the update feed's (`update::DOMAIN`).
+pub const DOMAIN: &[u8] = b"FramePlayer2 plugin index v1\n";
 
 /// The public keys an index may be signed with: `../plugin-index-keys.txt`, the format of
 /// `update-keys.txt`. Until the owner puts the key there, it has none, and no index verifies.
@@ -59,9 +60,27 @@ pub struct Index {
     pub plugins: Vec<Entry>,
 }
 
+/// What is signed: [`DOMAIN`], then the index exactly as served.
+pub fn signed_message(bytes: &[u8]) -> Vec<u8> {
+    [DOMAIN, bytes].concat()
+}
+
+/// Whether one of `keys` signed `bytes`; `sig` is 128 hex digits, whitespace around them allowed.
+fn signed(bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> bool {
+    let sig = sig.trim();
+    if sig.len() != 128 {
+        return false;
+    }
+    let Some(sig) = (0..128).step_by(2).map(|i| u8::from_str_radix(sig.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>() else { return false };
+    let message = signed_message(bytes);
+    keys.iter().any(|k| ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, k).verify(&message, &sig).is_ok())
+}
+
 /// The index in `bytes`, if one of `keys` signed it (`sig`) and it is not older than `seen`.
 pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Index, String> {
-    verify_feed(CHANNEL, bytes, sig, keys).map_err(|_| "the catalog's index is not signed by a key this player trusts".to_string())?;
+    if !signed(bytes, sig, keys) {
+        return Err("the catalog's index is not signed by a key this player trusts".into());
+    }
     let index: Index = serde_json::from_slice(bytes).map_err(|e| format!("the catalog's index cannot be read: {e}"))?;
     if index.format != 1 {
         return Err(format!("the catalog's index is of format {}, which this player cannot read: update the player", index.format));
@@ -124,7 +143,6 @@ pub async fn entry(id: &str) -> Result<Option<Entry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::signed_message;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     /// A key for the tests alone, made from a fixed seed: never one an installed copy trusts.
@@ -132,8 +150,12 @@ mod tests {
         Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap()
     }
 
-    fn sign(key: &Ed25519KeyPair, channel: &str, bytes: &[u8]) -> String {
-        key.sign(&signed_message(channel, bytes)).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn sign(key: &Ed25519KeyPair, bytes: &[u8]) -> String {
+        hex(key.sign(&signed_message(bytes)).as_ref())
     }
 
     fn public(key: &Ed25519KeyPair) -> [u8; 32] {
@@ -146,25 +168,27 @@ mod tests {
     fn an_index_counts_only_with_its_own_signature() {
         let key = test_key();
         let keys = [public(&key)];
-        let index = read(INDEX.as_bytes(), &sign(&key, CHANNEL, INDEX.as_bytes()), &keys, 0).unwrap();
+        let index = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &keys, 0).unwrap();
         assert_eq!(index.plugins[0].id, "org.example.shelf");
         assert_eq!(index.plugins[0].size, 4096);
-        // The update feed's signature over the same bytes is not an index's.
-        assert!(read(INDEX.as_bytes(), &sign(&key, "osx-arm64-stable", INDEX.as_bytes()), &keys, 0).is_err());
+        // The update feed's signature over the same bytes, by the same key, is not an index's.
+        let feed = hex(key.sign(&crate::update::signed_message("osx-arm64-stable", INDEX.as_bytes())).as_ref());
+        assert!(read(INDEX.as_bytes(), &feed, &keys, 0).is_err());
+        assert!(read(INDEX.as_bytes(), &format!("  {}\n", sign(&key, INDEX.as_bytes())), &keys, 0).is_ok(), "the file's newline");
         // One byte changed.
         let changed = INDEX.replace("1.2.0\",\"package", "1.1.0\",\"package");
-        assert!(read(changed.as_bytes(), &sign(&key, CHANNEL, INDEX.as_bytes()), &keys, 0).is_err());
+        assert!(read(changed.as_bytes(), &sign(&key, INDEX.as_bytes()), &keys, 0).is_err());
         // Another key.
         let other = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
-        assert!(read(INDEX.as_bytes(), &sign(&other, CHANNEL, INDEX.as_bytes()), &keys, 0).is_err());
+        assert!(read(INDEX.as_bytes(), &sign(&other, INDEX.as_bytes()), &keys, 0).is_err());
         // No key at all: what a build has until the owner puts one in plugin-index-keys.txt.
-        assert!(read(INDEX.as_bytes(), &sign(&key, CHANNEL, INDEX.as_bytes()), &[], 0).is_err());
+        assert!(read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &[], 0).is_err());
     }
 
     #[test]
     fn an_older_index_is_not_taken_again() {
         let key = test_key();
-        let sig = sign(&key, CHANNEL, INDEX.as_bytes());
+        let sig = sign(&key, INDEX.as_bytes());
         assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 5).is_ok());
         assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 6).unwrap_err().contains("older"));
     }
@@ -173,7 +197,7 @@ mod tests {
     fn a_later_format_is_said_to_need_a_later_player() {
         let key = test_key();
         let text = INDEX.replace("\"format\":1", "\"format\":2");
-        let error = read(text.as_bytes(), &sign(&key, CHANNEL, text.as_bytes()), &[public(&key)], 0).unwrap_err();
+        let error = read(text.as_bytes(), &sign(&key, text.as_bytes()), &[public(&key)], 0).unwrap_err();
         assert!(error.contains("update the player"), "{error}");
     }
 

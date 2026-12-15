@@ -3,7 +3,8 @@
 # time; scripts/plugin-index.mjs checks every signature it writes against it, so CI cannot publish an
 # index the players would refuse.
 #
-# Its own key, never the update feed's: losing or leaking one must not touch the other.
+# Its own key, never the update feed's (losing or leaking one must not touch the other), and its own
+# prefix in what is signed, "FramePlayer2 plugin index v1\n" (index.rs `DOMAIN`), never the feed's.
 #
 # PLACEHOLDER — no key yet. Until the owner makes the key pair and puts its public half on a line of
 # its own below, no index verifies and `frameplayer2://plugin/install?catalog=<id>` says the catalog
@@ -11,6 +12,6 @@
 #
 #   node src-skathi/scripts/plugin-index.mjs keygen ~/somewhere-private
 #
-# then the PEM goes into the repository secret PLUGINS_INDEX_KEY, an encrypted copy offline, and the
+# then the PEM (PKCS#8, as V2_FEED_SIGNING_KEY) goes into the repository secret PLUGINS_INDEX_KEY, an encrypted copy offline, and the
 # printed public key here. To rotate: add the new key, ship a release, then sign with it and take the
 # old line out.
