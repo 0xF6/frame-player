@@ -49,6 +49,8 @@ export class Surface {
    * drawn again does not change its sheet; before the first batch it is a form, which is what a sign-in is.
    */
   wide = $state(false);
+  /** Its first batch said how wide it is (`wide`): till then the sheet is not shown at a width it may leave at once. */
+  shaped = $state(false);
   session: Session | null = null;
   view: SurfaceView | null = null;
   closed = false;
@@ -100,7 +102,9 @@ function draw(surface: Surface, session: Session): void {
     },
     pictureAt: (url) => pictureAt(plugin, url),
     onwidth: (wide) => {
-      if (surface.session === session) surface.wide = wide;
+      if (surface.session !== session) return;
+      surface.wide = wide;
+      surface.shaped = true;
     },
     onstop: (fault, detail) => {
       if (surface.session === session) fail(surface, new Error(`what it drew could not be read (${fault}): ${detail}`));

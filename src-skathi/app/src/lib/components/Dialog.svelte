@@ -41,6 +41,9 @@
     /// A catalog sheet whose page is a form (a plugin's sign-in): as wide as the diagnosis sheet, and hung
     /// from the same place, so a page that turns wide grows to the right and left and down, never moves up.
     compact?: boolean;
+    /// Not shown yet, though laid out: its width is still to be decided (a plugin's section before its page's
+    /// first batch). The width it is first shown at is no turn.
+    pending?: boolean;
     /// Marks a sheet whose content scrolls. Purely documentation — the
     /// scrollbar skin in app.css is universal (see the note there).
     scrollable?: boolean;
@@ -68,6 +71,7 @@
     variant = 'settings',
     scrollable = false,
     compact = false,
+    pending = false,
     closeDisabled = false,
     peek = false,
     onclose,
@@ -84,9 +88,11 @@
   /// Skathi's animator). The width it opens at is no turn.
   let turns = $state(0);
   let widthWas: boolean | null = null;
+  let pendingWas = false;
   $effect.pre(() => {
-    if (widthWas !== null && widthWas !== compact) untrack(() => turns++);
+    if (widthWas !== null && widthWas !== compact && !pending && !pendingWas) untrack(() => turns++);
     widthWas = compact;
+    pendingWas = pending;
   });
   /// The body has more under the footer: then, and only then, a line stands over the footer, as a
   /// shade does under a head (the owner's choice of «Детали 2», 14: 20px round, no line at rest).
@@ -169,6 +175,7 @@
     class:split={variant === 'split'}
     class:turn-a={turns % 2 === 1}
     class:turn-b={turns > 0 && turns % 2 === 0}
+    class:pending
     role="dialog"
     aria-label={label ?? title}
     aria-modal="true"
@@ -254,6 +261,10 @@
     border-radius: var(--r3);
     box-shadow: var(--shade);
     color: var(--fg);
+  }
+
+  .settings.pending {
+    opacity: 0;
   }
 
   .settings.turn-a {

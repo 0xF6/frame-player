@@ -104,9 +104,12 @@ export async function pluginStep(step: string, at: string): Promise<void> {
       }
       case 'choose': {
         const [label, option] = value.split('|');
-        document.querySelector<HTMLElement>(`.plugin-surface .choose-open[aria-label^="${label}"]`)?.click();
+        const opener = document.querySelector<HTMLElement>(`.plugin-surface .choose-open[aria-label^="${label}"]`);
+        opener?.click();
         await new Promise((r) => setTimeout(r, 300));
-        const found = [...document.querySelectorAll<HTMLElement>('.plugin-surface [role="radio"]')].find((b) => b.textContent?.includes(option));
+        // That select's options only: another one may have an option of the same words.
+        const within = opener?.closest('.choose');
+        const found = [...(within?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.includes(option));
         found?.click();
         if (!found) say(`choose ${value}: not there`);
         break;

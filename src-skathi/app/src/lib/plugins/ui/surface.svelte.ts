@@ -95,10 +95,13 @@ export class Surface {
     if (this.#waiting || this.#ended) return;
     this.#waiting = requestAnimationFrame(() => {
       this.#waiting = 0;
+      // Many short batches are as long as one long one: the rest waits for the next frame, and input goes first.
+      const began = performance.now();
       while (this.#queue.length && !this.#ended && performance.now() >= this.#resumeAt) {
         const next = this.#queue.shift() as ArrayBuffer;
         this.#queued -= next instanceof ArrayBuffer ? next.byteLength : 0;
         this.#draw(next);
+        if (performance.now() - began > LONG_MS) break;
       }
       if (this.#queue.length) this.#later();
     });

@@ -24,6 +24,24 @@
   const searchable = $derived(plugin?.manifest.sections?.some((s) => s.id === at?.section && s.search) ?? false);
   const busy = $derived(shown?.busy || pluginSection.next !== null);
 
+  /// How long a page is waited for to say how wide it is before its sheet is shown anyway: a plugin that is slow
+  /// to start, or draws nothing. A page's first batch usually comes well before.
+  const SHAPE_WAIT_MS = 400;
+  let late = $state<Surface | null>(null);
+  $effect(() => {
+    const surface = shown;
+    if (!surface) return;
+    const timer = setTimeout(() => (late = surface), SHAPE_WAIT_MS);
+    return () => clearTimeout(timer);
+  });
+  /// The sheet is not shown at a width the first batch would change at once: a page of cards opened as an empty
+  /// narrow sheet, then turned wide. Only as it opens: once shown, a search's new page turns it as it must.
+  let shownFor = $state<object | null>(null);
+  const shaping = $derived(!!shown && shownFor !== at && !shown.shaped && !shown.drawn && !shown.error && late !== shown);
+  $effect(() => {
+    if (at && shown && !shaping) shownFor = at;
+  });
+
   /// Each page comes back scrolled to where it was left: the section behind a film, the section
   /// behind a search.
   function kept(surface: Surface) {
@@ -65,7 +83,7 @@
 
 {#if at && plugin && shown}
   <!-- A page without cards or tabs (a sign-in) is a form: a narrow sheet as tall as it is (`needsWidth`). -->
-  <Dialog {title} variant="catalog" compact={!shown.wide} scrollable onclose={closePluginSection} {bar}>
+  <Dialog {title} variant="catalog" compact={!shown.wide} pending={shaping} scrollable onclose={closePluginSection} {bar}>
     <!-- A floor under a wide page, so that the sheet does not jump between a short page and a long one. -->
     {#key shown}
       <div class="ps-page" class:floor={shown.wide} {@attach kept(shown)}><SurfaceSlot surface={shown} /></div>
