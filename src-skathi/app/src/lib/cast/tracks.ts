@@ -20,9 +20,11 @@ import { cast, session } from './state.svelte';
 
 /// Whether the television refuses this sound track (`castSwitchAudio` says so): a converted stream,
 /// and a Google Cast copy of a film, carry only the film's own tracks, never a dub from a separate
-/// file. A sound file's external track is copied from its own file, so it is not refused.
+/// file. A sound file's external track is copied from its own file, so it is not refused. Only where
+/// `castSwitchAudio` goes on to say so: a session with no source of its own (a torrent's stream)
+/// switches nothing and says nothing, and the local switch keeps its own message.
 export function castRefusesAudio(track: Track): boolean {
-  if (!cast.remote || convertAudioIndex(player.audioTracks, track) !== null) return false;
+  if (!cast.remote || !session.castSrcPath || convertAudioIndex(player.audioTracks, track) !== null) return false;
   return !!session.conversion || (cast.transport === 'cast' && !soundOnly(player));
 }
 
