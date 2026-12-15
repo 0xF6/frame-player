@@ -393,7 +393,9 @@ async fn an_open_waiting_behind_a_replace_is_ended_by_a_disconnect() {
     let cast = CastService::with_cache(dir.join("cache"));
     let fake = Arc::new(Fake::default());
     let mut airplay = AirPlay::new(fake.clone());
-    airplay.swap_pause = Duration::from_millis(400);
+    // Long against the scheduler: the replace holds the turn for the whole pause, so the open is
+    // still waiting for it, with its count read, when the disconnect comes 300 ms in.
+    airplay.swap_pause = Duration::from_secs(3);
     let airplay = Arc::new(airplay);
     airplay.open(&cast, old.to_string_lossy().into_owned(), 0.0, false, None).await.unwrap();
     let replacing = {
@@ -405,7 +407,7 @@ async fn an_open_waiting_behind_a_replace_is_ended_by_a_disconnect() {
         let (airplay, cast, path) = (airplay.clone(), cast.clone(), new.to_string_lossy().into_owned());
         tokio::spawn(async move { airplay.open(&cast, path, 0.0, false, None).await })
     };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     airplay.disconnect(&cast);
     assert_eq!(opening.await.unwrap().unwrap_err(), "not connected");
     let _ = replacing.await;
@@ -445,7 +447,9 @@ async fn a_replace_from_an_ended_session_touches_nothing_of_the_next() {
     let cast = CastService::with_cache(dir.join("cache"));
     let fake = Arc::new(Fake::default());
     let mut airplay = AirPlay::new(fake.clone());
-    airplay.swap_pause = Duration::from_millis(300);
+    // The disconnect and the new open below must come inside the pause: long enough for any
+    // scheduler, and the new open waits for the turn the pause holds anyway.
+    airplay.swap_pause = Duration::from_secs(2);
     let airplay = Arc::new(airplay);
     airplay.open(&cast, old.to_string_lossy().into_owned(), 0.0, false, None).await.unwrap();
     fake.calls();
