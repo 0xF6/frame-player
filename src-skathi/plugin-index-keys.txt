@@ -1,0 +1,16 @@
+# The public keys an installed copy accepts the plugin catalog's index from: one ed25519 key per
+# line, 32 bytes in hex, the format of update-keys.txt. src/plugins/index.rs reads this file at compile
+# time; scripts/plugin-index.mjs checks every signature it writes against it, so CI cannot publish an
+# index the players would refuse.
+#
+# Its own key, never the update feed's: losing or leaking one must not touch the other.
+#
+# PLACEHOLDER — no key yet. Until the owner makes the key pair and puts its public half on a line of
+# its own below, no index verifies and `frameplayer2://plugin/install?catalog=<id>` says the catalog
+# cannot be read. To make it (the private key is never printed):
+#
+#   node src-skathi/scripts/plugin-index.mjs keygen ~/somewhere-private
+#
+# then the PEM goes into the repository secret PLUGINS_INDEX_KEY, an encrypted copy offline, and the
+# printed public key here. To rotate: add the new key, ship a release, then sign with it and take the
+# old line out.

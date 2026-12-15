@@ -37,6 +37,12 @@ pub enum Source {
     File { name: String },
     /// Run from its author's folder and never copied (developer mode).
     Dev { path: PathBuf },
+    /// Downloaded from the address a link named (`frameplayer2://plugin/install?url=…&hash=…`), and
+    /// installed only because its files had the hash the link carried.
+    Link { url: String },
+    /// Downloaded from the address the signed catalog index gives for its id, its files those the index
+    /// names by their hash (`plugins/index.rs`).
+    Catalog { url: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

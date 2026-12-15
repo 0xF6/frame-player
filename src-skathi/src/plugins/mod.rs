@@ -25,7 +25,9 @@
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
+pub mod fetch;
 pub mod gate;
+pub mod index;
 mod disk;
 pub mod manifest;
 pub mod package;
@@ -372,11 +374,13 @@ impl Store {
         if info.approved { Ok(Some(info)) } else { Err(format!("the files of the installed {id} are gone or changed: remove it first")) }
     }
 
-    /// A package at `path` (a `.fpplugin` file or a folder), read and not installed.
+    /// A package at `path` (a `.fpplugin` file or a folder), read and not installed. One older than the
+    /// plugin installed under its id is refused here already, before the viewer is asked.
     pub fn inspect(&self, path: &Path) -> Result<Inspection, String> {
         let package = Package::read(path)?;
         let id = &package.manifest.id;
         let installed = self.installed(id, &self.state()?)?;
+        not_older(installed.as_ref(), &package)?;
         // What is asked about is this package: whether the one installed was approved says nothing of it.
         Ok(Inspection { plugin: info_of(&package, None), installed })
     }
@@ -386,23 +390,37 @@ impl Store {
     /// and its permissions. A new plugin is installed switched off; an update keeps the switch, the
     /// level, the store and the granted addresses. It takes the place of one in developer mode.
     pub fn install(&self, path: &Path, hash: &str) -> Result<Info, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.put(path, hash, Source::File { name }, true)
+    }
+
+    /// Installs a package the player downloaded for a link or from the catalog ([`fetch`]), as
+    /// [`Store::install`] does, with where it came from. Never over a plugin in developer mode: a link
+    /// any web page can aim at does not replace the folder somebody is writing a plugin in.
+    pub fn install_fetched(&self, path: &Path, hash: &str, source: Source) -> Result<Info, String> {
+        self.put(path, hash, source, false)
+    }
+
+    fn put(&self, path: &Path, hash: &str, source: Source, over_dev: bool) -> Result<Info, String> {
         let package = Package::read(path)?;
         if package.hash() != hash {
             return Err("the package changed since it was looked at".into());
         }
         speaks(&package.manifest)?;
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let id = &package.manifest.id;
         let dir = self.dir_of(id)?;
         self.make_room(id)?;
         let record = self.change(|s| {
             nothing_left(s, id)?;
-            self.installed(id, s)?;
+            if !over_dev && s.plugins.get(id).and_then(Record::dev).is_some() {
+                return Err(format!("the plugin {id} runs from a developer's folder: a link does not replace it"));
+            }
+            not_older(self.installed(id, s)?.as_ref(), &package)?;
             package.write_to(&dir)?;
             s.approve(&package.manifest, hash);
             let record = s.plugins.entry(id.clone()).or_default();
             record.enabled &= record.dev().is_none();
-            record.source = Some(Source::File { name });
+            record.source = Some(source);
             Ok(record.clone())
         })?;
         Ok(info_of(&package, Some(&record)))
@@ -673,6 +691,21 @@ fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Re
 }
 
 /// Nothing a removed plugin of this id kept is still here, for the next one to find.
+/// A package is never installed over a later version of its plugin, by any way in: an older one may
+/// have a hole the later one closed, and a link or a file that puts it back would reopen it. Going back
+/// is removing the plugin and installing the older one, which the viewer does on purpose.
+fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> {
+    let Some(installed) = installed else { return Ok(()) };
+    let (Ok(have), Ok(new)) = (semver::Version::parse(&installed.version), semver::Version::parse(&package.manifest.version)) else { return Ok(()) };
+    if new < have {
+        return Err(format!(
+            "{} {} is older than the {} installed: remove the plugin first to go back to it",
+            package.manifest.id, package.manifest.version, installed.version
+        ));
+    }
+    Ok(())
+}
+
 fn nothing_left(state: &State, id: &str) -> Result<(), String> {
     if state.leaving.contains_key(id) { Err(format!("the plugin {id} is being removed")) } else { Ok(()) }
 }
@@ -907,6 +940,50 @@ mod tests {
         assert_eq!(store.store_get(id, false, "a").unwrap().as_deref(), Some("1"));
         assert_eq!(store.store_all(id, true).unwrap()["a"], "2");
         assert_eq!(store.source(id).unwrap().main, "2");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_older_version_is_installed_over_a_later_one_by_no_way_in() {
+        let (store, dir) = store("older");
+        let id = "org.example.older";
+        let at = |version: &str, script: &str| package_file(&dir, &format!("{version}.fpplugin"), &manifest(id, "[]", false, "[]").replace("1.0.0", version), script);
+        let v2 = at("2.0.0", "2");
+        store.install(&v2, &store.inspect(&v2).unwrap().plugin.hash).unwrap();
+        let v1 = at("1.9.9", "1");
+        let hash = Package::read(&v1).unwrap().hash();
+        assert!(store.inspect(&v1).unwrap_err().contains("older"), "refused before the viewer is asked");
+        assert!(store.install(&v1, &hash).unwrap_err().contains("older"));
+        let link = Source::Link { url: "https://plugins.example.com/a.fpplugin".into() };
+        assert!(store.install_fetched(&v1, &hash, link.clone()).unwrap_err().contains("older"));
+        assert_eq!(store.source(id).map(|c| c.main).ok(), None, "off, and still 2.0.0's files");
+        assert_eq!(store.list().unwrap()[0].version, "2.0.0");
+        // The same version again, and a later one, are not going back.
+        let same = at("2.0.0", "2b");
+        store.install(&same, &Package::read(&same).unwrap().hash()).unwrap();
+        let v3 = at("2.1.0", "3");
+        let info = store.install_fetched(&v3, &Package::read(&v3).unwrap().hash(), link.clone()).unwrap();
+        assert_eq!(info.source, Some(link));
+        // Removed first, the older one goes in.
+        store.remove(id).unwrap();
+        store.install(&v1, &hash).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_never_replaces_a_developers_folder() {
+        let (store, dir) = store("link-dev");
+        let id = "org.example.linkdev";
+        let folder = dir.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.json"), manifest(id, "[]", false, "[]")).unwrap();
+        std::fs::write(folder.join("main.js"), "1").unwrap();
+        store.dev_folder(&folder).unwrap();
+        let file = package_file(&dir, "a.fpplugin", &manifest(id, "[]", false, "[]"), "2");
+        let hash = Package::read(&file).unwrap().hash();
+        let error = store.install_fetched(&file, &hash, Source::Catalog { url: "https://plugins.example.com/a.fpplugin".into() }).unwrap_err();
+        assert!(error.contains("developer"), "{error}");
+        assert!(store.state().unwrap().plugins[id].dev().is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

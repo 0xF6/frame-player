@@ -165,6 +165,37 @@ impl PluginsModule {
         page_only(&caller)?.install(Path::new(&path), &hash).map(value)
     }
 
+    /// Downloads the package a link named, after the viewer's press: HTTPS to public addresses only, at
+    /// most 16 MiB, refused unless its files have `hash` (`sha256:<hex>`). `{ticket, plugin, installed,
+    /// catalog, url}`, for the consent sheet; nothing is installed (`plugins::fetch`).
+    #[task]
+    pub fn fetch_link(&self, caller: skathi::Caller, url: String, hash: String) -> Result<Value, String> {
+        let store = page_only(&caller)?;
+        plugins::fetch::fetch(&store, plugins::fetch::Ask::Link { url, hash }).map(value)
+    }
+
+    /// The same for `?catalog=<id>`: the address, the size and the hash are the signed index's.
+    #[task]
+    pub fn fetch_catalog(&self, caller: skathi::Caller, id: String) -> Result<Value, String> {
+        let store = page_only(&caller)?;
+        plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id }).map(value)
+    }
+
+    /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new.
+    #[task]
+    pub fn install_fetched(&self, caller: skathi::Caller, ticket: String, hash: String) -> Result<Value, String> {
+        let store = page_only(&caller)?;
+        plugins::fetch::install(&store, &ticket, &hash).map(value)
+    }
+
+    /// The viewer said no: the download is deleted.
+    #[task]
+    pub fn forget_fetched(&self, caller: skathi::Caller, ticket: String) -> Result<(), String> {
+        page_only(&caller)?;
+        plugins::fetch::forget(&ticket);
+        Ok(())
+    }
+
     /// Runs a plugin from its author's folder (developer mode).
     #[task]
     pub fn dev_folder(&self, caller: skathi::Caller, path: String) -> Result<Value, String> {
