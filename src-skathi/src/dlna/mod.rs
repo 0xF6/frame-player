@@ -799,6 +799,12 @@ pub async fn control(service: &Arc<DlnaService>, action: String, value: Option<f
             // old mute and the button would flip back. A refusal rolls it back — to a value the
             // renderer confirmed, since the press before this one has had its answer.
             let _one_at_a_time = mute_gate.lock().await;
+            // A press that waited behind a slow one is for the session it was made in: one that
+            // ended (or was replaced) meanwhile is not sent to its renderer.
+            let current = service.inner.lock().unwrap_or_else(|p| p.into_inner()).session.as_ref().is_some_and(|s| Arc::ptr_eq(&s.state, &state));
+            if !current {
+                return Err("not connected".into());
+            }
             let previous = {
                 let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
                 std::mem::replace(&mut s.muted, on)
