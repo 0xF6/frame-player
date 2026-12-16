@@ -282,6 +282,23 @@ function askConsent(ask: PluginAsk): Promise<Choice | null> {
 
 const askViewer = async (ask: PluginAsk): Promise<boolean> => (await askConsent(ask)) !== null;
 
+let installing = 0;
+
+/**
+ * Holds the questions a plugin's own work puts (a certificate) from an installation's start to its end:
+ * a link's first question, its download, a picked file's look. One put meanwhile would take the slot the
+ * installation's sheet needs, and the installation would end as a silent no. A held question is not lost:
+ * it is put at the plugin's next press. Returns the release, which counts once.
+ */
+export function holdQuestions(): () => void {
+  installing += 1;
+  let held = true;
+  return () => {
+    if (held) installing -= 1;
+    held = false;
+  };
+}
+
 /** "A link asks to install a plugin": the first of a link's two questions, before anything is fetched. */
 export const askAboutLink = (link: PluginLink, card: PluginCard | null = null): Promise<boolean> => askViewer({ kind: 'link', link, card });
 
@@ -436,6 +453,7 @@ export function installFromLink(link: PluginLink, card: PluginCard | null = null
 
 async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Promise<Installed> {
   let ended: Installed = 'failed';
+  const release = holdQuestions();
   await guarded(async () => {
     const host = seam.host;
     if (!host) return;
@@ -458,7 +476,10 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
         return;
       }
       const id = inspection.manifest.id;
-      const was = pluginById(id);
+      // The record the sheet showed as replaced, from the host's reading the installation is held to
+      // (`incumbent`) — never the list's copy, which another player may have changed since: none is a
+      // new plugin, which stays off.
+      const was = inspection.installed;
       const held = manager.held(id);
       // The files that ran until now are not the ones that will: the old code is gone before they change.
       await stopPlugin(id);
@@ -470,8 +491,9 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
         // The sheet's switches are saved with the approval, in the same change, whichever way the package
         // came: the new files never hold what the sheet withheld.
         let installed = readRecord(await settled(offered.install(inspection.hash, choice)));
-        // The switch is kept by the host, but for a package in the place of a developer's folder.
-        if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
+        // The switch is kept by the host, but for a file in the place of a developer's folder that was on,
+        // which the sheet said it replaces: no other disagreement is a yes to switching anything on.
+        if (was?.on && was.dev && !downloaded && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
         put(installed);
         ended = 'installed';
       } finally {
@@ -481,7 +503,7 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     } finally {
       if (!handed) await offered.drop?.().catch(() => {});
     }
-  });
+  }).finally(release);
   return ended;
 }
 
@@ -795,7 +817,7 @@ function heardNetwork(id: string, event: NetworkEvent): void {
 
 async function askCertificate(id: string): Promise<void> {
   const asked = certificates.get(id);
-  if (!asked || !pressedLately(id) || plugins.ask) return;
+  if (!asked || !pressedLately(id) || plugins.ask || installing > 0 || plugins.picking) return;
   certificates.delete(id);
   const record = pluginById(id);
   if (!record || !mayRun(record)) return;

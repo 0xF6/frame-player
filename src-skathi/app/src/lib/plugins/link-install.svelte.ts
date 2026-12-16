@@ -22,7 +22,7 @@ import { invite, type PluginLink } from '$lib/sync/link.svelte';
 
 import { LinkLimit } from './link-limit';
 import type { PluginCard } from './card';
-import { askAboutLink, catalogCardOf, installFromLink, installPlugin, plugins, tellAboutLink, type Installed } from './runtime.svelte';
+import { askAboutLink, catalogCardOf, holdQuestions, installFromLink, installPlugin, plugins, tellAboutLink, type Installed } from './runtime.svelte';
 
 class LinkInstall {
   /// While a link's package is being downloaded: the host it comes from ('' for the catalog). The
@@ -62,6 +62,8 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
   let declined = true;
   let deferred = false;
   linkInstall.linking = true;
+  // A certificate question meanwhile would take the place of the link's own, and end it unseen.
+  const release = holdQuestions();
   try {
     let card: PluginCard | null = null;
     if (link.kind === 'catalog') {
@@ -103,6 +105,7 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
   } finally {
     linkInstall.fetching = null;
     linkInstall.linking = false;
+    release();
     if (deferred) limit.deferred();
     else limit.done(declined);
   }

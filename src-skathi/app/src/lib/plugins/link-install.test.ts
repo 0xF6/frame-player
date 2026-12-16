@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
 vi.mock('$lib/overlays.svelte', () => ({ openSettingsAt: vi.fn() }));
 vi.mock('$lib/sync/link.svelte', () => ({ invite: { plugin: null } }));
 vi.mock('./runtime.svelte', () => ({
+  holdQuestions: () => () => {},
   plugins: state.plugins,
   catalogCardOf: vi.fn(),
   tellAboutLink: vi.fn(),

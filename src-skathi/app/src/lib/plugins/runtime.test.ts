@@ -457,6 +457,34 @@ describe('installing', () => {
     set.mockRestore();
   });
 
+  it('switches on only the record the sheet showed as replaced, never the list’s older copy', async () => {
+    const set = vi.spyOn(host, 'setEnabled');
+    const inspect = vi.spyOn(host, 'inspect');
+    // The list holds it on; another player removed it before the package was looked at: a new plugin.
+    expect(pluginById(ID)?.on).toBe(true);
+    disk = [];
+    inspect.mockResolvedValueOnce({ manifest: next.manifest, locales: next.locales, hash: next.hash, installed: null, incumbent: 'none' });
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    expect(set).not.toHaveBeenCalled();
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    // Switched off by another player before the look: the host keeps it off, and so does the page.
+    disk = [record()];
+    await refreshPlugins();
+    find(ID).on = false;
+    inspect.mockResolvedValueOnce({ manifest: next.manifest, locales: next.locales, hash: next.hash, installed: record({ on: false }), incumbent: 'off' });
+    const again = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await again;
+    expect(set).not.toHaveBeenCalled();
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    set.mockRestore();
+    inspect.mockRestore();
+  });
+
   it('gives what the sheet’s switches gave with the approval itself, before anything of it runs', async () => {
     const asks = [{ name: 'net' }, { name: 'toast', optional: true }, { name: 'catalog.open', optional: true }] as Manifest['permissions'];
     disk = [];
@@ -616,6 +644,36 @@ describe('a plugin link', () => {
     // Taken by the installation: nothing is left to forget.
     expect(issued).toBeNull();
     expect(forgotten).toEqual([]);
+    fetch.mockRestore();
+  });
+
+  it('holds a plugin’s certificate question until the link’s own sheet is answered', async () => {
+    const NAS = 'https://nas.example.com:8920';
+    const print = 'ef'.repeat(32);
+    disk = [record({ origins: [NAS] })];
+    await refreshPlugins();
+    await manager.ensure(ID);
+    const real = host.fetchLink;
+    let arrive = () => {};
+    const fetch = vi.spyOn(host, 'fetchLink').mockImplementationOnce((u, h) => new Promise((resolve) => (arrive = () => resolve(real(u, h)))));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    // While the package downloads, the plugin meets a certificate and the viewer presses in it.
+    (now() as FakeIsolate & { onnetwork?: (e: unknown) => void }).onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print });
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toBeNull();
+    arrive();
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(false);
+    await work;
+    // Not lost: put at the next press.
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'certificate', origin: NAS, fingerprint: print });
     fetch.mockRestore();
   });
 
