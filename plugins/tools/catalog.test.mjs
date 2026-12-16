@@ -5,6 +5,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 
@@ -337,7 +338,7 @@ test("an edit's late job withdraws only an approval given before the edit", () =
   assert.equal(afterEdit(['soon'], edited), 'withdraw');
   assert.throws(() => afterEdit([], ''), /not a time/);
   // The workflow's own call: the times on its input, the verdict on its output.
-  const run = spawnSync(process.execPath, [new URL('./approval.mjs', import.meta.url).pathname, edited], { input: '2026-12-16T09:00:00Z\n2026-12-16T10:03:00Z\n', encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('./approval.mjs', import.meta.url)), edited], { input: '2026-12-16T09:00:00Z\n2026-12-16T10:03:00Z\n', encoding: 'utf8' });
   assert.equal(run.stdout.trim(), 'keep');
 });
 
@@ -361,7 +362,7 @@ test('an index longer than the player reads is never built nor signed', () => {
       PLUGINS_INDEX_KEY_FILE: '',
       FPUI_PLUGIN_INDEX_KEY: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'),
     };
-    const script = new URL('../../src-skathi/scripts/plugin-index.mjs', import.meta.url).pathname;
+    const script = fileURLToPath(new URL('../../src-skathi/scripts/plugin-index.mjs', import.meta.url));
     const signs = (bytes) => {
       const file = join(dir, `index-${bytes}.json`);
       writeFileSync(file, Buffer.alloc(bytes, 0x20));
