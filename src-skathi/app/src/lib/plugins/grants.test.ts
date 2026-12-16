@@ -256,6 +256,13 @@ it('a download is from the same place only from the same host, digits and all, a
   expect(sameFile([release('author1', '1.0.0'), '1.0.0'], [release('author2', '1.0.0'), '1.0.0'])).toBe(false);
   expect(sameFile(['https://cdn1.example.com/plugin.fpplugin', '1.0.0'], ['https://cdn2.example.com/plugin.fpplugin', '1.0.0'])).toBe(false);
   expect(sameFile(['https://plugins.example.com:8443/plugin.fpplugin', '1.0.0'], ['https://plugins.example.com/plugin.fpplugin', '1.0.0'])).toBe(false);
+  // The query names the file as much as the path does: another one is another place, digits and all,
+  // and one that only carries the version is the same.
+  const at = (query: string): string => `https://plugins.example.com/plugin.fpplugin${query}`;
+  expect(sameFile([at('?publisher=example-a'), '1.0.0'], [at('?publisher=example-b'), '1.0.0'])).toBe(false);
+  expect(sameFile([at('?feed=1'), '1.0.0'], [at('?feed=2'), '1.0.0'])).toBe(false);
+  expect(sameFile([at('?publisher=example-a'), '1.0.0'], [at(''), '1.0.0'])).toBe(false);
+  expect(sameFile([at('?publisher=example-a&v=1.0.0'), '1.0.0'], [at('?publisher=example-a&v=1.1.0'), '1.1.0'])).toBe(true);
   // A file of the same name is not a download of it.
   expect(sameFile(was, ['org.example.shelf-1.1.0.fpplugin', '1.1.0'])).toBe(false);
 });
