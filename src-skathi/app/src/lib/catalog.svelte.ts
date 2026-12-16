@@ -797,7 +797,11 @@ export async function openCatalog() {
   // load in front of content that is already there would be its own flash.
   if (!catalog.trending.length && !catalog.query.trim()) catalog.phase = 'loading';
 
+  // Before the first wait, on every branch: a title looked up for a plugin (`openNamedTitle`) and still on
+  // its way does not replace the panel the viewer opened themselves, also when the trending list is in hand.
+  const run = searches.begin();
   await readService();
+  if (run.stale) return;
   if (!catalog.hasMeta || catalog.trending.length) {
     // Unconditionally, because the phase set above is now `loading` rather than
     // `idle` — the old guard tested for `idle` and would leave the skeletons up
@@ -807,7 +811,6 @@ export async function openCatalog() {
     catalog.phase = 'ready';
     return;
   }
-  const run = searches.begin();
   catalog.phase = 'loading';
   try {
     const list = await viaProxy(
@@ -1131,6 +1134,8 @@ export async function reloadReleases() {
  * an answer already in hand. The trending list is cached for the same reason.
  */
 export function closeCatalog() {
+  // A lookup still on its way (a title named for a plugin, a search) does not bring the panel back.
+  searches.begin();
   catalog.open = false;
   catalog.direct = false;
   onHandedOver = null;

@@ -242,6 +242,12 @@ export function toggleInfo(hasFile: boolean) {
   overlays.info = !overlays.info;
 }
 
+/** Whether a plugin's download sheet stands (`link-install.svelte.ts` says, which imports this module). */
+let pluginDownloadShown: () => boolean = () => false;
+export function setPluginDownloadShown(shown: () => boolean): void {
+  pluginDownloadShown = shown;
+}
+
 /**
  * Escape unwinds one layer of whatever is open, innermost first, and only leaves
  * fullscreen once nothing else is left to close.
@@ -255,9 +261,13 @@ export function closeTopmost() {
   // takes their innermost layer and nothing of the player's, and pressed in the player it takes
   // nothing of theirs (the keys of both windows arrive in this one document).
   const apart = overlays.settingsApart;
+  // A plugin being downloaded or its card read: the progress sheet cannot be closed, and nothing under it
+  // goes while it stands, in either window.
+  const fetching = pluginDownloadShown();
   if (apart && settingsHaveKey()) {
     // A question about a plugin stands over the settings it was asked from; Escape is "no".
     if (plugins.ask) answerPluginAsk(false);
+    else if (fetching) return;
     else if (overlays.licenses) overlays.licenses = false;
     else if (overlays.report) closeReport();
     else if (!overlays.settingsOnKeys) closeSettings();
@@ -277,6 +287,7 @@ export function closeTopmost() {
     answerPluginAsk(false);
     return;
   }
+  if (fetching) return;
   // "Convert for the TV?" waits on its answer as the VPN question does; Escape is "no".
   if (cast.offer) {
     declineConversion();

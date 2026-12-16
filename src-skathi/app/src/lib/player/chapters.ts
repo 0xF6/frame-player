@@ -169,6 +169,10 @@ export function gateChapterSeeks(gate: () => Promise<void> | null): void {
   beforeSeek = gate;
 }
 
+/** A service's chapter seek sent and not yet seen in the position; it counts for so long at most. */
+let pendingChapter: { path: string | null; index: number; at: number } | null = null;
+const PENDING_CHAPTER_MS = 2000;
+
 /**
  * Jump to the start of a chapter, by index.
  *
@@ -185,7 +189,10 @@ export function seekChapter(index: number) {
   // property, same as with aid/sid. A service's chapters are not mpv's: their time is where to go.
   if (player.chaptersFromService) {
     // A seek as any other: a frame step under way hands mpv back first, or it would land a frame off the chapter.
-    const seek = () => command('seek', [String(chapter.time), 'absolute+exact']).catch(() => {});
+    // A file opened during that wait is not sent this one's chapter.
+    const path = player.filePath;
+    const seek = () => (player.filePath === path ? command('seek', [String(chapter.time), 'absolute+exact']).catch(() => {}) : undefined);
+    pendingChapter = { path, index, at: performance.now() };
     const settle = beforeSeek();
     void (settle ? settle.then(seek, () => {}) : seek());
   }
@@ -209,9 +216,12 @@ export function jumpChapter(delta: number): Chapter | null {
   if (!player.hasFile || player.chapters.length === 0) return null;
   // The mirror can be stale (a dropped property-change), and it is -1 until mpv
   // reports the first one — derive the current chapter from the position.
+  const reported = chapterAt(player.timePos)?.index ?? 0;
+  // A service's chapter just asked for, before the position says it was reached: a second press goes on from it.
+  const pending = pendingChapter && pendingChapter.path === player.filePath && pendingChapter.index !== reported && performance.now() - pendingChapter.at < PENDING_CHAPTER_MS ? pendingChapter.index : null;
   const current = player.chapterIndex >= 0 && !player.chaptersFromService
     ? player.chapterIndex
-    : (chapterAt(player.timePos)?.index ?? 0);
+    : (pending ?? reported);
   const target = current + delta;
   if (target >= player.chapters.length) return null;
   seekChapter(Math.max(0, target));

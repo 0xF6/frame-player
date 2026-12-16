@@ -247,13 +247,17 @@
   {/if}
 {/snippet}
 
-<!-- A plugin's question: a link's own two (`PluginLinkDialog`) or the consent sheet. -->
+<!-- A plugin's question: a link's own two (`PluginLinkDialog`) or the consent sheet. Made anew for each
+     question (`#key`): a sheet kept from the last one would keep its focused button, and an Enter or a Space
+     meant for that answer would answer the next question. -->
 {#snippet pluginQuestion(ask: NonNullable<typeof plugins.ask>)}
-  {#if ask.kind === 'link' || ask.kind === 'notice'}
-    <PluginLinkDialog {ask} onAnswer={answerPluginAsk} />
-  {:else}
-    <PluginAskDialog {ask} onAnswer={answerPluginAsk} />
-  {/if}
+  {#key ask}
+    {#if ask.kind === 'link' || ask.kind === 'notice'}
+      <PluginLinkDialog {ask} onAnswer={answerPluginAsk} />
+    {:else}
+      <PluginAskDialog {ask} onAnswer={answerPluginAsk} />
+    {/if}
+  {/key}
 {/snippet}
 
 {#if overlays.settings}

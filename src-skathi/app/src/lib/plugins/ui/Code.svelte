@@ -18,9 +18,11 @@
   const id = $derived(`pcode-${node.id}`);
 
   async function copy() {
+    // The value at the press, for the write and for what "Copied" is about: the plugin may change it meanwhile.
+    const value = code;
     try {
-      await navigator.clipboard.writeText(code);
-      copied = code;
+      await navigator.clipboard.writeText(value);
+      copied = value;
       clearTimeout(timer);
       timer = setTimeout(() => (copied = null), 1600);
     } catch (e) {

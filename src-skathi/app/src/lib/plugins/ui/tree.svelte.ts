@@ -201,7 +201,11 @@ export class UiTree implements WireSink {
   /** The text of all its nodes. */
   #units = 0;
   #dirty: UiNode[] = [];
-  /** Something other than a card changed its place among its siblings since this was last asked. */
+  /**
+   * Something other than a card may have moved what follows it since this was last asked: a change of place
+   * among its siblings, a node put in or taken out, a text or a prop that can change its height. A grid of cards
+   * below it can then stand elsewhere with no size the observer watches changed (`scroller.ts`).
+   */
   #reordered = false;
   readonly #allowedImage: (url: string) => boolean;
   readonly #sendOwned: (node: UiNode, value: string | boolean, revision: number) => boolean;
@@ -292,7 +296,15 @@ export class UiTree implements WireSink {
     this.#nodes.set(id, node);
     if (node.owned) this.#owners.add(node.owned);
     this.#link(node, parent, before);
+    this.#mayMove(node);
     return node;
+  }
+
+  /** Marks the layout to be measured again after this batch, unless `node` is a card's or inside one. */
+  #mayMove(node: UiNode): void {
+    if (this.#reordered) return;
+    for (let at: UiNode | null = node; at; at = at.parent) if (at.tag === 'fp-card') return;
+    this.#reordered = true;
   }
 
   element(id: number, tag: string, parent: number, before: number): void {
@@ -320,6 +332,7 @@ export class UiTree implements WireSink {
     if (node.tag !== null) throw new WireError('tree', `${id} is no text`);
     this.#write(node, text);
     this.#touch(node, 1);
+    this.#mayMove(node);
   }
 
   prop(id: number, name: string, value: unknown): void {
@@ -350,6 +363,7 @@ export class UiTree implements WireSink {
     this.#weigh(node, units - unitsOf(node.held(name)));
     node.setProp(name, value);
     this.#touch(node, 1);
+    this.#mayMove(node);
   }
 
   move(id: number, beforeId: number): void {
@@ -369,6 +383,7 @@ export class UiTree implements WireSink {
 
   remove(id: number): void {
     const node = this.#get(id);
+    this.#mayMove(node);
     this.#unlink(node);
     this.#free(node);
   }

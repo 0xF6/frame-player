@@ -17,7 +17,7 @@
  * soon after a no and more than a few a minute (`LinkLimit`); in a window that runs no plugins; and by the
  * host, an older version than the one installed and a plugin in developer mode.
  */
-import { openSettingsAt } from '$lib/overlays.svelte';
+import { openSettingsAt, setPluginDownloadShown } from '$lib/overlays.svelte';
 import { invite, type PluginLink } from '$lib/sync/link.svelte';
 
 import { LinkLimit } from './link-limit';
@@ -43,6 +43,8 @@ class LinkInstall {
 }
 
 export const linkInstall = new LinkInstall();
+// Escape leaves everything under the download sheet alone while it stands (`closeTopmost`).
+setPluginDownloadShown(() => linkInstall.fetching !== null || linkInstall.reading);
 
 const limit = new LinkLimit();
 

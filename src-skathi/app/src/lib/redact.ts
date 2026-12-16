@@ -427,8 +427,10 @@ function replaceLiterals(text: string, literals: Literal[], count: (k: string) =
   for (const l of literals) {
     const value = l.value.trim();
     // A shorter name is part of every other word; a title is held to four,
-    // since three-letter titles are ordinary English words in a log.
-    if (value.length < (l.kind === 'title' ? 4 : 3)) continue;
+    // since three-letter titles are ordinary English words in a log. A secret
+    // goes however short it is down to two characters (a custom header's value
+    // can be), as a whole word only; a single character is in every line.
+    if (value.length < (l.kind === 'title' ? 4 : l.kind === 'secret' ? 2 : 3)) continue;
     expanded.push({ kind: l.kind, value });
     if (l.kind === 'file' || l.kind === 'home') {
       const parts = value.split(/[\\/]+/).filter(Boolean);

@@ -189,10 +189,13 @@ it('a choice is kept by the plugin’s own word for it, whatever is in the word'
 it('what follows the view is told when two parts of the page change places, and not two cards', () => {
   const { surface, apply } = made();
   apply(el(2, 'fp-grid'), el(3, 'fp-grid'), el(4, 'fp-card', 2), el(5, 'fp-card', 2));
+  // Parts of the page put in may move what follows them: told once for the batch.
+  const first = surface.place;
+  expect(first).toBe(1);
   apply(op(OP.move, 5).concat(4));
-  expect(surface.place).toBe(0);
+  expect(surface.place).toBe(first);
   apply(op(OP.move, 3).concat(2));
-  expect(surface.place).toBe(1);
+  expect(surface.place).toBe(first + 1);
 });
 
 it('the keyboard goes back to what a batch moved, and not from a field the batch gave it to', () => {
