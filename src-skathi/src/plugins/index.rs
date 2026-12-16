@@ -11,8 +11,10 @@
 //! copy verified names its id with these very files (its hash). A link, a page or a package that says so
 //! itself counts for nothing.
 //!
-//! An index is never older than the newest this copy has seen (`sequence`, kept in the data folder), so an
-//! old index with an entry since withdrawn cannot be served again in its place.
+//! An index is never older than the newest this copy has seen (`sequence`, kept in the data folder with
+//! the key that signed it), so an old index with an entry since withdrawn cannot be served again in its
+//! place. A floor set by a key this build no longer trusts does not bind ([`Floor::binding`]): a leaked
+//! key's huge sequence goes with the key.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -108,23 +110,32 @@ pub fn signed_message(bytes: &[u8]) -> Vec<u8> {
     [DOMAIN, bytes].concat()
 }
 
-/// Whether one of `keys` signed `bytes`; `sig` is 128 hex digits, whitespace around them allowed.
-fn signed(bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> bool {
-    let sig = sig.trim();
-    if sig.len() != 128 {
-        return false;
+/// `text` as bytes, two hex digits each: None for anything else.
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
     }
-    let Some(sig) = (0..128).step_by(2).map(|i| u8::from_str_radix(sig.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>() else { return false };
-    let message = signed_message(bytes);
-    keys.iter().any(|k| ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, k).verify(&message, &sig).is_ok())
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
 }
 
-/// The index in `bytes`, if one of `keys` signed it (`sig`) and it is not older than `seen`.
-pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Index, Failure> {
-    let unverified = |detail: String| Failure::new(Kind::CatalogUnverified, detail);
-    if !signed(bytes, sig, keys) {
-        return Err(unverified("the catalog's index is not signed by a key this player trusts".into()));
+/// Which of `keys` signed `bytes`, if one did; `sig` is 128 hex digits, whitespace around them allowed.
+fn signer(bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> Option<[u8; 32]> {
+    let sig = sig.trim();
+    if sig.len() != 128 {
+        return None;
     }
+    let sig = unhex(sig)?;
+    let message = signed_message(bytes);
+    keys.iter().copied().find(|k| ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, k).verify(&message, &sig).is_ok())
+}
+
+/// The index in `bytes`, if one of `keys` signed it (`sig`) and it is not older than `seen`, with the key
+/// that signed it.
+pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<(Index, [u8; 32]), Failure> {
+    let unverified = |detail: String| Failure::new(Kind::CatalogUnverified, detail);
+    let Some(key) = signer(bytes, sig, keys) else {
+        return Err(unverified("the catalog's index is not signed by a key this player trusts".into()));
+    };
     // The format first: a later one may have none of this format's fields, and is still a later one.
     #[derive(Deserialize)]
     struct Format {
@@ -139,7 +150,7 @@ pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Ind
     if index.sequence < seen {
         return Err(unverified("the catalog's index is older than one this player has seen".into()));
     }
-    Ok(index)
+    Ok((index, key))
 }
 
 fn keys() -> Result<Vec<[u8; 32]>, Failure> {
@@ -174,20 +185,64 @@ fn seen_file() -> PathBuf {
     crate::commands::data_dir().join("plugin-index.seq")
 }
 
-/// The highest sequence this copy has taken, from `file`: 0 where nothing was ever written down, and an
-/// error where something was and cannot be read now or is not a number. Taken for 0, a file another
-/// program holds would let an index the player already left behind count again.
-fn seen_at(file: &Path) -> Result<u64, Failure> {
-    let unread = |e: String| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's last sequence cannot be read: {e}"));
-    match super::disk::read(file).map_err(|e| unread(e.to_string()))? {
-        None => Ok(0),
-        Some(bytes) => String::from_utf8_lossy(&bytes).trim().parse().map_err(|e: std::num::ParseIntError| unread(e.to_string())),
+/// The highest sequence this copy has taken and the key that signed its index, as `plugin-index.seq`
+/// keeps them: `"<sequence> <key, 64 hex digits>"`. A bare number (written before the key was kept) has
+/// no key, and binds as one still trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Floor {
+    sequence: u64,
+    key: Option<[u8; 32]>,
+}
+
+impl Floor {
+    /// The sequence an index must reach under a build that trusts `keys`: the floor's, unless the key
+    /// that set it is no longer one of them. A leaked key can sign a sequence far above the site's; once
+    /// a build without that key is installed, its floor stops binding and the next index taken writes
+    /// its own. The window that leaves: the first index taken after may be any the new key signed, an
+    /// older one too, until a later one is taken.
+    fn binding(&self, keys: &[[u8; 32]]) -> u64 {
+        match self.key {
+            Some(key) if !keys.contains(&key) => 0,
+            _ => self.sequence,
+        }
+    }
+
+    fn parse(text: &str) -> Result<Floor, String> {
+        let mut parts = text.split_whitespace();
+        let sequence = parts.next().ok_or("empty")?.parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+        let key = match parts.next() {
+            None => None,
+            Some(hex) if hex.len() == 64 => Some(unhex(hex).and_then(|k| k.try_into().ok()).ok_or("not a key")?),
+            Some(_) => return Err("not a key".into()),
+        };
+        if parts.next().is_some() {
+            return Err("more than a sequence and a key".into());
+        }
+        Ok(Floor { sequence, key })
+    }
+
+    fn text(&self) -> String {
+        match self.key {
+            Some(key) => format!("{} {}", self.sequence, key.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            None => self.sequence.to_string(),
+        }
     }
 }
 
-/// Writes `sequence` down whole (beside the file, then moved over it), before any index of it is used.
-fn keep_seen(file: &Path, sequence: u64) -> Result<(), Failure> {
-    super::disk::write(file, sequence.to_string().as_bytes())
+/// The floor in `file`: none (0) where nothing was ever written down, and an error where something was
+/// and cannot be read now or is neither a number nor a number and a key. Taken for 0, a file another
+/// program holds would let an index the player already left behind count again.
+fn seen_at(file: &Path) -> Result<Floor, Failure> {
+    let unread = |e: String| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's last sequence cannot be read: {e}"));
+    match super::disk::read(file).map_err(|e| unread(e.to_string()))? {
+        None => Ok(Floor::default()),
+        Some(bytes) => Floor::parse(&String::from_utf8_lossy(&bytes)).map_err(unread),
+    }
+}
+
+/// Writes `floor` down whole (beside the file, then moved over it), before any index of it is used.
+fn keep_seen(file: &Path, floor: Floor) -> Result<(), Failure> {
+    super::disk::write(file, floor.text().as_bytes())
         .map_err(|e| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's sequence cannot be written down: {e}")))
 }
 
@@ -201,9 +256,9 @@ fn cached() -> MutexGuard<'static, Option<(Instant, Index)>> {
 /// with an entry withdrawn) and raised the floor; the copy held here would then go on offering, and
 /// calling the catalog's, what the profile has already seen withdrawn, until it went stale. A floor that
 /// cannot be read is no reason to trust the copy either: the index is fetched, and refused as `take`
-/// refuses it.
-fn still_current(at: Instant, index: &Index, file: &Path) -> bool {
-    at.elapsed() < FRESH && seen_at(file).is_ok_and(|floor| floor <= index.sequence)
+/// refuses it. The floor binds as `take` binds it, under the build's `keys`.
+fn still_current(at: Instant, index: &Index, file: &Path, keys: &[[u8; 32]]) -> bool {
+    at.elapsed() < FRESH && seen_at(file).is_ok_and(|floor| floor.binding(keys) <= index.sequence)
 }
 
 /// The index, verified: the one read in the last minutes, unless another player took a later one since,
@@ -213,8 +268,10 @@ pub async fn current() -> Result<Index, Failure> {
     if let Some((at, index)) = held {
         // Off the runtime: a read of the plugins folder tries again for a while (`disk::read`).
         let file = seen_file();
-        if let Ok(Some(index)) = tokio::task::spawn_blocking(move || still_current(at, &index, &file).then_some(index)).await {
-            return Ok(index);
+        if let Ok(keys) = keys() {
+            if let Ok(Some(index)) = tokio::task::spawn_blocking(move || still_current(at, &index, &file, &keys).then_some(index)).await {
+                return Ok(index);
+            }
         }
     }
     fn address(e: impl std::fmt::Display) -> Failure {
@@ -252,14 +309,19 @@ pub async fn current() -> Result<Index, Failure> {
 /// folder (a development build beside the installed one, a second copy the single instance did not
 /// catch: `SK_SINGLE_INSTANCE=0`, `open -n`) would otherwise both read the same floor, and the slower
 /// would write its lower sequence over the higher one the other had taken.
+///
+/// The floor is the one that binds under `keys` ([`Floor::binding`]); the record is rewritten whenever
+/// the index is above it or was signed by another key than the record names, so a retired key's floor
+/// is replaced by the first index taken after it, and a record without a key gains one.
 fn take(file: &Path, bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> Result<Index, Failure> {
     let _held = floor_lock(file)?;
-    let seen = seen_at(file)?;
-    let index = read(bytes, sig, keys, seen)?;
+    let floor = seen_at(file)?;
+    let seen = floor.binding(keys);
+    let (index, key) = read(bytes, sig, keys, seen)?;
     // Written down before it is used: an index taken and not written down would let the one before it
     // count again once the cache or the player is gone.
-    if index.sequence > seen {
-        keep_seen(file, index.sequence)?;
+    if index.sequence > seen || floor.key != Some(key) {
+        keep_seen(file, Floor { sequence: index.sequence, key: Some(key) })?;
     }
     Ok(index)
 }
@@ -381,7 +443,8 @@ mod tests {
     fn an_index_counts_only_with_its_own_signature() {
         let key = test_key();
         let keys = [public(&key)];
-        let index = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &keys, 0).unwrap();
+        let (index, signer) = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &keys, 0).unwrap();
+        assert_eq!(signer, public(&key), "the key that verified it is said");
         assert_eq!(index.plugins[0].id, "org.example.shelf");
         assert_eq!(index.plugins[0].size, 4096);
         // The update feed's signature over the same bytes, by the same key, is not an index's.
@@ -439,9 +502,11 @@ mod tests {
     fn the_last_sequence_is_never_taken_for_less_than_it_was() {
         let dir = crate::plugins::package::tests::temp_dir("seq");
         let file = dir.join("plugin-index.seq");
-        assert_eq!(seen_at(&file), Ok(0), "nothing written down yet");
-        keep_seen(&file, 6).unwrap();
-        assert_eq!(seen_at(&file), Ok(6));
+        assert_eq!(seen_at(&file), Ok(Floor::default()), "nothing written down yet");
+        let six = Floor { sequence: 6, key: Some(public(&test_key())) };
+        keep_seen(&file, six).unwrap();
+        assert_eq!(seen_at(&file), Ok(six));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("6 {}", hex(&public(&test_key()))));
         std::fs::write(&file, "six").unwrap();
         assert!(seen_at(&file).is_err(), "a sequence that is not a number is not 0");
         let _ = std::fs::remove_dir_all(dir);
@@ -452,19 +517,24 @@ mod tests {
         let dir = crate::plugins::package::tests::temp_dir("seq-held");
         let file = dir.join("plugin-index.seq");
         let key = test_key();
-        let index = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &[public(&key)], 0).unwrap();
+        let keys = [public(&key)];
+        let (index, _) = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &keys, 0).unwrap();
+        let floor = |sequence| Floor { sequence, key: Some(public(&key)) };
         let now = Instant::now();
-        assert!(still_current(now, &index, &file), "no floor written yet");
-        keep_seen(&file, 5).unwrap();
-        assert!(still_current(now, &index, &file), "the floor this copy wrote");
+        assert!(still_current(now, &index, &file, &keys), "no floor written yet");
+        keep_seen(&file, floor(5)).unwrap();
+        assert!(still_current(now, &index, &file, &keys), "the floor this copy wrote");
         // Another player on the same data folder took sequence 6, with an entry withdrawn.
-        keep_seen(&file, 6).unwrap();
-        assert!(!still_current(now, &index, &file), "held below the profile's floor");
+        keep_seen(&file, floor(6)).unwrap();
+        assert!(!still_current(now, &index, &file, &keys), "held below the profile's floor");
         std::fs::write(&file, "six").unwrap();
-        assert!(!still_current(now, &index, &file), "a floor that cannot be read");
-        keep_seen(&file, 5).unwrap();
+        assert!(!still_current(now, &index, &file, &keys), "a floor that cannot be read");
+        let retired = Ed25519KeyPair::from_seed_unchecked(&[9u8; 32]).unwrap();
+        keep_seen(&file, Floor { sequence: u64::MAX, key: Some(public(&retired)) }).unwrap();
+        assert!(still_current(now, &index, &file, &keys), "a floor set by a key this build does not trust");
+        keep_seen(&file, floor(5)).unwrap();
         if let Some(old) = now.checked_sub(FRESH) {
-            assert!(!still_current(old, &index, &file), "stale");
+            assert!(!still_current(old, &index, &file, &keys), "stale");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -485,12 +555,12 @@ mod tests {
             std::thread::spawn(move || take(&file, INDEX.as_bytes(), &sig, &keys))
         };
         std::thread::sleep(Duration::from_millis(300));
-        keep_seen(&file, 9).unwrap();
+        keep_seen(&file, Floor { sequence: 9, key: Some(public(&key)) }).unwrap();
         drop(other);
         // Ours (sequence 5) read the floor only once the other had written 9: it is older, and 9 stands.
         let taken = ours.join().unwrap();
         assert_eq!(taken.map(|i| i.sequence).map_err(|f| f.kind), Err(Kind::CatalogUnverified));
-        assert_eq!(seen_at(&file), Ok(9), "the floor never goes down");
+        assert_eq!(seen_at(&file).map(|f| f.sequence), Ok(9), "the floor never goes down");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -501,7 +571,7 @@ mod tests {
         let key = test_key();
         let sig = sign(&key, INDEX.as_bytes());
         let keys = [public(&key)];
-        keep_seen(&file, 3).unwrap();
+        keep_seen(&file, Floor { sequence: 3, key: Some(public(&key)) }).unwrap();
         // Another player stopped (a debugger, a suspended copy) between its reading and its writing.
         let stopped = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file.with_extension("lock")).unwrap();
         stopped.lock().unwrap();
@@ -514,8 +584,81 @@ mod tests {
         }
         let taken = answer.recv_timeout(FLOOR_WAIT * 3).expect("the wait for the lock ends after FLOOR_WAIT");
         assert_eq!(taken, Err(Kind::CatalogUnavailable));
-        assert_eq!(seen_at(&file), Ok(3), "nothing written without the lock");
+        assert_eq!(seen_at(&file).map(|f| f.sequence), Ok(3), "nothing written without the lock");
         drop(stopped);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An index of `sequence`, signed by `key`.
+    fn index_of(key: &Ed25519KeyPair, sequence: u64) -> (String, String) {
+        let text = INDEX.replace("\"sequence\":5", &format!("\"sequence\":{sequence}"));
+        let sig = sign(key, text.as_bytes());
+        (text, sig)
+    }
+
+    #[test]
+    fn a_retired_keys_floor_does_not_bind_and_the_next_index_takes_its_place() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-retired");
+        let file = dir.join("plugin-index.seq");
+        let (leaked, rotated) = (test_key(), Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap());
+        // A leaked key signed the largest sequence there is, and this profile took it.
+        keep_seen(&file, Floor { sequence: u64::MAX, key: Some(public(&leaked)) }).unwrap();
+        // The build that follows trusts only the new key: the leaked key's floor goes with it.
+        let (text, sig) = index_of(&rotated, 2_000_000_100);
+        let taken = take(&file, text.as_bytes(), &sig, &[public(&rotated)]).unwrap();
+        assert_eq!(taken.sequence, 2_000_000_100);
+        assert_eq!(seen_at(&file), Ok(Floor { sequence: 2_000_000_100, key: Some(public(&rotated)) }), "rewritten with the new key");
+        // And the new key's floor binds from then on.
+        let (older, older_sig) = index_of(&rotated, 2_000_000_099);
+        assert_eq!(take(&file, older.as_bytes(), &older_sig, &[public(&rotated)]).unwrap_err().kind, Kind::CatalogUnverified);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_floor_still_trusted_binds_whichever_trusted_key_signs() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-overlap");
+        let file = dir.join("plugin-index.seq");
+        let (old, new) = (test_key(), Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap());
+        let both = [public(&old), public(&new)];
+        keep_seen(&file, Floor { sequence: 50, key: Some(public(&old)) }).unwrap();
+        let (text, sig) = index_of(&new, 49);
+        assert_eq!(take(&file, text.as_bytes(), &sig, &both).unwrap_err().kind, Kind::CatalogUnverified);
+        assert_eq!(seen_at(&file), Ok(Floor { sequence: 50, key: Some(public(&old)) }), "untouched");
+        let (text, sig) = index_of(&new, 51);
+        assert_eq!(take(&file, text.as_bytes(), &sig, &both).unwrap().sequence, 51);
+        assert_eq!(seen_at(&file), Ok(Floor { sequence: 51, key: Some(public(&new)) }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_floor_without_a_key_binds_and_gains_one() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-bare");
+        let file = dir.join("plugin-index.seq");
+        let key = test_key();
+        let keys = [public(&key)];
+        std::fs::write(&file, "6\n").unwrap();
+        assert_eq!(seen_at(&file), Ok(Floor { sequence: 6, key: None }));
+        let (text, sig) = index_of(&key, 5);
+        assert_eq!(take(&file, text.as_bytes(), &sig, &keys).unwrap_err().kind, Kind::CatalogUnverified, "a bare number binds");
+        let (text, sig) = index_of(&key, 6);
+        assert_eq!(take(&file, text.as_bytes(), &sig, &keys).unwrap().sequence, 6);
+        assert_eq!(seen_at(&file), Ok(Floor { sequence: 6, key: Some(public(&key)) }), "written again with its key");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_floor_that_cannot_be_read_refuses_the_catalog() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-garbage");
+        let file = dir.join("plugin-index.seq");
+        let key = test_key();
+        let keys = [public(&key)];
+        let (text, sig) = index_of(&key, 7);
+        let hex64 = hex(&public(&key));
+        for garbage in ["six".to_string(), format!("6 {}", &hex64[..62]), format!("6 {hex64}zz"), format!("6 {}", "g".repeat(64)), format!("6 {hex64} 7"), String::new(), format!("{hex64} 6")] {
+            std::fs::write(&file, &garbage).unwrap();
+            assert_eq!(take(&file, text.as_bytes(), &sig, &keys).map(|i| i.sequence).map_err(|f| f.kind), Err(Kind::CatalogUnavailable), "{garbage:?}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), garbage, "left as it was");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
