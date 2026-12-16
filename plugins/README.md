@@ -103,8 +103,11 @@ Every update is reviewed by a person; the entry pins the hash of the one release
 new version:
 
 1. make the release as in step 3 above;
-2. change the entry: `version`, `tag`, `commit`, `package`, `size`, `hash`, and `hosts` / `permissions`
-   if they changed;
+2. change the entry's `package`, `tag` and `commit`, then run
+   `node plugins/tools/check.mjs --fill plugins/<id>.json`: it writes again everything the package
+   decides — the version, the API, the hosts, the permissions, the size, the hash, and the name,
+   description, author and glyph in each of the package's languages — so a release that changed its
+   words does not leave the old ones in the entry;
 3. open a pull request from one of the entry's `maintainers`. No new issue is needed.
 
 Nothing does this for you. The plugin template has no workflow that opens these pull requests, and the
