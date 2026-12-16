@@ -39,6 +39,15 @@ pub(crate) enum Fault {
     /// A LOAD after the first is answered with LOAD_FAILED, after a status of the media it
     /// displaces (the order a receiver may send them in).
     StaleThenFail,
+    /// LOAD is never answered and nothing is fetched, while the heartbeat goes on: after the LOAD
+    /// the receiver pings, and pings again a moment after each answer.
+    Silent,
+    /// The first LOAD plays; every later one is never answered, and the first media goes on
+    /// playing and answering the polls.
+    SilentSwitch,
+    /// The first LOAD is answered only when the second arrives (as playing, in a session the
+    /// sender has not heard of); the second is never answered, and the polls report the first.
+    SlowFirst,
 }
 
 /// One request the receiver made of the URL it was given.
@@ -63,6 +72,8 @@ pub(crate) struct Log {
     pub fetches: Vec<Fetch>,
     pub seeks: Vec<f64>,
     pub pings: u32,
+    /// Answers to the receiver's own pings (`Fault::Silent`).
+    pub pongs: u32,
     pub closed: bool,
 }
 
@@ -231,6 +242,8 @@ fn media_status(p: &Player, request: &Value, idle: Option<&str>) -> Value {
 async fn serve(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, fault: Fault, log: Arc<Mutex<Log>>) {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let mut p = Player { launched: false, volume: 0.5, muted: false, url: None, total: 0, time: 0.0, playing: false };
+    // `Fault::SlowFirst`: the first LOAD's requestId and URL, answered when the second arrives.
+    let mut first: Option<(Value, String)> = None;
     loop {
         let mut len = [0u8; 4];
         if rd.read_exact(&mut len).await.is_err() {
@@ -252,6 +265,11 @@ async fn serve(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, f
             (NS_HEARTBEAT, "PING") => {
                 log.lock().unwrap().pings += 1;
                 send(&mut wr, "receiver-0", NS_HEARTBEAT, json!({ "type": "PONG" })).await
+            }
+            (NS_HEARTBEAT, "PONG") if fault == Fault::Silent => {
+                log.lock().unwrap().pongs += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                send(&mut wr, "receiver-0", NS_HEARTBEAT, json!({ "type": "PING" })).await
             }
             (NS_CONNECTION, "CLOSE") if msg.destination == "receiver-0" => return,
             (NS_RECEIVER, "GET_STATUS") => send(&mut wr, "receiver-0", NS_RECEIVER, receiver_status(&p, &request)).await,
@@ -281,6 +299,20 @@ async fn serve(stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>, f
                 log.lock().unwrap().loads.push(payload.clone());
                 let url = payload["media"]["contentId"].as_str().unwrap_or("").to_string();
                 match fault {
+                    Fault::Silent => send(&mut wr, "receiver-0", NS_HEARTBEAT, json!({ "type": "PING" })).await,
+                    Fault::SilentSwitch if p.url.is_some() => true,
+                    Fault::SlowFirst => match first.take() {
+                        None if p.url.is_none() => {
+                            first = Some((request.clone(), url));
+                            true
+                        }
+                        Some((first_request, first_url)) => {
+                            p.url = Some(first_url);
+                            p.playing = true;
+                            send(&mut wr, TRANSPORT, NS_MEDIA, media_status(&p, &first_request, None)).await
+                        }
+                        None => true,
+                    },
                     Fault::Load => {
                         send(&mut wr, TRANSPORT, NS_MEDIA, json!({ "type": "LOAD_FAILED", "requestId": request })).await
                     }

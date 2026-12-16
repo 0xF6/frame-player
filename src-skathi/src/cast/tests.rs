@@ -251,6 +251,89 @@ async fn each_failure_is_its_own_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A LOAD the receiver never answers fails as `load_timeout` once its deadline has passed from the
+/// moment it was sent, however busy the heartbeat is meanwhile; a newer LOAD moves the deadline to
+/// its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_load_fails_at_its_deadline() {
+    let dir = scratch("silent");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let path = file.to_string_lossy().into_owned();
+    let tv = fake::start(Fault::Silent).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    service.load_deadline_ms.store(1500, std::sync::atomic::Ordering::Relaxed);
+    connect(&service, tv.device()).unwrap();
+    state_is(&service, "connected").await;
+
+    let first = Instant::now();
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    // A newer LOAD before the first one's deadline: the first one's passes with nothing said.
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    let second = Instant::now();
+    tokio::time::sleep(Duration::from_millis(1500).saturating_sub(first.elapsed()) + Duration::from_millis(600)).await;
+    assert!(second.elapsed() < Duration::from_millis(1500), "the test overslept the second deadline");
+    assert_eq!(status(&service).state, "loading");
+    assert_eq!(status(&service).error, None);
+
+    state_is(&service, "error").await;
+    assert_eq!(status(&service).error.as_deref(), Some("load_timeout"));
+    assert!(second.elapsed() >= Duration::from_millis(1500), "failed before its deadline");
+    // The heartbeat went on the whole time, and did not hold the deadline off.
+    assert!(tv.log.lock().unwrap().pongs >= 5, "the heartbeat stopped");
+    assert_eq!(tv.messages().iter().filter(|m| *m == "media:LOAD").count(), 2);
+    assert_eq!(status(&service).fetches, 0);
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A switch's LOAD that times out while the previous media goes on playing: the receiver's statuses
+/// of that media do not cover the timeout before the page reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_timed_out_switch_stays_failed_under_the_old_medias_status() {
+    let dir = scratch("silent-switch");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let path = file.to_string_lossy().into_owned();
+    let tv = fake::start(Fault::SilentSwitch).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    service.load_deadline_ms.store(800, std::sync::atomic::Ordering::Relaxed);
+    connect(&service, tv.device()).unwrap();
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "playing").await;
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "error").await;
+    // The media poll runs every second: two of its answers about the first media arrive here.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(status(&service).state, "error");
+    assert_eq!(status(&service).error.as_deref(), Some("load_timeout"));
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The late answer to a LOAD a newer one replaced settles nothing: the newer LOAD, never answered,
+/// still fails at its deadline, and the polls about the older media do not settle it either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_loads_late_answer_does_not_settle_the_newer_one() {
+    let dir = scratch("slow-first");
+    let file = dir.join("a.mp4");
+    blob(&file, 2000);
+    let path = file.to_string_lossy().into_owned();
+    let tv = fake::start(Fault::SlowFirst).await;
+    let service = CastService::with_cache(dir.join("cache"));
+    service.load_deadline_ms.store(1500, std::sync::atomic::Ordering::Relaxed);
+    connect(&service, tv.device()).unwrap();
+    state_is(&service, "connected").await;
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    load(&service, path.clone(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, "error").await;
+    assert_eq!(status(&service).error.as_deref(), Some("load_timeout"));
+    disconnect(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A load and the end of its session, in either order, leave no server behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_that_lost_its_session_leaves_no_server() {
@@ -727,6 +810,142 @@ async fn a_prepared_copy_is_made_cached_and_served() {
     assert!(!rendition.exists());
     assert!(forget_prepared(&service, other.to_string_lossy().into_owned()).is_err());
     assert!(other.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A private file's copy lives in the cache's `.private` folder: forgetting it deletes it there, a
+/// file of another folder is still refused, and a run's start deletes the folder whole (with the
+/// converted subtitles) and leaves the public copies.
+#[test]
+fn private_copies_go_at_the_forget_and_at_the_next_start() {
+    let dir = scratch("private-copies");
+    let cache = dir.join("cache");
+    let private = cache.join(PRIVATE_DIR);
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::create_dir_all(cache.join(CAPTION_DIR)).unwrap();
+    let service = CastService::with_cache(cache.clone());
+
+    let copy = private.join("aaaa.mp4");
+    std::fs::write(&copy, b"copy").unwrap();
+    forget_prepared(&service, copy.to_string_lossy().into_owned()).unwrap();
+    assert!(!copy.exists());
+    let nested = private.join("deeper");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("x.mp4"), b"x").unwrap();
+    assert!(forget_prepared(&service, nested.join("x.mp4").to_string_lossy().into_owned()).is_err());
+    // A folder, or `..`, is never a prepared file: not `.private` itself, not the cache's parent.
+    std::fs::write(private.join("kept.mp4"), b"k").unwrap();
+    assert!(forget_prepared(&service, private.to_string_lossy().into_owned()).is_err());
+    assert!(forget_prepared(&service, cache.join("..").to_string_lossy().into_owned()).is_err());
+    assert!(forget_prepared(&service, private.join("..").join("x.mp4").to_string_lossy().into_owned()).is_err());
+    assert!(private.join("kept.mp4").is_file() && nested.is_dir());
+    // The players' lock is the cache's own, never a prepared copy.
+    std::fs::write(cache.join(".instance"), b"").unwrap();
+    assert!(forget_prepared(&service, cache.join(".instance").to_string_lossy().into_owned()).is_err());
+    assert!(cache.join(".instance").is_file());
+
+    // What a run that ended without its deletes left behind.
+    std::fs::write(private.join("bbbb.mp4"), b"left").unwrap();
+    std::fs::write(cache.join(CAPTION_DIR).join("c.srt"), b"1").unwrap();
+    let public = cache.join("cccc.mp4");
+    std::fs::write(&public, b"kept").unwrap();
+    sweep_private(&service);
+    share_instance_lock(&service);
+    assert!(!private.exists());
+    assert!(!cache.join(CAPTION_DIR).exists());
+    assert!(public.exists());
+    // Nothing to sweep is not a failure.
+    sweep_private(&service);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A player starting while another runs on the same cache leaves that one's private copies alone;
+/// once it has gone, the next start sweeps.
+#[test]
+fn a_start_beside_a_live_player_does_not_sweep() {
+    let dir = scratch("private-beside");
+    let cache = dir.join("cache");
+    let private = cache.join(PRIVATE_DIR);
+    std::fs::create_dir_all(&private).unwrap();
+    let first = CastService::with_cache(cache.clone());
+    assert!(sweep_private(&first));
+    // While the first start's sweeps run, a second start does not sweep either.
+    let early = CastService::with_cache(cache.clone());
+    assert!(!sweep_private(&early));
+    share_instance_lock(&first);
+    std::fs::create_dir_all(&private).unwrap();
+    let live = private.join("aaaa.mp4");
+    std::fs::write(&live, b"served").unwrap();
+
+    let second = CastService::with_cache(cache.clone());
+    assert!(!sweep_private(&second));
+    assert!(live.is_file(), "a second player deleted a live player's copy");
+
+    drop(second);
+    // Clearing the cache keeps the lock: the next start must still see the live player.
+    std::fs::write(cache.join("bbbb.mp4"), b"copy").unwrap();
+    clear_cache(&first);
+    assert!(cache.join(".instance").is_file());
+    let second = CastService::with_cache(cache.clone());
+    assert!(!sweep_private(&second));
+    drop(second);
+    drop(first);
+    // The early start took its shared lock once the first shared its own; it too has to go.
+    let wait = Instant::now();
+    while early.instance.lock().unwrap().is_none() && wait.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(early.instance.lock().unwrap().is_some(), "the early start never took its shared lock");
+    let third = CastService::with_cache(cache.clone());
+    assert!(!sweep_private(&third), "a start swept beside the early one");
+    drop(third);
+    // The worker publishes the lock before it lets go of its handle: wait for that too, or the
+    // shared lock may outlive `early` for a moment and the sweep below would see a live player.
+    let wait = Instant::now();
+    while Arc::strong_count(&early) > 1 && wait.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(Arc::strong_count(&early), 1, "the lock worker kept its handle");
+    drop(early);
+
+    let third = CastService::with_cache(cache.clone());
+    assert!(sweep_private(&third));
+    assert!(!live.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A delete the system refuses is owed, not dropped: retried later it goes through, and a copy a
+/// prepare hands out again in the meantime is no longer owed.
+#[cfg(unix)]
+#[test]
+fn a_refused_delete_is_retried() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("owed");
+    let cache = dir.join("cache");
+    let private = cache.join(PRIVATE_DIR);
+    std::fs::create_dir_all(&private).unwrap();
+    let service = CastService::with_cache(cache.clone());
+    let (a, b) = (private.join("aaaa.mp4"), private.join("bbbb.mp4"));
+    std::fs::write(&a, b"a").unwrap();
+    std::fs::write(&b, b"b").unwrap();
+
+    // A folder nothing may be deleted from: the delete fails, and the forget still answers.
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o555)).unwrap();
+    forget_prepared(&service, a.to_string_lossy().into_owned()).unwrap();
+    forget_prepared(&service, b.to_string_lossy().into_owned()).unwrap();
+    assert!(a.exists() && b.exists());
+    assert_eq!(service.forgotten.lock().unwrap().len(), 2);
+    // Still refused: still owed.
+    retry_forgotten(&service);
+    assert_eq!(service.forgotten.lock().unwrap().len(), 2);
+
+    // `b` is handed out again before the retry: it is wanted, and stays.
+    service.unforget(&b);
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o755)).unwrap();
+    retry_forgotten(&service);
+    assert!(!a.exists());
+    assert!(b.exists());
+    assert!(service.forgotten.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
