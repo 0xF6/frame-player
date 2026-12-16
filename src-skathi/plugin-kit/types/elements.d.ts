@@ -252,7 +252,7 @@ export interface FpElements {
     cornertone?: Tone | null;
     /** A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. What `corner` or `watched` already says is not repeated here. (Up to 4, 24 characters each, one line.) */
     marks?: readonly Mark[] | null;
-    /** How much was watched, as a bar over the picture. (0 to 1.) */
+    /** How much was watched, as a line under the picture (in a list, under the words). (0 to 1.) */
     progress?: number | null;
     /** A tick over the picture: seen to the end. */
     watched?: boolean | null;
