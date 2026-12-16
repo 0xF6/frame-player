@@ -313,12 +313,13 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
 
 /// Why `store.inspect` refused a downloaded package, for the page: a version older than the one
 /// installed is a kind of its own, since the viewer is owed which versions and what to do; anything
-/// else is the host's sentence as before.
+/// else is the host's sentence as before. Only that refusal itself: a package that is older and also
+/// could not be read failed for the reading, and removing the plugin would not help.
 fn refusal(store: &Store, package: &Package, e: String) -> String {
     let id = &package.manifest.id;
     let installed = store.list().ok().and_then(|list| list.into_iter().find(|i| i.id == *id && i.approved));
     match installed {
-        Some(installed) if super::not_older(Some(&installed), package).is_err() => {
+        Some(installed) if super::not_older(Some(&installed), package).err().as_deref() == Some(e.as_str()) => {
             let kind = Kind::Older { id: id.clone(), version: package.manifest.version.clone(), installed: installed.version };
             Failure::new(kind, e).into()
         }
@@ -545,6 +546,8 @@ mod tests {
         assert_eq!(refusal(&store, &package, error), Failure::new(kind, "").wire());
         // Any other refusal is the host's sentence, as it came.
         assert_eq!(refusal(&store, &Package::read(&later).unwrap(), "a disk".into()), "a disk");
+        // An older package that failed for something else is that failure, not advice to remove the plugin.
+        assert_eq!(refusal(&store, &package, "a disk".into()), "a disk");
     }
 
     #[test]
