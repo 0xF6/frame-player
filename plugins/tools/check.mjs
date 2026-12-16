@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { afterEdit } from './approval.mjs';
 import { CARD, MAX_PACKAGE, cardOf, commentFor, entryProblems, manifestProblems, readPackage } from './catalog.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -101,6 +102,46 @@ async function github(path) {
   return answer.json();
 }
 
+/** The GitHub GraphQL API, which alone says when an issue's description was last edited. It needs a token. */
+async function githubGraph(query, variables) {
+  if (!process.env.GITHUB_TOKEN) throw new Error('no token to ask GitHub with');
+  const headers = { 'content-type': 'application/json', 'user-agent': 'frameplayer-catalog-check', authorization: `Bearer ${process.env.GITHUB_TOKEN}` };
+  const answer = await fetch('https://api.github.com/graphql', { method: 'POST', headers, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) });
+  if (!answer.ok) throw new Error(`GitHub answered ${answer.status} to a query`);
+  const { data, errors } = await answer.json();
+  if (errors?.length) throw new Error(errors.map((e) => e.message).join('; '));
+  return data;
+}
+
+/** When the description of issue `number` was last edited (ISO 8601), or null where it never was. */
+async function lastEditedAt(repository, number) {
+  const [owner, name] = repository.split('/');
+  const data = await githubGraph('query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){lastEditedAt}}}', { owner, name, number });
+  const issue = data?.repository?.issue;
+  if (!issue) throw new Error(`no issue #${number}`);
+  return issue.lastEditedAt ?? null;
+}
+
+/** Every time `plugin-approved` was put on issue `number`, from its events, all their pages. */
+async function labeledTimes(repository, number) {
+  const times = [];
+  for (let page = 1; ; page++) {
+    const events = await github(`/repos/${repository}/issues/${number}/events?per_page=100&page=${page}`);
+    times.push(...events.filter((e) => e.event === 'labeled' && e.label?.name === APPROVED).map((e) => e.created_at));
+    if (events.length < 100) return times;
+  }
+}
+
+/**
+ * Whether the approval an issue carries is of its description as it stands: never edited, or the label
+ * last put on after the last edit (`afterEdit`, the same reading as the edit's own late job). The
+ * workflow that takes the label off after an edit runs late; until it has, the label still stands over
+ * words nobody approved, and this check must not pass them.
+ */
+export function approvalOfText(labeledAt, editedAt) {
+  return editedAt == null || afterEdit(labeledAt, editedAt) === 'keep';
+}
+
 /**
  * Whether the rebuild installs dependencies first: any kind npm ci installs, optional and peer ones
  * included, since a plugin may import a package it lists only there.
@@ -173,6 +214,15 @@ async function approvalProblems(entry, was) {
   }
   if (issue.pull_request) problems.push(`#${number} is a pull request, not a "List a plugin" issue`);
   if (!(issue.labels ?? []).some((l) => (typeof l === 'string' ? l : l.name) === APPROVED)) problems.push(`issue #${number} is not approved (no \`${APPROVED}\` label)`);
+  else {
+    // The approval is of the text it was given to: an edit after it is not approved by it.
+    try {
+      const [editedAt, labeledAt] = await Promise.all([lastEditedAt(repository, number), labeledTimes(repository, number)]);
+      if (!approvalOfText(labeledAt, editedAt)) problems.push(`issue #${number}'s description was edited at ${editedAt}, after \`${APPROVED}\` was last put on: a maintainer reads it and approves it again`);
+    } catch (e) {
+      problems.push(`when issue #${number} was approved and last edited cannot be read: ${e.message}`);
+    }
+  }
   if (issue.user?.login?.toLowerCase() !== author.toLowerCase()) problems.push(`issue #${number} was opened by @${issue.user?.login}, the pull request by @${author}`);
   // The form's own answers, compared whole: a longer id or repository that begins with this one is another.
   const named = issueNames(issue.body, entry);

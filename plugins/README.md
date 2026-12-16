@@ -68,7 +68,8 @@ player's runs for it. For each entry added or changed it
 
 - checks the entry against the schema and its file name against its id;
 - for a new entry, reads the issue named in `Listing: #N` and asks that it carries `plugin-approved`,
-  that the pull request's author opened it, and that its form's own answers under "Plugin id" and
+  put on after its description was last edited (an edit the label came before is not approved by it,
+  whether or not `plugins-approval.yml` has taken the label off yet), that the pull request's author opened it, and that its form's own answers under "Plugin id" and
   "Repository" are the entry's id and repository, whole (a longer id that begins with it is another
   plugin); for an
   update, that the author is one of the entry's listed `maintainers` (anyone else's update fails, and

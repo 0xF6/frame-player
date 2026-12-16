@@ -7,6 +7,8 @@
 # comes off here and the checks run again, so an id or a repository written in after the approval is
 # never approved by it. A maintainer reads the new text and approves again; an approval given after the
 # edit is never the one its late job takes off.
+# The check does not wait for this: it compares the label's time with the last edit itself
+# (`approvalOfText`, check.mjs), so a run before this job has finished fails as well.
 name: Plugin catalog approval
 
 on:

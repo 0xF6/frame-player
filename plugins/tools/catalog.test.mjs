@@ -14,7 +14,7 @@ import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { SEQUENCE_FLOOR, cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, revisionsOf, schemaProblems, sequenceOf } from './catalog.mjs';
 import { afterEdit } from './approval.mjs';
 import { MAX_INDEX_BYTES } from './index-file.mjs';
-import { compareVersions, hasDependencies, issueFields, issueNames, listingOf } from './check.mjs';
+import { approvalOfText, compareVersions, hasDependencies, issueFields, issueNames, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
 const files = {
@@ -353,6 +353,18 @@ test("an edit's late job withdraws only an approval given before the edit", () =
   // The workflow's own call: the times on its input, the verdict on its output.
   const run = spawnSync(process.execPath, [fileURLToPath(new URL('./approval.mjs', import.meta.url)), edited], { input: '2026-12-16T09:00:00Z\n2026-12-16T10:03:00Z\n', encoding: 'utf8' });
   assert.equal(run.stdout.trim(), 'keep');
+});
+
+test('the check itself passes an approval only of the description as it stands', () => {
+  // Never edited: the label is the approval.
+  assert.equal(approvalOfText(['2026-12-16T09:00:00Z'], null), true);
+  // Edited after the label, the withdrawing job not run yet: the label stands over unapproved words.
+  assert.equal(approvalOfText(['2026-12-16T09:00:00Z'], '2026-12-16T10:00:05Z'), false);
+  // A maintainer approved again after the edit.
+  assert.equal(approvalOfText(['2026-12-16T09:00:00Z', '2026-12-16T10:03:00Z'], '2026-12-16T10:00:05Z'), true);
+  // The same second, or no label event to read: it may predate the text.
+  assert.equal(approvalOfText(['2026-12-16T10:00:05Z'], '2026-12-16T10:00:05Z'), false);
+  assert.equal(approvalOfText([], '2026-12-16T10:00:05Z'), false);
 });
 
 test('an index longer than the player reads is never built nor signed', () => {
