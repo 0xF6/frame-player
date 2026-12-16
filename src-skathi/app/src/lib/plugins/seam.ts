@@ -21,8 +21,9 @@ export interface FilmCookies {
 export interface PluginHost {
   list(): Promise<unknown[]>;
   inspect(path: string): Promise<unknown>;
-  /** `choice`: the consent sheet's switches of optional permissions, saved with the approval. */
-  install(path: string, hash: string, choice: Choice): Promise<unknown>;
+  /** `choice`: the consent sheet's switches of optional permissions, saved with the approval; `incumbent`:
+   *  the inspection's value for what it replaces, which the host holds the installation to. */
+  install(path: string, hash: string, choice: Choice, incumbent: string): Promise<unknown>;
   /** On approves the files `hash` names with the sheet's switches (`choice`) in the same change; off ignores them. */
   setEnabled(id: string, on: boolean, hash: string, choice: Choice): Promise<unknown>;
   remove(id: string): Promise<void>;
@@ -51,6 +52,26 @@ export interface PluginHost {
   blankLog(values: string[], url: string): Promise<void>;
   /** Installs a folder in place, for whoever is writing the plugin in it. */
   devFolder(path: string): Promise<unknown>;
+  /** A link's package, downloaded after the viewer's press and checked against its hash. */
+  fetchLink(url: string, hash: string): Promise<FetchedPackage>;
+  /** An entry of the signed catalog index, downloaded and checked against the index; refused before any
+   *  download (`catalogChanged`) when the index lists another release than the one `shown`. */
+  fetchCatalog(id: string, shown: { package: string; hash: string }): Promise<FetchedPackage>;
+  /** What the signed index says of a plugin, before anything is downloaded (`card.ts` reads it). */
+  catalogCard(id: string): Promise<unknown>;
+  /** A download whose sheet the viewer confirmed, with that sheet's switches (`choice`) saved with the approval. */
+  installFetched(ticket: string, hash: string, choice: Choice): Promise<unknown>;
+  forgetFetched(ticket: string): Promise<void>;
+}
+
+/** A package downloaded for a link, looked at and not installed. */
+export interface FetchedPackage {
+  ticket: string;
+  /** What `inspect` answers for a file. */
+  inspection: unknown;
+  /** Its files are the ones the signed catalog index names for its id: the host's word, never the link's. */
+  catalog: boolean;
+  url: string;
 }
 
 // ---- skathi:isolator ----

@@ -158,7 +158,7 @@ export class Session {
           (exit) => this.#finish({ reason: exit.reason, detail: exitDetail(exit) }),
           (e) => this.#finish({ reason: 'crashed', detail: text(e) }),
         );
-        isolate.define('plugin', { source: code, url: `plugin://${options.name}/main.js` });
+        isolate.define('plugin', { source: code, url: `plugin://${options.partition}/main.js` });
         this.#module = await this.#within(isolate.import('plugin'), left(), 'its code did not load in time');
         if (!this.#module.exports.includes('fpStart')) throw new Error('its code is not a plugin built for this player (no fpStart)');
         this.#watch();

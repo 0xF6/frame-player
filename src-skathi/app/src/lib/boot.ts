@@ -68,6 +68,7 @@ import {
   USE_STEP_ENGINE,
 } from './step-engine.svelte';
 import { initDeepLinks } from './sync/link.svelte';
+import { setAsidePackages } from './plugins/link-install.svelte';
 import { refreshDefaultApp } from './default-app.svelte';
 import { loadThumbPrefs } from './thumbs.svelte';
 import { clearTitleTimer } from './title.svelte';
@@ -113,7 +114,7 @@ async function drainPendingFiles() {
   try {
     do {
       drainAgain = false;
-      const paths = await takePendingFiles().catch(() => []);
+      const paths = setAsidePackages(await takePendingFiles().catch(() => []));
       if (!paths.length) continue;
       // The viewer's switch: a film is playing, so what the system hands over opens beside it. A
       // window that cannot be opened leaves the files to this one, as without the switch.
@@ -225,7 +226,8 @@ export async function boot() {
   // "Open with" file and the post-update resume: both are learned BEFORE the
   // window is shown — if a file is on its way, the start screen must not
   // flash in front of the video (a black background holds until it loads).
-  const initial = await takePendingFiles().catch(() => []);
+  // A plugin package among them waits for the plugins to be read (`setAsidePackages`); the rest plays.
+  const initial = setAsidePackages(await takePendingFiles().catch(() => []));
   const resumeRaw = localStorage.getItem('frameplayer.resume');
   localStorage.removeItem('frameplayer.resume');
   if (initial.length || resumeRaw) {
@@ -330,7 +332,8 @@ export async function boot() {
       }
       else if (event.type !== 'over') home.dragging = false;
       if (event.type === 'drop' && event.paths.length > 0) {
-        void loadFiles(event.paths);
+        const films = setAsidePackages(event.paths);
+        if (films.length) void loadFiles(films);
       }
     }),
   );

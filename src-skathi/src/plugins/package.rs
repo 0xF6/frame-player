@@ -22,7 +22,7 @@ const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_SCRIPT: u64 = 4 * 1024 * 1024;
 const MAX_LOCALE: u64 = 256 * 1024;
 const MAX_LOCALES: usize = 32;
-const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
+pub const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_LOCALE_KEYS: usize = 2000;
 const MAX_LOCALE_TEXT: usize = 2000;
@@ -324,6 +324,21 @@ pub(crate) mod tests {
         assert_eq!(package.files.keys().map(String::as_str).collect::<Vec<_>>(), ["locales/en.json", "locales/ru.json", "main.js", "plugin.json"]);
         assert_eq!(package.script(), "fp.register({})");
         assert_eq!(package.locales()["en"]["manifest.name"], "Shelf");
+    }
+
+    /// What `plugins/tools/catalog.mjs` (`sameAsThePlayer`, `playerJson`) mirrors: a locale key
+    /// written twice keeps the last value but every value must be text, a manifest field written
+    /// twice is refused, and so is a byte-order mark.
+    #[test]
+    fn json_written_twice_or_behind_a_byte_order_mark_reads_as_the_catalog_says() {
+        assert_eq!(parse_texts(br#"{"a":"y","a":"x"}"#, "ru").unwrap()["a"], "x");
+        assert!(parse_texts(br#"{"a":1,"a":"x"}"#, "ru").is_err());
+        assert!(parse_texts("\u{feff}{\"a\":\"x\"}".as_bytes(), "ru").is_err());
+        let twice = MANIFEST.replacen(r#""name":"Shelf""#, r#""name":"Other","name":"Shelf""#, 1);
+        assert!(serde_json::from_str::<Manifest>(&twice).unwrap_err().to_string().contains("duplicate field"));
+        let nested = MANIFEST.replacen(r#"{"name":"net"}"#, r#"{"name":"net","name":"net"}"#, 1);
+        assert!(serde_json::from_str::<Manifest>(&nested).unwrap_err().to_string().contains("duplicate field"));
+        assert!(serde_json::from_str::<Manifest>(MANIFEST).is_ok());
     }
 
     #[test]

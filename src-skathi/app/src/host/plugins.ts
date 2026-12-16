@@ -3,13 +3,16 @@
 // has another module, `native:pluginapi` (its stores and its secrets), which this page is refused by,
 // as a plugin is by this one.
 //
-// Every call is a task: a moment of the disk. A failure is a sentence of the host's.
-import type { Info as NativeInfo, Labels, Level, Permission, RemoteFilm } from 'native:plugins';
+// Every call is a task, a moment of the disk, but those that wait on a server (a link's download, the
+// catalog's card): each of those is started, and answered by the module's `done` event, as in
+// `host/catalog.ts`, so that no worker of Skathi's waits on the network. A failure is the host's message.
+import type { Fetched as NativeFetched, Info as NativeInfo, Labels, Level, Permission, RemoteFilm } from 'native:plugins';
 
 import { call } from './calls';
 import { plugins } from './native';
 
 export type PluginInfo = NativeInfo;
+export type PluginFetched = NativeFetched;
 export type PluginLabels = Labels;
 export type PluginLevel = Level;
 export type PluginPermission = Permission;
@@ -17,6 +20,8 @@ export interface PluginInspection {
   plugin: PluginInfo;
   /** What it would replace. */
   installed: PluginInfo | null;
+  /** That record as one value, handed back to `install`: the host refuses if it is another by then. */
+  incumbent: string;
 }
 export interface PluginCode {
   main: string;
@@ -31,6 +36,37 @@ export interface Codecs {
 }
 
 type Module = NonNullable<typeof plugins>;
+
+const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (message: string) => void }>();
+// From a random start, not 0: a download started before a reload answers into the new page's numbering.
+let nextJob = Math.floor(Math.random() * 2 ** 40);
+let listening = false;
+
+/** A call the host answers later, with `done`: its promise, which a failure to start rejects too. */
+function started<T>(name: string, start: (host: Module, job: number) => void): Promise<T> {
+  return ask(name, (host) => {
+    if (!listening) {
+      listening = true;
+      host.on('done', (answer) => {
+        const asked = waiting.get(answer.id);
+        if (!asked) return;
+        waiting.delete(answer.id);
+        if (answer.ok) asked.resolve(answer.value ?? null);
+        else asked.reject(String(answer.error ?? 'failed'));
+      });
+    }
+    const n = ++nextJob;
+    return new Promise<T>((resolve, reject) => {
+      waiting.set(n, { resolve: (value) => resolve(value as T), reject: (message) => reject(new Error(message)) });
+      try {
+        start(host, n);
+      } catch (e) {
+        waiting.delete(n);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  });
+}
 
 function ask<T>(name: string, run: (host: Module) => Promise<T>): Promise<T> {
   return call(`plugins.${name}`, async () => {
@@ -49,8 +85,19 @@ export const listPlugins = (): Promise<PluginInfo[]> => (plugins ? ask('list', (
 /** A package looked at, for the consent sheet: nothing is installed. */
 export const inspectPlugin = (path: string): Promise<PluginInspection> => ask('inspect', (h) => h.inspect(path));
 /** Installs the package whose sheet the viewer confirmed (`hash`), with what its switches `give` and `refuse`. A new one is off. */
-export const installPlugin = (path: string, hash: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
-  ask('install', (h) => h.install(path, hash, give, refuse));
+export const installPlugin = (path: string, hash: string, incumbent: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
+  ask('install', (h) => h.install(path, hash, incumbent, give, refuse));
+/** A link's package, downloaded after the viewer's press and checked against the link's hash; nothing is installed. */
+export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => started('fetchLink', (h, job) => h.fetchLink(job, url, hash));
+/** The same for an entry of the signed catalog index: its address, size and hash are the index's, and still the release shown (`hash`, `package`). */
+export const fetchCatalogPlugin = (id: string, hash: string, package_: string): Promise<PluginFetched> =>
+  started('fetchCatalog', (h, job) => h.fetchCatalog(job, id, hash, package_));
+/** What the signed catalog index says of a plugin, for a catalog link's first question; nothing is downloaded but from the site. */
+export const catalogCard = (id: string): Promise<unknown> => started('catalogCard', (h, job) => h.catalogCard(job, id));
+/** Installs the download whose sheet the viewer confirmed (`hash`), with what its switches `give` and `refuse`. A new one is off. */
+export const installFetchedPlugin = (ticket: string, hash: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
+  ask('installFetched', (h) => h.installFetched(ticket, hash, give, refuse));
+export const forgetFetchedPlugin = (ticket: string): Promise<void> => ask('forgetFetched', (h) => h.forgetFetched(ticket));
 /** Developer mode: a plugin run from its author's folder, on from the start, read again by `pluginCode`. */
 export const devPluginFolder = (path: string): Promise<PluginInfo> => ask('devFolder', (h) => h.devFolder(path));
 /** On approves the files `hash` names, with what the sheet's switches `give` and `refuse`, in one change. */
@@ -88,11 +135,7 @@ export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.
 export type PluginRemoteFilm = RemoteFilm;
 
 // A search over a plugin's film waits on the network and on FFmpeg, so it is started and answered with the
-// module's `done` event, as `host/torrents.ts` answers its calls.
-const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (message: string) => void }>();
-// From a random start: a search the page before a reload started answers into this page's numbering.
-let nextJob = Math.floor(Math.random() * 2 ** 40);
-let listening = false;
+// module's `done` event, through `started` like a link's download.
 
 /**
  * The opening (`intro`) or the closing credits (`credits`) of a plugin's film, by its sound shared with other
@@ -100,28 +143,6 @@ let listening = false;
  * gate. A host without plugins finds nothing.
  */
 export function pluginSkipFind(kind: 'intro' | 'credits', film: RemoteFilm, others: RemoteFilm[]): Promise<{ start: number; end: number } | null> {
-  return call(`plugins.skipFind`, () => {
-    const module = plugins;
-    if (!module) return Promise.resolve(null);
-    if (!listening) {
-      listening = true;
-      module.on('done', (answer) => {
-        const asked = waiting.get(answer.id);
-        if (!asked) return;
-        waiting.delete(answer.id);
-        if (answer.ok) asked.resolve(answer.value ?? null);
-        else asked.reject(String(answer.error ?? 'failed'));
-      });
-    }
-    const n = ++nextJob;
-    return new Promise<{ start: number; end: number } | null>((resolve, reject) => {
-      waiting.set(n, { resolve: resolve as (value: unknown) => void, reject });
-      try {
-        module.skipFind(n, kind, film, others);
-      } catch (e) {
-        waiting.delete(n);
-        reject(e instanceof Error ? e.message : String(e));
-      }
-    });
-  });
+  if (!plugins) return Promise.resolve(null);
+  return started('skipFind', (host, job) => host.skipFind(job, kind, film, others));
 }
