@@ -385,8 +385,25 @@ pub async fn card(id: &str) -> Result<Value, Failure> {
 async fn avatar(a: &Avatar) -> Result<Value, String> {
     let index = Url::parse(&index_url()).map_err(|e| e.to_string())?;
     let url = beside(&index, &a.path)?;
-    let bytes = super::fetch::get(&url, MAX_AVATAR).await.map_err(|f| f.detail)?;
+    let bytes = super::fetch::get_within(&url, MAX_AVATAR, on_the_site).await.map_err(|f| f.detail)?;
     avatar_of(&bytes, &a.hash)
+}
+
+/// The picture is asked for before the viewer presses and its path is the plugin's owner's, so it may
+/// reach the catalog's own site and nobody else: a redirect to any other origin is refused before it is
+/// followed.
+fn on_the_site(url: &Url) -> Result<(), Failure> {
+    super::fetch::checked_address(url)?;
+    let site = Url::parse(&index_url()).map_err(|e| Failure::new(Kind::BadAddress, e.to_string()))?;
+    within(&site, url)
+}
+
+fn within(site: &Url, url: &Url) -> Result<(), Failure> {
+    if url.origin() == site.origin() {
+        return Ok(());
+    }
+    let host = url.host_str().unwrap_or_default().to_string();
+    Err(Failure::new(Kind::BadRedirect { host: host.clone() }, format!("the author's picture would go to {host}, away from the catalog's site")))
 }
 
 /// `path` under the index's own folder, never anywhere else.
@@ -703,5 +720,14 @@ mod tests {
     fn the_built_in_keys_parse() {
         // Empty until the owner adds the catalog's key; a line that is not a key fails here, not in a release.
         parse_keys(KEYS).unwrap();
+    }
+
+    #[test]
+    fn the_authors_picture_never_leaves_the_catalogs_site() {
+        let site = Url::parse("https://catalog.example.org/plugins/index.json").unwrap();
+        assert!(within(&site, &Url::parse("https://catalog.example.org/plugins/avatars/a.png").unwrap()).is_ok());
+        for away in ["https://elsewhere.example.net/a.png", "https://catalog.example.org:8443/a.png", "https://sub.catalog.example.org/a.png"] {
+            assert!(within(&site, &Url::parse(away).unwrap()).is_err(), "{away}");
+        }
     }
 }

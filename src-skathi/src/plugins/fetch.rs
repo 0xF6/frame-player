@@ -133,6 +133,16 @@ pub async fn get(url: &Url, cap: u64) -> Result<Vec<u8>, Failure> {
         .map_err(|_| Failure::new(Kind::Slow { host: host.clone() }, format!("{host} took too long")))?
 }
 
+/// As [`get`], every address on the way (the first and each redirect) held to `check` instead of
+/// [`checked_address`]: a request that must not leave one site.
+pub async fn get_within(url: &Url, cap: u64, check: fn(&Url) -> Result<(), Failure>) -> Result<Vec<u8>, Failure> {
+    let host = host_of(url);
+    let client = client().map_err(|e| Failure::new(Kind::Unreachable { host: host.clone() }, e))?;
+    tokio::time::timeout(TIME, follow(client, url.clone(), cap, check))
+        .await
+        .map_err(|_| Failure::new(Kind::Slow { host: host.clone() }, format!("{host} took too long")))?
+}
+
 fn host_of(url: &Url) -> String {
     url.host_str().unwrap_or_default().to_string()
 }
