@@ -13,7 +13,7 @@ export const FAILURE_PREFIX = 'plugin-failure:';
 
 export type PluginFailure =
   | { kind: 'catalogUnavailable' | 'catalogUnverified' | 'catalogOutdated' | 'catalogMismatch' }
-  | { kind: 'notListed' | 'devFolder' | 'changed'; id: string }
+  | { kind: 'notListed' | 'devFolder' | 'changed' | 'catalogChanged'; id: string }
   | { kind: 'unreachable' | 'badRedirect' | 'slow' | 'privateAddress'; host: string }
   | { kind: 'refused'; host: string; status: number }
   | { kind: 'tooLarge'; host: string; mib: number }
@@ -53,6 +53,7 @@ export function failureOf(message: string): PluginFailure | null {
     case 'notListed':
     case 'devFolder':
     case 'changed':
+    case 'catalogChanged':
       return { kind: r.kind, id: str(r.id) };
     case 'unreachable':
     case 'badRedirect':
@@ -82,6 +83,8 @@ export function sayFailure(f: PluginFailure): string {
       return t('plugin.fail_catalog_outdated', { app });
     case 'catalogMismatch':
       return t('plugin.fail_catalog_mismatch');
+    case 'catalogChanged':
+      return t('plugin.fail_catalog_changed');
     case 'notListed':
       return t('plugin.fail_not_listed', { app, id: f.id });
     case 'devFolder':

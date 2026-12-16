@@ -34,6 +34,11 @@ export interface PluginCard {
   userHosts: boolean;
   /** The author's picture, `{mime, data}` as the host sent it; the component makes it a picture. */
   avatar: { mime: 'image/png' | 'image/webp'; data: string } | null;
+  /**
+   * The signed release this card shows (the index entry's package address and hash), which a press on it
+   * is bound to: the download is of these files or of nothing. Null on a package's card.
+   */
+  release: { package: string; hash: string } | null;
 }
 
 const MAX_HOSTS = 64;
@@ -68,6 +73,7 @@ export function cardOfIndex(raw: unknown, locale: string): PluginCard | null {
     hosts: (Array.isArray(r.hosts) ? r.hosts : []).map((h) => text(h, 260)).filter(Boolean).slice(0, MAX_HOSTS),
     userHosts: r.userHosts === true,
     avatar: mime && typeof avatar?.data === 'string' && /^[A-Za-z0-9+/=]+$/.test(avatar.data) ? { mime, data: avatar.data } : null,
+    release: typeof r.package === 'string' && typeof r.hash === 'string' && r.package && r.hash ? { package: r.package, hash: r.hash } : null,
   };
 }
 
@@ -88,5 +94,6 @@ export function cardOfPackage(pack: { manifest: Manifest; locales: Locales }, lo
     hosts: [...m.hosts],
     userHosts: m.userHosts === true,
     avatar: from?.avatar ?? null,
+    release: null,
   };
 }

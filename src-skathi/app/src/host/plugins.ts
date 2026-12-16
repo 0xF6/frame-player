@@ -89,8 +89,9 @@ export const installPlugin = (path: string, hash: string, incumbent: string, giv
   ask('install', (h) => h.install(path, hash, incumbent, give, refuse));
 /** A link's package, downloaded after the viewer's press and checked against the link's hash; nothing is installed. */
 export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => started('fetchLink', (h, job) => h.fetchLink(job, url, hash));
-/** The same for an entry of the signed catalog index: its address, size and hash are the index's. */
-export const fetchCatalogPlugin = (id: string): Promise<PluginFetched> => started('fetchCatalog', (h, job) => h.fetchCatalog(job, id));
+/** The same for an entry of the signed catalog index: its address, size and hash are the index's, and still the release shown (`hash`, `package`). */
+export const fetchCatalogPlugin = (id: string, hash: string, package_: string): Promise<PluginFetched> =>
+  started('fetchCatalog', (h, job) => h.fetchCatalog(job, id, hash, package_));
 /** What the signed catalog index says of a plugin, for a catalog link's first question; nothing is downloaded but from the site. */
 export const catalogCard = (id: string): Promise<unknown> => started('catalogCard', (h, job) => h.catalogCard(job, id));
 /** Installs the download whose sheet the viewer confirmed (`hash`), with what its switches `give` and `refuse`. A new one is off. */

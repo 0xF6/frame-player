@@ -23,6 +23,12 @@ describe('a card', () => {
     expect(cardOfIndex(raw, 'zh')).toMatchObject({ name: 'Shelf', description: 'Films from a server at home.' });
   });
 
+  it('carries the release it shows, which a press is bound to', () => {
+    const release = { package: 'https://plugins.example.com/shelf-1.2.0.fpplugin', hash: 'sha256:aa' };
+    expect(cardOfIndex({ ...raw, ...release }, 'en')?.release).toEqual(release);
+    expect(cardOfIndex({ ...raw, package: release.package }, 'en')?.release).toBeNull();
+  });
+
   it('keeps nothing of an entry that cannot be drawn safely', () => {
     const bad = cardOfIndex({ ...raw, glyph: '<script>', category: 'piracy', avatar: { mime: 'image/svg+xml', data: 'PHN2Zz4=' }, author: 'A‮B' }, 'en');
     expect(bad).toMatchObject({ glyph: null, category: null, avatar: null });

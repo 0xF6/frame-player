@@ -59,7 +59,7 @@ export function connect(): void {
       blankLog: blankPluginLog,
       devFolder: async (path) => recordOf(await devPluginFolder(path)),
       fetchLink: async (url, hash) => fetchedOf(await fetchPluginLink(url, hash)),
-      fetchCatalog: async (id) => fetchedOf(await fetchCatalogPlugin(id)),
+      fetchCatalog: async (id, shown) => fetchedOf(await fetchCatalogPlugin(id, shown.hash, shown.package)),
       catalogCard,
       installFetched: async (ticket, hash, choice) => {
         const { give, refuse } = choiceLists(choice);

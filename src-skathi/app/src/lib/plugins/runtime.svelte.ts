@@ -26,14 +26,14 @@ import { backToStart } from '$lib/start-screen.svelte';
 import type { PluginLink } from '$lib/sync/link.svelte';
 
 import { cardOfIndex, type PluginCard } from './card';
-import { sayFailure, sayPluginError } from './failure';
+import { failureOf, sayFailure, sayPluginError } from './failure';
 import { cleanLine } from './film';
 import { accessOf, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
 import { mayReach, originOf } from './origin';
-import { seam, type HostFunctions, type NetworkEvent, type PluginHost } from './seam';
+import { seam, type FetchedPackage, type HostFunctions, type NetworkEvent, type PluginHost } from './seam';
 import type { Launch, Session } from './session';
 import { noteGone, parsePluginRef, pluginsCameLate, refOf, setActivePlugins } from './sources';
 import { PERMISSIONS, type Level, type Locales, type Manifest, type Permission, type PluginInspection, type PluginRecord } from './types';
@@ -423,14 +423,36 @@ export function installPlugin(path: string): Promise<Installed> {
 export type Installed = 'installed' | 'declined' | 'failed';
 
 /**
+ * What a link's installation came to: `relisted` when the signed index lists another release of a catalog
+ * plugin than the card the viewer pressed on showed — nothing was downloaded, and the link's question is
+ * asked again with the new card (`plugins.error` says so, should it not be).
+ */
+export type LinkInstalled = Installed | 'relisted';
+
+/** Whether the index's `sha256:<hex>` names the files whose hash the host read (bare hex). */
+const releaseIs = (listed: string, files: string): boolean => listed.trim().toLowerCase() === `sha256:${files.toLowerCase()}`;
+
+/**
  * What a plugin link asks for, after the viewer said yes to looking at it: the host downloads it and
  * checks it is the package the link (or the signed index) names; then the same sheet as for a file, with
  * where it came from, and the same installation by the hash shown. `failed` says nothing of whether the
  * sheet was shown: `plugins.error` says what went wrong.
  */
-export function installFromLink(link: PluginLink, card: PluginCard | null = null): Promise<Installed> {
-  return installOffered(async (host) => {
-    const fetched = link.kind === 'catalog' ? await host.fetchCatalog(link.id) : await host.fetchLink(link.url, link.hash);
+export async function installFromLink(link: PluginLink, card: PluginCard | null = null): Promise<LinkInstalled> {
+  let relisted = false;
+  const ended = await installOffered(async (host) => {
+    let fetched: FetchedPackage;
+    if (link.kind === 'catalog') {
+      // The press was on the card's release; without one there is nothing it agreed to download.
+      const release = card?.id === link.id ? card.release : null;
+      if (!release) throw new Error(sayFailure({ kind: 'catalogChanged', id: link.id }));
+      try {
+        fetched = await host.fetchCatalog(link.id, release);
+      } catch (e) {
+        relisted = failureOf(e instanceof Error ? e.message : String(e))?.kind === 'catalogChanged';
+        throw e;
+      }
+    } else fetched = await host.fetchLink(link.url, link.hash);
     let inspection: PluginInspection;
     try {
       inspection = readInspection(fetched.inspection);
@@ -443,13 +465,16 @@ export function installFromLink(link: PluginLink, card: PluginCard | null = null
       downloaded: {
         catalog: fetched.catalog === true,
         url: fetched.url,
-        // The index's picture belongs on the sheet only of the files the index names.
-        ...(card && fetched.catalog === true && card.id === inspection.manifest.id ? { from: { category: card.category, avatar: card.avatar } } : {}),
+        // The index's picture and category belong on the sheet only of the very files its card showed.
+        ...(card?.release && fetched.catalog === true && card.id === inspection.manifest.id && releaseIs(card.release.hash, inspection.hash)
+          ? { from: { category: card.category, avatar: card.avatar } }
+          : {}),
       },
       install: (hash, choice) => host.installFetched(fetched.ticket, hash, choice),
       drop: () => host.forgetFetched(fetched.ticket),
     };
   });
+  return relisted && ended === 'failed' ? 'relisted' : ended;
 }
 
 async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Promise<Installed> {

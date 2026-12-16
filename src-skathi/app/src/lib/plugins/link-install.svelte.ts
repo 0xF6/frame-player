@@ -46,6 +46,9 @@ export const linkInstall = new LinkInstall();
 
 const limit = new LinkLimit();
 
+/** How many times a catalog link's question is asked over a listing that keeps changing under it. */
+const MAX_ROUNDS = 3;
+
 /** The host of an address: all a `?url=` question says of where the plugin comes from. */
 export function hostOf(url: string): string {
   try {
@@ -65,43 +68,49 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
   // A certificate question meanwhile would take the place of the link's own, and end it unseen.
   const release = holdQuestions();
   try {
-    let card: PluginCard | null = null;
-    if (link.kind === 'catalog') {
-      let failure: string | null = null;
-      linkInstall.reading = true;
-      try {
-        card = await catalogCardOf(link.id);
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e);
-      } finally {
-        linkInstall.reading = false;
+    // A catalog link's question is asked again while the signed index lists another release than the
+    // card pressed on (`relisted`): a press is for the release it showed, never for whatever comes next.
+    for (let round = 1; ; round++) {
+      let card: PluginCard | null = null;
+      if (link.kind === 'catalog') {
+        let failure: string | null = null;
+        linkInstall.reading = true;
+        try {
+          card = await catalogCardOf(link.id);
+        } catch (e) {
+          failure = e instanceof Error ? e.message : String(e);
+        } finally {
+          linkInstall.reading = false;
+        }
+        // A file picked from detached Settings while the card was read (its window has no backdrop): the
+        // picked file's sheet comes first, and the link is offered again when it is installed, whether its
+        // card came or failed: a notice up now would take the sheet's place as a question would. The retry
+        // is the attempt that counts against the limit, not this one as well (`deferred`).
+        if (plugins.picking) {
+          deferred = true;
+          invite.plugin ??= link;
+          return;
+        }
+        if (failure !== null) {
+          declined = false;
+          await tellAboutLink(failure);
+          return;
+        }
       }
-      // A file picked from detached Settings while the card was read (its window has no backdrop): the
-      // picked file's sheet comes first, and the link is offered again when it is installed, whether its
-      // card came or failed: a notice up now would take the sheet's place as a question would. The retry
-      // is the attempt that counts against the limit, not this one as well (`deferred`).
-      if (plugins.picking) {
-        deferred = true;
-        invite.plugin ??= link;
-        return;
-      }
-      if (failure !== null) {
+      if (!(await askAboutLink(link, card))) return;
+      linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
+      const ended = await installFromLink(link, card);
+      linkInstall.fetching = null;
+      if (ended === 'relisted' && round < MAX_ROUNDS) continue;
+      if (ended === 'failed' || ended === 'relisted') {
         declined = false;
-        await tellAboutLink(failure);
+        if (plugins.error) await tellAboutLink(plugins.error);
         return;
       }
-    }
-    if (!(await askAboutLink(link, card))) return;
-    linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
-    const ended = await installFromLink(link, card);
-    linkInstall.fetching = null;
-    if (ended === 'failed') {
-      declined = false;
-      if (plugins.error) await tellAboutLink(plugins.error);
+      declined = ended === 'declined';
+      afterwards(ended);
       return;
     }
-    declined = ended === 'declined';
-    afterwards(ended);
   } finally {
     linkInstall.fetching = null;
     linkInstall.linking = false;

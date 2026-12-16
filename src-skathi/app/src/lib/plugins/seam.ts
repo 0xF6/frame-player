@@ -54,8 +54,9 @@ export interface PluginHost {
   devFolder(path: string): Promise<unknown>;
   /** A link's package, downloaded after the viewer's press and checked against its hash. */
   fetchLink(url: string, hash: string): Promise<FetchedPackage>;
-  /** An entry of the signed catalog index, downloaded and checked against the index. */
-  fetchCatalog(id: string): Promise<FetchedPackage>;
+  /** An entry of the signed catalog index, downloaded and checked against the index; refused before any
+   *  download (`catalogChanged`) when the index lists another release than the one `shown`. */
+  fetchCatalog(id: string, shown: { package: string; hash: string }): Promise<FetchedPackage>;
   /** What the signed index says of a plugin, before anything is downloaded (`card.ts` reads it). */
   catalogCard(id: string): Promise<unknown>;
   /** A download whose sheet the viewer confirmed, with that sheet's switches (`choice`) saved with the approval. */

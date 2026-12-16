@@ -1847,6 +1847,7 @@ export const en = {
   'plugin.fail_catalog_unverified': 'The {app} plugin catalog could not be verified, so nothing was taken from it. Try again later.',
   'plugin.fail_catalog_outdated': 'The {app} plugin catalog has changed in a way this version cannot read. Update the player.',
   'plugin.fail_catalog_mismatch': 'The downloaded file is not the one the catalog lists, so it was not installed.',
+  'plugin.fail_catalog_changed': 'The catalog now lists another release of this plugin than the one you were shown. Open the link again to see it.',
   'plugin.fail_not_listed': 'The {app} plugin catalog does not list the plugin {id}.',
   'plugin.fail_dev_folder': 'The plugin {id} runs from a developer folder, and a link does not replace it.',
   'plugin.fail_changed': 'The installed plugin {id} changed while you were deciding, perhaps in another running copy of {app}. Nothing was installed: start again to see what it would replace now.',

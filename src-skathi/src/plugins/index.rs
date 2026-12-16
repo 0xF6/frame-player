@@ -365,6 +365,9 @@ pub async fn card(id: &str) -> Result<Value, Failure> {
     Ok(json!({
         "id": entry.id,
         "version": entry.version,
+        // The release shown, which the press that follows is bound to (`fetch::Ask::Catalog`).
+        "package": entry.package,
+        "hash": entry.hash,
         "name": entry.name,
         "names": entry.names,
         "description": entry.description,

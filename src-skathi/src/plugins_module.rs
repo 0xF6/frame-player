@@ -215,10 +215,13 @@ impl PluginsModule {
         Ok(())
     }
 
-    /// The same for `?catalog=<id>`: the address, the size and the hash are the signed index's.
-    pub fn fetch_catalog(&self, caller: skathi::Caller, job_id: f64, id: String) -> Result<(), String> {
+    /// The same for `?catalog=<id>`: the address, the size and the hash are the signed index's, and still
+    /// those of the release the first question showed (`hash`, `package`, from `catalog_card`); a later
+    /// index's other release is refused before anything is downloaded (`catalogChanged`).
+    pub fn fetch_catalog(&self, caller: skathi::Caller, job_id: f64, id: String, hash: String, package: String) -> Result<(), String> {
         let store = page_only(&caller)?;
-        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id }).await.map(value) });
+        let shown = plugins::fetch::Shown { hash, package };
+        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id, shown }).await.map(value) });
         Ok(())
     }
 

@@ -23,6 +23,9 @@ pub enum Kind {
     NotListed { id: String },
     /// The file is not the one the catalog lists for its id: another size or another plugin.
     CatalogMismatch,
+    /// The signed index lists another release of the plugin (another version, address or hash) than the
+    /// one its first question showed: nothing is downloaded, and the viewer is asked again about this one.
+    CatalogChanged { id: String },
     /// The server was not found or the connection broke.
     Unreachable { host: String },
     /// The server answered with something other than the file.

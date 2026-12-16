@@ -1738,6 +1738,7 @@ export const zh = {
   'plugin.fail_catalog_unverified': '{app} 插件库未通过验证，因此未从中获取任何内容。请稍后再试。',
   'plugin.fail_catalog_outdated': '{app} 插件库已更改，此版本无法读取。请更新播放器。',
   'plugin.fail_catalog_mismatch': '下载的文件与插件库所列的不一致，因此未安装。',
+  'plugin.fail_catalog_changed': '插件库现在列出的此插件版本已不是刚才显示的那个。请再次打开链接查看。',
   'plugin.fail_not_listed': '{app} 插件库中没有插件 {id}。',
   'plugin.fail_dev_folder': '插件 {id} 正从开发者文件夹运行，链接不会替换它。',
   'plugin.fail_changed': '在您决定期间，已安装的插件 {id} 发生了变化，可能是在另一个正在运行的 {app} 中。未安装任何内容：请重新开始，查看它现在会替换什么。',

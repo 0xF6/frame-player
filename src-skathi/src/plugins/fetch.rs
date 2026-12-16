@@ -201,8 +201,16 @@ fn failed_request(host: &str, e: &reqwest::Error) -> Failure {
 pub enum Ask {
     /// `?url=<https>&hash=sha256:<hex>`.
     Link { url: String, hash: String },
-    /// `?catalog=<id>`: the address, the size and the hash are the signed index's.
-    Catalog { id: String },
+    /// `?catalog=<id>`: the address, the size and the hash are the signed index's, and must still be the
+    /// release the first question showed (`shown`: its hash and address, from `index::card`).
+    Catalog { id: String, shown: Shown },
+}
+
+/// The release of a catalog entry the viewer was shown and pressed for: what the download is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub hash: String,
+    pub package: String,
 }
 
 /// A downloaded package, looked at and not installed: the consent sheet's.
@@ -416,8 +424,14 @@ async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<Stri
             let hash = parse_hash(hash).ok_or_else(|| Failure::new(Kind::NoHash, "the link carries no hash of the plugin, or not one this player reads"))?;
             (url.clone(), hash, None, None)
         }
-        Ask::Catalog { id } => {
+        Ask::Catalog { id, shown } => {
             let entry = index::entry(id).await?.ok_or_else(|| index::not_listed(id))?;
+            // The press was for the release its question showed. A later verified index may list another
+            // (a new version, another host): nobody is contacted for it before the viewer has seen it.
+            if !same_release(&entry, shown) {
+                let detail = format!("the catalog lists another release of {id} ({} at {}) than the one shown", entry.version, entry.package);
+                return Err(Failure::new(Kind::CatalogChanged { id: id.clone() }, detail));
+            }
             let hash = parse_hash(&entry.hash).ok_or_else(|| Failure::new(Kind::CatalogUnverified, format!("the catalog's entry for {id} has no hash this player reads")))?;
             (entry.package.clone(), hash, Some(entry.size), Some(entry.id.clone()))
         }
@@ -425,6 +439,11 @@ async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<Stri
     let address = Url::parse(&url).map_err(|e| Failure::new(Kind::BadAddress, format!("not an address: {e}")))?;
     let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await.map_err(|f| beyond_listed(f, size))?;
     Ok((url, hash, size, catalog_id, bytes))
+}
+
+/// Whether the index's entry is the release a question showed: the same files from the same address.
+fn same_release(entry: &index::Entry, shown: &Shown) -> bool {
+    entry.hash == shown.hash && entry.package == shown.package
 }
 
 /// A download cut off at the size the signed index lists, below the most a package may be, is a file
@@ -720,5 +739,20 @@ mod tests {
         assert_eq!(beyond_listed(large(), None).kind, large().kind, "a link names no size");
         let refused = Failure::new(Kind::Refused { host: "plugins.example.com".into(), status: 404 }, "x");
         assert_eq!(beyond_listed(refused.clone(), Some(4096)), refused);
+    }
+
+    #[test]
+    fn a_press_downloads_only_the_release_its_question_showed() {
+        let entry = |version: &str, package: &str, hash: &str| -> index::Entry {
+            serde_json::from_value(serde_json::json!({ "id": "org.example.shelf", "version": version, "package": package, "size": 4096, "hash": hash })).unwrap()
+        };
+        let shown = Shown { hash: "sha256:aa".into(), package: "https://plugins.example.com/shelf-1.2.0.fpplugin".into() };
+        assert!(same_release(&entry("1.2.0", "https://plugins.example.com/shelf-1.2.0.fpplugin", "sha256:aa"), &shown));
+        // A later index lists a new release, or the same one from another host: asked again first.
+        assert!(!same_release(&entry("1.3.0", "https://plugins.example.com/shelf-1.3.0.fpplugin", "sha256:bb"), &shown));
+        assert!(!same_release(&entry("1.2.0", "https://elsewhere.example.net/shelf-1.2.0.fpplugin", "sha256:aa"), &shown));
+        assert!(!same_release(&entry("1.2.0", "https://plugins.example.com/shelf-1.2.0.fpplugin", "sha256:cc"), &shown));
+        let changed = Failure::new(Kind::CatalogChanged { id: "org.example.shelf".into() }, "x");
+        assert_eq!(changed.wire(), r#"plugin-failure:{"kind":"catalogChanged","id":"org.example.shelf"}"#);
     }
 }

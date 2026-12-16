@@ -110,9 +110,13 @@ const host: PluginHost = {
   blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
   fetchLink: async (url) => ({ ticket: (issued = 't-link'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
-  fetchCatalog: async () => ({ ticket: (issued = 't-catalog'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: 'https://plugins.example.com/shelf-2.0.0.fpplugin' }),
+  // As the host's: the index's entry now must still be the release the card showed, or nothing is downloaded.
+  fetchCatalog: async (_id, shown) => {
+    if (shown.hash !== listed.hash || shown.package !== listed.package) throw new Error(`plugin-failure:{"kind":"catalogChanged","id":"${_id}"}`);
+    return { ticket: (issued = 't-catalog'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: listed.package };
+  },
   catalogCard: async (id) => ({
-    id, version: '2.0.0', name: 'Shelf', names: { ru: 'Полка' }, description: { en: 'Films from home.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z',
+    id, version: listed.version, package: listed.package, hash: listed.hash, name: 'Shelf', names: { ru: 'Полка' }, description: { en: 'Films from home.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z',
     category: 'own-server', hosts: ['media.example.org'], userHosts: true, avatar: { mime: 'image/webp', data: 'UklGRg==' },
   }),
   // As the host's: a ticket is taken by the installation whatever comes of it, and installs once.
@@ -129,6 +133,8 @@ const host: PluginHost = {
   pinOrigin: async (id, origin, fingerprint) => void (find(id).pins = { ...find(id).pins, [origin]: [fingerprint] }),
 };
 const forgotten: string[] = [];
+/** The release the signed index lists now. */
+let listed = { version: '2.0.0', package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' };
 /** The download the host keeps for its sheet, by its ticket. */
 let issued: string | null = null;
 
@@ -181,6 +187,7 @@ beforeEach(async () => {
   isolator = new FakeIsolator(() => guest());
   disk = [record()];
   next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0' }) });
+  listed = { version: '2.0.0', package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' };
   initPlugins();
   await settle();
 });
@@ -802,6 +809,41 @@ describe('a plugin link', () => {
     await work;
     expect(forgotten).toEqual(['t-catalog']);
     expect(pluginById(ID)?.hash).toBe('h1');
+  });
+
+  it('downloads only the release its question showed, and asks again when the index lists another', async () => {
+    const fetch = vi.spyOn(host, 'fetchCatalog');
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'link', card: { version: '2.0.0', release: { hash: 'sha256:h2' } } });
+    // A later verified index lists another release, from another host, while the question is up.
+    listed = { version: '2.1.0', package: 'https://elsewhere.example.net/shelf-2.1.0.fpplugin', hash: 'sha256:h3' };
+    next = record({ hash: 'h3', manifest: manifest({ version: '2.1.0' }) });
+    answerPluginAsk(true);
+    await settle();
+    // The press was for 2.0.0: nothing was downloaded, and the viewer is shown the new release first.
+    expect(fetch).toHaveBeenCalledWith(ID, { package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' });
+    expect(issued).toBeNull();
+    expect(plugins.ask).toMatchObject({ kind: 'link', card: { version: '2.1.0', release: { hash: 'sha256:h3', package: listed.package } } });
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true, url: listed.package, from: { category: 'own-server' } } });
+    fetch.mockRestore();
+    answerPluginAsk(false);
+    await work;
+  });
+
+  it('keeps the card’s picture off the sheet of files other than the release it showed', async () => {
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    // The host's index check passes (same address and listed hash), but the files read are others.
+    next = record({ hash: 'h9', manifest: manifest({ version: '2.0.0' }) });
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    expect(plugins.ask && 'downloaded' in plugins.ask ? plugins.ask.downloaded?.from : 'none').toBeUndefined();
+    answerPluginAsk(false);
+    await work;
   });
 
   it('drops a second link while the first is asked, and is quiet for a while after a no', async () => {
