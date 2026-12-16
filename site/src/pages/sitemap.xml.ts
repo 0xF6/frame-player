@@ -23,7 +23,7 @@ export const GET: APIRoute = async ({ site }) => {
   const at = (path: string): string => new URL(path, site).href
   /* Every language of a page, the English one as the default as well. */
   const links = (path: string): string => {
-    const alts = Object.entries(alternatesOf(path)) as [Locale, string][]
+    const alts = Object.entries(alternatesOf(path, { address: true })) as [Locale, string][]
     if (alts.length < 2) return ''
     const en = alts.find(([l]) => l === 'en')?.[1] ?? path
     return [
@@ -33,7 +33,7 @@ export const GET: APIRoute = async ({ site }) => {
   }
   /* `extra` is per language: a translation has an `updated` date of its own. */
   const url = (path: string, extra: (lang: Locale) => string = () => ''): string =>
-    (Object.entries(alternatesOf(path)) as [Locale, string][])
+    (Object.entries(alternatesOf(path, { address: true })) as [Locale, string][])
       .map(([l, p]) => `  <url><loc>${at(p)}</loc>${extra(l)}${links(path)}</url>`)
       .join('\n')
   const lastmod = (d: Date): string => `<lastmod>${d.toISOString().slice(0, 10)}</lastmod>`
@@ -48,7 +48,7 @@ ${[
   ...(await Promise.all(
     pages.map(async (p) => {
       const dates = new Map<Locale, Date>()
-      for (const l of Object.keys(alternatesOf(`/${p.id}`)) as Locale[]) dates.set(l, (await pageIn(l, p.id))!.data.updated)
+      for (const l of Object.keys(alternatesOf(`/${p.id}`, { address: true })) as Locale[]) dates.set(l, (await pageIn(l, p.id))!.data.updated)
       return url(`/${p.id}`, (l) => lastmod(dates.get(l) ?? p.data.updated))
     }),
   )),

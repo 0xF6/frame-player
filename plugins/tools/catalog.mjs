@@ -374,8 +374,10 @@ export function manifestProblems(entry, manifest, files = {}) {
   if (typeof manifest.glyph === 'string' && manifest.glyph !== '' && !validGlyph(manifest.glyph)) out.push('the player refuses the package: its glyph is not path data from a moveto with plain spaces, up to 2048 characters');
   // The card the player shows before anything is downloaded is these fields: they are the package's own.
   const card = cardOf(manifest, files);
+  // A map by language is the same whatever order its languages are written in.
+  const canon = (v) => JSON.stringify(v && typeof v === 'object' ? Object.keys(v).sort().map((k) => [k, v[k]]) : v);
   for (const key of CARD) {
-    if (JSON.stringify(card[key]) !== JSON.stringify(entry[key])) {
+    if (canon(card[key]) !== canon(entry[key])) {
       out.push(`\`${key}\` is not the package's: it is ${card[key] === undefined ? 'absent there' : JSON.stringify(card[key])} (\`check.mjs --fill\` writes it)`);
     }
   }

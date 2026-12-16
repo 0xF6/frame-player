@@ -299,7 +299,7 @@ export const zh: Translation = {
       tool: '工具',
     },
     install: '在 Frame Player 中安装',
-    installNote: 'Frame Player 2 会在下载任何内容前先询问你，展示插件能做什么，并以关闭状态安装。',
+    installNote: 'Frame Player 2 会在下载任何内容前先询问你，展示插件能做什么；新插件以关闭状态安装，更新则保留原来的开关状态。',
     fallbackH: '什么都没有打开？',
     fallback: '这个按钮由 Frame Player 2 打开。如果尚未安装，请先下载，然后再按一次按钮。',
     fallbackDownload: '下载 Frame Player 2',

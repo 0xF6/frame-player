@@ -15,16 +15,16 @@
     },
     "name": { "description": "The plugin's name in English, as the player reads it from the package (`check.mjs --fill` writes it).", "type": "string", "minLength": 1, "maxLength": 60 },
     "names": {
-      "description": "The name in each language of the package whose words differ from English, by language; `en` too. Written by `check.mjs --fill`.",
+      "description": "The name in each language of the package whose words differ from English, by language; `en` too (so up to 33: a package holds at most 32 languages, and `en` is added when none of them is English). Written by `check.mjs --fill`.",
       "type": "object",
-      "maxProperties": 32,
+      "maxProperties": 33,
       "propertyNames": { "type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$" },
       "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 60 }
     },
     "description": {
       "description": "The package's description by language (`en`, and every language whose words differ), as the player reads it: the first question of a catalog link shows it. Written by `check.mjs --fill`.",
       "type": "object",
-      "maxProperties": 32,
+      "maxProperties": 33,
       "propertyNames": { "type": "string", "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$" },
       "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 300 }
     },
