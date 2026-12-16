@@ -494,7 +494,16 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
         let installed = readRecord(await settled(offered.install(inspection.hash, choice)));
         // The switch is kept by the host, but for a file in the place of a developer's folder that was on,
         // which the sheet said it replaces: no other disagreement is a yes to switching anything on.
-        if (was?.on && was.dev && !downloaded && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
+        if (was?.on && was.dev && !downloaded && !installed.on) {
+          try {
+            installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
+          } catch {
+            // The installation stands, off: the switch's own failure ("nothing was changed") would say
+            // otherwise. The list was read again by `settled`.
+            ended = 'installed';
+            throw new Error(t('plugin.installed_left_off', { id }));
+          }
+        }
         put(installed);
         ended = 'installed';
       } finally {

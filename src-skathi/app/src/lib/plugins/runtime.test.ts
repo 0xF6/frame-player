@@ -457,6 +457,20 @@ describe('installing', () => {
     set.mockRestore();
   });
 
+  it('says a package over a developer’s folder is installed and off when it cannot be switched back on', async () => {
+    disk = [record({ dev: true })];
+    await refreshPlugins();
+    const set = vi.spyOn(host, 'setEnabled').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"locked"}'));
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    // Not "nothing was changed": the package is installed, off.
+    expect(plugins.error).toBe(t('plugin.installed_left_off', { id: ID }));
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    set.mockRestore();
+  });
+
   it('switches on only the record the sheet showed as replaced, never the list’s older copy', async () => {
     const set = vi.spyOn(host, 'setEnabled');
     const inspect = vi.spyOn(host, 'inspect');
