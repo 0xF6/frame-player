@@ -100,6 +100,11 @@ impl Reading {
     }
 
     fn part(&self, address: &str, from: u64, len: u64) -> Result<gate::Part, String> {
+        // A reading that failed keeps no fingerprint (`intro.rs`): nothing more is fetched for it, so a failed
+        // body, whose bytes are not counted, is not followed by requests that spend the budget again.
+        if let Some(why) = self.failure.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Err(why);
+        }
         if self.over() {
             return Err(self.fail(if Instant::now() >= self.limits.deadline { "out of time".into() } else { "over its budget".into() }));
         }
@@ -498,6 +503,9 @@ mod tests {
         let mut out = vec![0; 16];
         assert!(r.read(&mut out).unwrap_err().contains("changed"));
         assert!(reading.failure.lock().unwrap().is_some());
+        // And nothing more is fetched for it.
+        r.seek(CHUNK * 2).unwrap();
+        assert!(r.read(&mut out).unwrap_err().contains("changed"));
     }
 
     #[test]
@@ -516,15 +524,16 @@ mod tests {
                 _ => None,
             }
         });
-        let (reading, _) = reading(&[&origin], u64::MAX);
+        // A reading that failed asks nothing more, so each attempt is a reading of its own.
+        let fresh = || self::reading(&[&origin], u64::MAX).0;
         for path in ["/away", "/file", "/round", "/huge"] {
-            let why = Reader::open(reading.clone(), &format!("{origin}{path}")).err().expect(path);
+            let why = Reader::open(fresh(), &format!("{origin}{path}")).err().expect(path);
             assert!(!why.contains("://"), "{why}: no address in it");
         }
         assert_eq!(elsewhere_asked.load(Ordering::SeqCst), 0, "the server it was led to was never asked");
-        assert!(Reader::open(reading.clone(), &format!("{elsewhere}/film")).is_err(), "nor asked directly");
+        assert!(Reader::open(fresh(), &format!("{elsewhere}/film")).is_err(), "nor asked directly");
         // The plugin's headers go with it; a server that gives no range is taken whole when small.
-        let r = Reader::open(reading.clone(), &format!("{origin}/keyed")).unwrap();
+        let r = Reader::open(fresh(), &format!("{origin}/keyed")).unwrap();
         assert_eq!((r.ranged, r.size()), (false, Some(3)));
         // And once allowed there, it goes.
         let (both, _) = self::reading(&[&origin, &elsewhere], u64::MAX);

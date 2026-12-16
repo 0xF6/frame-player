@@ -312,17 +312,17 @@ function ownOpen(id: string): Attempt {
 
 /**
  * The season an episode plays in when its plugin's answer names none: mpv's queue as it stands, when it holds
- * the episode (the viewer's removals and moves kept), else the last season the plugin put in it
- * (`lastSeasonOf`), so the queue does not shrink to one film at the first plugin that answers with less.
+ * the episode (the viewer's removals and moves kept, down to the episode alone), else the last season the plugin
+ * put in it (`lastSeasonOf`), so the queue does not shrink to one film at the first plugin that answers with less.
  */
-function queuedSeason(film: { plugin: string; source: string }): { plugin: string; source: string; films: FilmQueue['films'] } | null {
+function queuedSeason(film: { plugin: string; source: string; key: string }): { plugin: string; source: string; films: FilmQueue['films'] } | null {
   const films: FilmQueue['films'] = [];
   for (const entry of playlist.entries) {
     const queued = parsePluginRef(entry.path) ?? pluginSourceOf(entry.path);
     if (!queued || queued.plugin !== film.plugin || queued.source !== film.source) continue;
     if (!films.some((f) => f.key === queued.key)) films.push({ key: queued.key, title: queuedTitleOf(entry.path) ?? pluginSourceOf(entry.path)?.title ?? queued.key });
   }
-  return films.length > 1 ? { ...film, films } : null;
+  return films.some((f) => f.key === film.key) ? { plugin: film.plugin, source: film.source, films } : null;
 }
 
 /** The season around a film that is loading, in mpv's queue by reference (`queuePluginFilms`). */
@@ -371,7 +371,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     noteCarried([proxy, ...Object.values(request.headers).flatMap(loggedForms), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
     const pins = now.pins;
     const queued = queuedSeason(film);
-    const season = seasonOf(film, request.queue, queued) ?? seasonOf(film, null, lastSeasonOf(film));
+    const season = queued ? seasonOf(film, request.queue, queued) : seasonOf(film, request.queue, lastSeasonOf(film));
     const source: PluginSource = {
       ...film,
       group: request.group,
