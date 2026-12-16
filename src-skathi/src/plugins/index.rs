@@ -122,13 +122,17 @@ pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Ind
     if !signed(bytes, sig, keys) {
         return Err(unverified("the catalog's index is not signed by a key this player trusts".into()));
     }
-    let index: Index = serde_json::from_slice(bytes).map_err(|e| unverified(format!("the catalog's index cannot be read: {e}")))?;
-    if index.format != 1 {
-        return Err(Failure::new(
-            Kind::CatalogOutdated,
-            format!("the catalog's index is of format {}, which this player cannot read: update the player", index.format),
-        ));
+    // The format first: a later one may have none of this format's fields, and is still a later one.
+    #[derive(Deserialize)]
+    struct Format {
+        format: u32,
     }
+    let cannot_read = |e: serde_json::Error| unverified(format!("the catalog's index cannot be read: {e}"));
+    let Format { format } = serde_json::from_slice(bytes).map_err(cannot_read)?;
+    if format != 1 {
+        return Err(Failure::new(Kind::CatalogOutdated, format!("the catalog's index is of format {format}, which this player cannot read: update the player")));
+    }
+    let index: Index = serde_json::from_slice(bytes).map_err(cannot_read)?;
     if index.sequence < seen {
         return Err(unverified("the catalog's index is older than one this player has seen".into()));
     }
@@ -399,6 +403,11 @@ mod tests {
         let error = read(text.as_bytes(), &sign(&key, text.as_bytes()), &[public(&key)], 0).unwrap_err();
         assert_eq!(error.kind, Kind::CatalogOutdated);
         assert!(error.detail.contains("update the player"), "{}", error.detail);
+        // One with none of this format's fields is still a later one; this format without them is not one to believe.
+        let later = r#"{"format":2,"sequence":6,"entries":[]}"#;
+        assert_eq!(read(later.as_bytes(), &sign(&key, later.as_bytes()), &[public(&key)], 0).unwrap_err().kind, Kind::CatalogOutdated);
+        let broken = r#"{"format":1,"sequence":6,"entries":[]}"#;
+        assert_eq!(read(broken.as_bytes(), &sign(&key, broken.as_bytes()), &[public(&key)], 0).unwrap_err().kind, Kind::CatalogUnverified);
     }
 
     #[test]
