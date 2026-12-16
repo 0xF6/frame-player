@@ -218,16 +218,39 @@ pub async fn current() -> Result<Index, Failure> {
     // check against the same floor, and the older could write its sequence and its index over the newer's.
     static TAKING: Mutex<()> = Mutex::new(());
     let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
-    let file = seen_file();
-    let seen = seen_at(&file)?;
-    let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen)?;
+    let index = take(&seen_file(), &bytes, &String::from_utf8_lossy(&sig), &keys()?)?;
+    *cached() = Some((Instant::now(), index.clone()));
+    Ok(index)
+}
+
+/// Reads the index against the floor kept in `file` and raises the floor to it, under a lock of the
+/// file's (`plugin-index.lock` beside it) that other processes respect too: two players on one data
+/// folder (a development build beside the installed one, a second copy the single instance did not
+/// catch: `SK_SINGLE_INSTANCE=0`, `open -n`) would otherwise both read the same floor, and the slower
+/// would write its lower sequence over the higher one the other had taken.
+fn take(file: &Path, bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> Result<Index, Failure> {
+    let _held = floor_lock(file)?;
+    let seen = seen_at(file)?;
+    let index = read(bytes, sig, keys, seen)?;
     // Written down before it is used: an index taken and not written down would let the one before it
     // count again once the cache or the player is gone.
     if index.sequence > seen {
-        keep_seen(&file, index.sequence)?;
+        keep_seen(file, index.sequence)?;
     }
-    *cached() = Some((Instant::now(), index.clone()));
     Ok(index)
+}
+
+/// The lock between processes over the floor in `file`, held while the file is open. One that cannot be
+/// had refuses the catalog, as a floor that cannot be read does: unguarded, the floor could go down.
+fn floor_lock(file: &Path) -> Result<std::fs::File, Failure> {
+    let path = file.with_extension("lock");
+    let unlocked = |e: String| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's sequence cannot be locked: {e}"));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| unlocked(e.to_string()))?;
+    }
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| unlocked(e.to_string()))?;
+    lock.lock().map_err(|e| unlocked(e.to_string()))?;
+    Ok(lock)
 }
 
 /// The listed version of the plugin `id`; None for one the catalog does not list.
@@ -394,6 +417,31 @@ mod tests {
         assert_eq!(seen_at(&file), Ok(6));
         std::fs::write(&file, "six").unwrap();
         assert!(seen_at(&file).is_err(), "a sequence that is not a number is not 0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_process_taking_a_later_index_is_waited_for_and_never_written_under() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-lock");
+        let file = dir.join("plugin-index.seq");
+        let key = test_key();
+        let sig = sign(&key, INDEX.as_bytes());
+        let keys = [public(&key)];
+        // Another player on the same data folder is taking an index of sequence 9: it holds the lock, by
+        // a handle of its own, from its reading of the floor (0) to its writing of 9.
+        let other = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file.with_extension("lock")).unwrap();
+        other.lock().unwrap();
+        let ours = {
+            let file = file.clone();
+            std::thread::spawn(move || take(&file, INDEX.as_bytes(), &sig, &keys))
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        keep_seen(&file, 9).unwrap();
+        drop(other);
+        // Ours (sequence 5) read the floor only once the other had written 9: it is older, and 9 stands.
+        let taken = ours.join().unwrap();
+        assert_eq!(taken.map(|i| i.sequence).map_err(|f| f.kind), Err(Kind::CatalogUnverified));
+        assert_eq!(seen_at(&file), Ok(9), "the floor never goes down");
         let _ = std::fs::remove_dir_all(dir);
     }
 
