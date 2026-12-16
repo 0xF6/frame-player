@@ -792,9 +792,10 @@ impl Store {
 
     /// Reads or changes one of the plugin's stores, the record asked under the same lock: a plugin
     /// removed meanwhile does not get its folder back.
-    fn values<R>(&self, id: &str, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
+    fn values<R>(&self, who: Who, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        allowed(&State::load(&self.state_file())?, id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
+        let id = who.id;
+        who.allowed(&State::load(&self.state_file())?, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
         self.dir_of(id)?;
         let dir = self.data.join(id);
         let mut values = Values::load(&dir, synced)?;
@@ -805,37 +806,41 @@ impl Store {
         Ok(out)
     }
 
-    pub fn store_get(&self, id: &str, synced: bool, key: &str) -> Result<Option<String>, String> {
-        self.values(id, synced, false, |v| Ok(v.get(key).map(str::to_string)))
+    pub fn store_get<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str) -> Result<Option<String>, String> {
+        self.values(who.into(), synced, false, |v| Ok(v.get(key).map(str::to_string)))
     }
 
-    pub fn store_set(&self, id: &str, synced: bool, key: &str, value: String) -> Result<(), String> {
-        self.values(id, synced, true, |v| v.set(key, value))
+    pub fn store_set<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str, value: String) -> Result<(), String> {
+        self.values(who.into(), synced, true, |v| v.set(key, value))
     }
 
-    pub fn store_remove(&self, id: &str, synced: bool, key: &str) -> Result<(), String> {
-        self.values(id, synced, true, |v| {
+    pub fn store_remove<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str) -> Result<(), String> {
+        self.values(who.into(), synced, true, |v| {
             v.remove(key);
             Ok(())
         })
     }
 
-    pub fn store_all(&self, id: &str, synced: bool) -> Result<BTreeMap<String, String>, String> {
-        self.values(id, synced, false, |v| Ok(v.all().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+    pub fn store_all<'a>(&self, who: impl Into<Who<'a>>, synced: bool) -> Result<BTreeMap<String, String>, String> {
+        self.values(who.into(), synced, false, |v| Ok(v.all().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
     }
 
     /// A secret of the plugin's, from the system's store. May block (a keychain prompt).
-    pub fn secret_get(&self, id: &str, key: &str) -> Result<Option<String>, String> {
+    pub fn secret_get<'a>(&self, who: impl Into<Who<'a>>, key: &str) -> Result<Option<String>, String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         // One the record does not name is not asked for: the keychain is slow, and may prompt.
-        let record = self.allowed(id, Permission::Secrets)?;
+        let record = who.allowed(&self.state()?, Some(Permission::Secrets))?;
         if !record.secrets.iter().any(|k| k == key) {
             return Ok(None);
         }
         crate::credentials::get(&secret_store(id, record.vault), key)
     }
 
-    pub fn secret_set(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
+    pub fn secret_set<'a>(&self, who: impl Into<Who<'a>>, key: &str, value: &str) -> Result<(), String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         if value.len() > MAX_SECRET {
             return Err(format!("a secret holds {} KiB", MAX_SECRET / 1024));
@@ -844,7 +849,7 @@ impl Store {
         // removal from here on waits for its turn and finds the secret under that name.
         let _turn = secrets_turn();
         let (new, vault) = self.change(|s| {
-            allowed(s, id, Some(Permission::Secrets))?;
+            who.allowed(s, Some(Permission::Secrets))?;
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
             let new = !record.secrets.iter().any(|k| k == key);
             if new {
@@ -864,10 +869,12 @@ impl Store {
         kept
     }
 
-    pub fn secret_remove(&self, id: &str, key: &str) -> Result<(), String> {
+    pub fn secret_remove<'a>(&self, who: impl Into<Who<'a>>, key: &str) -> Result<(), String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         let _turn = secrets_turn();
-        let vault = self.allowed(id, Permission::Secrets)?.vault;
+        let vault = who.allowed(&self.state()?, Some(Permission::Secrets))?.vault;
         crate::credentials::delete(&secret_store(id, vault), key)?;
         self.forget_secret(id, key)
     }
@@ -879,6 +886,46 @@ impl Store {
             }
             Ok(())
         })
+    }
+}
+
+/// Who a plugin's native call comes from: the plugin, and the files its isolate was started with.
+///
+/// The page names an isolate `<id>#<hash>` (`instanceName`, `grants.ts`), the hash being the approved
+/// files it runs, and Skathi hands that name to every call. An update can replace the files while another
+/// player on the same data folder still runs the old ones: its isolate's calls name the old hash, and are
+/// refused by the successor's record ([`Who::allowed`], in the same reading as the call's own check), so
+/// the old code never acts under a record — a permission, a secret — approved for other files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Who<'a> {
+    pub id: &'a str,
+    /// None only in a test that is not about it; a caller from an isolate always has it.
+    files: Option<&'a str>,
+}
+
+impl<'a> Who<'a> {
+    /// The isolate's name as the page gives it; one without the files' hash is refused.
+    pub fn instance(name: &'a str) -> Result<Who<'a>, String> {
+        match name.rsplit_once('#') {
+            Some((id, files)) if !id.is_empty() && !files.is_empty() => Ok(Who { id, files: Some(files) }),
+            _ => Err(format!("the isolate {name} does not say which files it runs")),
+        }
+    }
+
+    /// The record, as [`allowed`] gives it, and only while it approves the files this isolate runs.
+    fn allowed(&self, state: &State, permission: Option<Permission>) -> Result<Record, String> {
+        let record = allowed(state, self.id, permission)?;
+        match self.files {
+            Some(files) if files != record.approved => Err(format!("the plugin {} was replaced while this copy of it ran: its calls are refused", self.id)),
+            _ => Ok(record),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> From<&'a str> for Who<'a> {
+    fn from(id: &'a str) -> Who<'a> {
+        Who { id, files: None }
     }
 }
 
@@ -1359,6 +1406,33 @@ mod tests {
         // The cleaning held the state while it deleted by the id: the other player could not install.
         assert!(!SUCCEEDED.load(std::sync::atomic::Ordering::SeqCst), "the other player installed while the id was being cleaned");
         assert!(store.state().unwrap().leaving.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_still_running_replaced_files_acts_under_nothing_approved_for_the_new_ones() {
+        let (store, dir) = store("instance");
+        let id = "org.example.instance";
+        let old = running(&store, &dir, id, false, r#"[{"name":"storage"}]"#);
+        let old_name = format!("{id}#{old}");
+        let before = Who::instance(&old_name).unwrap();
+        store.store_set(before, false, "a", "1".into()).unwrap();
+        // Another player updates it to files that also keep secrets; this one's isolate still runs the old.
+        let file = package_file(&dir, "next.fpplugin", &manifest(id, "[]", false, r#"[{"name":"storage"},{"name":"secrets"}]"#), "2");
+        let new = store.inspect(&file).unwrap().plugin.hash;
+        store.install_now(&file, &new, &Choice::default()).unwrap();
+        assert!(store.state().unwrap().plugins[id].enabled, "an update keeps its switch");
+        // The old code's calls name the old files: refused, the secret the update granted included.
+        assert!(store.store_get(before, false, "a").unwrap_err().contains("replaced"));
+        assert!(store.secret_set(before, "token", "x").unwrap_err().contains("replaced"));
+        assert!(store.state().unwrap().plugins[id].secrets.is_empty());
+        // The new files' isolate has what was kept and what was granted.
+        let new_name = format!("{id}#{new}");
+        let after = Who::instance(&new_name).unwrap();
+        assert_eq!(store.store_get(after, false, "a").unwrap().as_deref(), Some("1"));
+        store.secret_set(after, "token", "x").unwrap();
+        // A name that does not say which files it runs is refused before anything is read.
+        assert!(Who::instance(id).is_err() && Who::instance(&format!("{id}#")).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

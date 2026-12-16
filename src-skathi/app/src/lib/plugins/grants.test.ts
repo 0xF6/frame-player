@@ -28,13 +28,19 @@ describe('the options an isolate is created with', () => {
   it('are the least there is for a plugin that asks for nothing', () => {
     expect(grantsOf(record())).toEqual({
       level: 'vm',
-      name: 'org.example.shelf',
+      name: 'org.example.shelf#h',
       partition: 'org.example.shelf',
       modules: [...PURE_MODULES],
       limits: { memory: 64 * 1024 * 1024, taskTime: 2000 },
       wasm: false,
       player: ['log'],
     });
+  });
+
+  it('name the isolate after the files it runs, so a replaced copy is refused by the host', () => {
+    expect(grantsOf(record()).name).toBe('org.example.shelf#h');
+    expect(grantsOf(record({}, { hash: 'h2' })).name).toBe('org.example.shelf#h2');
+    expect(grantsOf(record({}, { hash: 'h2' })).partition).toBe('org.example.shelf');
   });
 
   it('hold each permission and nothing beside it', () => {

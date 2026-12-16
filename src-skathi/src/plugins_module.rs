@@ -6,9 +6,10 @@
 //! whole, so a mistake in one list there would otherwise hand every plugin the switches of all.
 //!
 //! **Who is asking comes from Skathi, never from an argument.** The page names an isolate after its
-//! plugin's id (`host/isolator.ts`), [`skathi::Caller`] carries that name, and the record of that
-//! plugin (`plugins::Store`) is asked on every call: a plugin switched off a moment ago has nothing
-//! left here even while its isolate still runs.
+//! plugin's id and the hash of the files it runs (`<id>#<hash>`, `instanceName` in `grants.ts`),
+//! [`skathi::Caller`] carries that name, and the record of that plugin (`plugins::Store`) is asked on
+//! every call ([`plugins::Who`]): a plugin switched off a moment ago has nothing left here even while its
+//! isolate still runs, and neither has old code whose files an update in another player replaced.
 //!
 //! Everything else touches the disk or the system's secret store, so it is a `#[task]`. A keychain
 //! that prompts (a development build) holds one of Skathi's four workers until it is answered. What waits
@@ -38,6 +39,7 @@ fn page_only(caller: &skathi::Caller) -> Result<Store, String> {
     }
 }
 
+/// The store, and the isolate's name: `<id>#<hash of the files it runs>`, read by [`plugins::Who::instance`].
 fn plugin(caller: skathi::Caller) -> Result<(Store, String), String> {
     match caller {
         skathi::Caller::Isolate { name, .. } => Ok((Store::of_app(), name)),
@@ -374,44 +376,44 @@ impl PluginApiModule {
     /// The text kept under `key`; null for none. `synced`: the store meant for every device.
     #[task]
     pub fn store_get(&self, caller: skathi::Caller, synced: bool, key: String) -> Result<Option<String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.store_get(&id, synced, &key)
+        let (store, name) = plugin(caller)?;
+        store.store_get(plugins::Who::instance(&name)?, synced, &key)
     }
 
     #[task]
     pub fn store_set(&self, caller: skathi::Caller, synced: bool, key: String, value: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.store_set(&id, synced, &key, value)
+        let (store, name) = plugin(caller)?;
+        store.store_set(plugins::Who::instance(&name)?, synced, &key, value)
     }
 
     #[task]
     pub fn store_remove(&self, caller: skathi::Caller, synced: bool, key: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.store_remove(&id, synced, &key)
+        let (store, name) = plugin(caller)?;
+        store.store_remove(plugins::Who::instance(&name)?, synced, &key)
     }
 
     #[task]
     pub fn store_all(&self, caller: skathi::Caller, synced: bool) -> Result<BTreeMap<String, String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.store_all(&id, synced)
+        let (store, name) = plugin(caller)?;
+        store.store_all(plugins::Who::instance(&name)?, synced)
     }
 
     #[task]
     pub fn secret_get(&self, caller: skathi::Caller, key: String) -> Result<Option<String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_get(&id, &key)
+        let (store, name) = plugin(caller)?;
+        store.secret_get(plugins::Who::instance(&name)?, &key)
     }
 
     #[task]
     pub fn secret_set(&self, caller: skathi::Caller, key: String, value: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_set(&id, &key, &value)
+        let (store, name) = plugin(caller)?;
+        store.secret_set(plugins::Who::instance(&name)?, &key, &value)
     }
 
     #[task]
     pub fn secret_remove(&self, caller: skathi::Caller, key: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_remove(&id, &key)
+        let (store, name) = plugin(caller)?;
+        store.secret_remove(plugins::Who::instance(&name)?, &key)
     }
 }
 
