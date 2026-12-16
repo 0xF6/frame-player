@@ -22,6 +22,11 @@ const MAX_ENTRIES = 512;
 const MAX_MANIFEST = 64 * 1024;
 const MAX_SCRIPT = 4 * 1024 * 1024;
 const MAX_LOCALE = 256 * 1024;
+// `package.rs`: at most this many languages, texts in one, UTF-8 bytes in a key, characters in a text.
+const MAX_LOCALES = 32;
+const MAX_LOCALE_KEYS = 2000;
+const MAX_LOCALE_KEY_BYTES = 100;
+const MAX_LOCALE_TEXT = 2000;
 
 // ---- The schema ----
 
@@ -217,17 +222,21 @@ export function readPackage(bytes) {
   const manifestBytes = take('plugin.json', MAX_MANIFEST);
   if (!manifestBytes) throw new Error('no plugin.json in the package');
   if (!take('main.js', MAX_SCRIPT)) throw new Error('no main.js in the package');
-  for (const name of all.keys()) {
-    if (!name.startsWith(root)) continue;
+  const locales = [...all.keys()].filter((name) => name.startsWith(root) && localeOf(name.slice(root.length)));
+  if (locales.length > MAX_LOCALES) throw new Error(`more than ${MAX_LOCALES} languages`);
+  for (const name of locales) {
     const path = name.slice(root.length);
-    if (localeOf(path)) {
-      const bytes = take(path, MAX_LOCALE);
-      // `package.rs` `parse_texts`: a locale the player cannot read refuses the whole package.
-      const words = playerJson(bytes, path);
-      if (!words || typeof words !== 'object' || Array.isArray(words) || Object.values(words).some((v) => typeof v !== 'string')) {
-        throw new Error(`${path} is not one flat table of texts`);
-      }
+    const bytes = take(path, MAX_LOCALE);
+    // `package.rs` `parse_texts`: a locale the player cannot read refuses the whole package.
+    const words = playerJson(bytes, path);
+    if (!words || typeof words !== 'object' || Array.isArray(words) || Object.values(words).some((v) => typeof v !== 'string')) {
+      throw new Error(`${path} is not one flat table of texts`);
     }
+    // Its limits as well, which a `--no-rebuild` run would otherwise leave to the player: a key in
+    // UTF-8 bytes (`str::len`), a text in characters (`chars().count()`, a code point each).
+    if (Object.keys(words).length > MAX_LOCALE_KEYS) throw new Error(`${path}: more than ${MAX_LOCALE_KEYS} texts`);
+    const long = Object.entries(words).find(([k, v]) => Buffer.byteLength(k, 'utf8') > MAX_LOCALE_KEY_BYTES || [...v].length > MAX_LOCALE_TEXT);
+    if (long) throw new Error(`${path}: "${long[0]}" is too long`);
   }
   const manifest = playerJson(manifestBytes, 'plugin.json');
   return { manifest, files, hash: `sha256:${contentHash(files)}` };

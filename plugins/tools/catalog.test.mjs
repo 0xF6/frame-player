@@ -156,6 +156,22 @@ test('a package is refused for JSON the player refuses: a lone surrogate, bytes 
   assert.doesNotThrow(() => readPackage(withFile('locales/ru.json', '{"manifest.name":"Полка 🎬"}')));
 });
 
+test('a locale is held to the player\'s limits: languages, texts, key bytes, text characters', () => {
+  const withLocale = (text) => zip({ ...files, 'locales/ru.json': Buffer.from(JSON.stringify(text)) });
+  // At the limit: 2000 texts, a key of 100 UTF-8 bytes, a text of 2000 characters (an emoji is one).
+  const many = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`k${i}`, 'x']));
+  assert.doesNotThrow(() => readPackage(withLocale(many)));
+  assert.doesNotThrow(() => readPackage(withLocale({ ['я'.repeat(50)]: '🎬'.repeat(2000) })));
+  // One past it.
+  assert.throws(() => readPackage(withLocale({ ...many, extra: 'x' })), /locales\/ru\.json: more than 2000 texts/);
+  assert.throws(() => readPackage(withLocale({ ['я'.repeat(50) + 'a']: 'x' })), /is too long/);
+  assert.throws(() => readPackage(withLocale({ a: 'x'.repeat(2001) })), /locales\/ru\.json: "a" is too long/);
+  // 32 languages, and a 33rd.
+  const langs = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`locales/${String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26))}.json`, Buffer.from('{}')]));
+  assert.doesNotThrow(() => readPackage(zip({ ...files, ...langs(31) })));
+  assert.throws(() => readPackage(zip({ ...files, ...langs(33) })), /more than 32 languages/);
+});
+
 test('an entry is held to its schema', () => {
   assert.deepEqual(entryProblems(entry(), 'org.example.shelf.json'), []);
   const bad = { ...entry(), category: 'anything', hash: 'b'.repeat(64), extra: 1, package: 'http://elsewhere.example.com/a.fpplugin' };
