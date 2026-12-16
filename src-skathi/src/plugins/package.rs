@@ -326,6 +326,21 @@ pub(crate) mod tests {
         assert_eq!(package.locales()["en"]["manifest.name"], "Shelf");
     }
 
+    /// What `plugins/tools/catalog.mjs` (`sameAsThePlayer`, `playerJson`) mirrors: a locale key
+    /// written twice keeps the last value but every value must be text, a manifest field written
+    /// twice is refused, and so is a byte-order mark.
+    #[test]
+    fn json_written_twice_or_behind_a_byte_order_mark_reads_as_the_catalog_says() {
+        assert_eq!(parse_texts(br#"{"a":"y","a":"x"}"#, "ru").unwrap()["a"], "x");
+        assert!(parse_texts(br#"{"a":1,"a":"x"}"#, "ru").is_err());
+        assert!(parse_texts("\u{feff}{\"a\":\"x\"}".as_bytes(), "ru").is_err());
+        let twice = MANIFEST.replacen(r#""name":"Shelf""#, r#""name":"Other","name":"Shelf""#, 1);
+        assert!(serde_json::from_str::<Manifest>(&twice).unwrap_err().to_string().contains("duplicate field"));
+        let nested = MANIFEST.replacen(r#"{"name":"net"}"#, r#"{"name":"net","name":"net"}"#, 1);
+        assert!(serde_json::from_str::<Manifest>(&nested).unwrap_err().to_string().contains("duplicate field"));
+        assert!(serde_json::from_str::<Manifest>(MANIFEST).is_ok());
+    }
+
     #[test]
     fn a_zipped_folder_reads_as_the_folder() {
         let flat = Package::read_zip(&zip_of(&[("plugin.json", MANIFEST.as_bytes()), ("main.js", b"1")])).unwrap();

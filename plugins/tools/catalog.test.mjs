@@ -154,6 +154,19 @@ test('a package is refused for JSON the player refuses: a lone surrogate, bytes 
   assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":')), /locales\/ru\.json is not JSON/);
   assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":{"b":"c"}}')), /not one flat table of texts/);
   assert.throws(() => readPackage(withFile('locales/ru.json', '["a"]')), /not one flat table of texts/);
+  // A key written twice: the player reads every value as text and keeps the last, JSON.parse only
+  // ever sees the last.
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":1,"a":"x"}')), /locales\/ru\.json is not one flat table of texts/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{ "a" : {"b":"c"} , "b":"y", "a" : "x" }')), /not one flat table of texts/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":"\\ud800","a":"x"}')), /half of a surrogate pair/);
+  assert.doesNotThrow(() => readPackage(withFile('locales/ru.json', '{"a":"1 \\" , : }","a":"x","b\\\\":""}')));
+  // The manifest is a struct there, and serde refuses a field written twice, at any depth.
+  assert.throws(() => readPackage(withFile('plugin.json', JSON.stringify(manifest).replace('"author"', '"id":"org.example.other","author"'))), /plugin\.json writes "id" twice/);
+  const nested = { ...manifest, permissions: [{ name: 'net' }] };
+  assert.throws(() => readPackage(withFile('plugin.json', JSON.stringify(nested).replace('{"name":"net"}', '{"name":"x","name":"net"}'))), /plugin\.json writes "name" twice/);
+  // A byte-order mark: JavaScript's decoder drops it, serde_json refuses it.
+  assert.throws(() => readPackage(withFile('locales/ru.json', '\ufeff{"a":"x"}')), /locales\/ru\.json is not JSON/);
+  assert.throws(() => readPackage(withFile('plugin.json', `\ufeff${JSON.stringify(manifest)}`)), /plugin\.json is not JSON/);
   // A pair written as two escapes is one character, and an emoji as itself is fine.
   const pair = JSON.stringify(manifest).replace('"Example Author"', '"\\ud83c\\udfac Author"');
   assert.equal(readPackage(withFile('plugin.json', pair)).manifest.author, '🎬 Author');

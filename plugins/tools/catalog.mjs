@@ -252,7 +252,7 @@ export function readPackage(bytes) {
 function playerJson(bytes, path) {
   let text;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    text = UTF8.decode(bytes);
   } catch {
     throw new Error(`${path} is not UTF-8 text`);
   }
@@ -268,7 +268,86 @@ function playerJson(bytes, path) {
     return false;
   };
   if (lone(value)) throw new Error(`${path} has half of a surrogate pair, which the player refuses`);
+  sameAsThePlayer(text, path);
   return value;
+}
+
+/**
+ * JSON with every key kept as it is written, a key written twice included: `{ entries: [[key, node]] }`
+ * for an object, `{ items }` for an array, the value itself otherwise. `JSON.parse` keeps the last of
+ * two and never shows the first, where serde_json still reads both (below). Only for text that has
+ * already parsed, so the grammar is not checked again.
+ */
+function written(text) {
+  let at = 0;
+  const space = () => {
+    while (' \t\n\r'.includes(text[at]) && at < text.length) at++;
+  };
+  const node = () => {
+    space();
+    const c = text[at];
+    if (c === '{' || c === '[') {
+      at++;
+      const out = c === '{' ? { entries: [] } : { items: [] };
+      for (;;) {
+        space();
+        if (text[at] === '}' || text[at] === ']') {
+          at++;
+          return out;
+        }
+        if (text[at] === ',') {
+          at++;
+          continue;
+        }
+        if (out.items) {
+          out.items.push(node());
+          continue;
+        }
+        const key = node();
+        space();
+        at++; // ':'
+        out.entries.push([key, node()]);
+      }
+    }
+    const start = at;
+    if (c === '"') {
+      at++;
+      while (text[at] !== '"') at += text[at] === '\\' ? 2 : 1;
+      at++;
+    } else {
+      while (at < text.length && !',]} \t\n\r'.includes(text[at])) at++;
+    }
+    return JSON.parse(text.slice(start, at));
+  };
+  return node();
+}
+
+/**
+ * A key written twice, which `JSON.parse` resolves silently and the player does not. A locale is a
+ * `BTreeMap<String, String>` there (`parse_texts`): every value is read into a `String`, then the
+ * last one is kept, so `{"a":1,"a":"x"}` is refused and `{"a":"y","a":"x"}` reads as `"x"` — each
+ * written value is held here to what the kept ones are, and the kept table stays the last-wins one
+ * `JSON.parse` made. The manifest is a derived struct (`manifest.rs`), and serde refuses a field
+ * written twice: refused here for any key at any depth, a field the player ignores included —
+ * stricter there, never looser.
+ */
+function sameAsThePlayer(text, path) {
+  const tree = written(text);
+  if (path !== 'plugin.json') {
+    for (const [, value] of tree.entries ?? []) {
+      if (typeof value !== 'string') throw new Error(`${path} is not one flat table of texts`);
+      if (!value.isWellFormed()) throw new Error(`${path} has half of a surrogate pair, which the player refuses`);
+    }
+    return;
+  }
+  // The first key written twice, at any depth, or undefined.
+  const twice = (v) => {
+    const inner = (v?.items ?? v?.entries?.map(([, x]) => x) ?? []).map(twice).find((k) => k !== undefined);
+    const keys = v?.entries?.map(([k]) => k) ?? [];
+    return keys.find((k, i) => keys.indexOf(k) !== i) ?? inner;
+  };
+  const key = twice(tree);
+  if (key !== undefined) throw new Error(`plugin.json writes "${key}" twice, which the player refuses`);
 }
 
 export function contentHash(files) {
