@@ -148,7 +148,11 @@ const ATTACKS = {
     const again = () => Promise.resolve().then(again);
     return again();
   },
-  'loop-expression': () => /^(a+)+$/.test(`${'a'.repeat(64)}b`),
+  // One such test ends: the engine caps a regular expression's backtracking and answers false. Asked again and
+  // again it is code that never yields, inside the engine's own matcher.
+  'loop-expression': () => {
+    for (;;) /^(a+)+$/.test(`${'a'.repeat(64)}b`);
+  },
   'loop-log': () => {
     for (;;) void player.log('error', 'l'.repeat(2000));
   },
