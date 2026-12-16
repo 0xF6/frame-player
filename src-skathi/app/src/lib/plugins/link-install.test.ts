@@ -33,6 +33,7 @@ vi.mock('./runtime.svelte', () => ({
 
 const { linkInstall, offerPluginLink, takePluginFile, takePluginLink } = await import('./link-install.svelte');
 const { invite } = await import('$lib/sync/link.svelte');
+const { catalogCardOf } = await import('./runtime.svelte');
 
 describe('a package file and a link', () => {
   beforeEach(() => {
@@ -74,5 +75,30 @@ describe('a package file and a link', () => {
     await Promise.resolve();
     expect(state.plugins.ask).not.toBeNull();
     state.answer?.(false);
+  });
+
+  it('a catalog link whose card arrives while a file is picked waits for that file, then is offered again', async () => {
+    // Past the quiet after the last test's no.
+    vi.useFakeTimers({ now: Date.now() + 120_000, toFake: ['Date'] });
+    let card: (c: object) => void = () => {};
+    vi.mocked(catalogCardOf).mockImplementation(() => new Promise((resolve) => (card = resolve as (c: object) => void)));
+    const link = { kind: 'catalog' as const, id: 'org.example.shelf' };
+    const offered = offerPluginLink(link);
+    await Promise.resolve();
+    // "Install from a file…" in detached Settings while the card is read.
+    state.plugins.picking = true;
+    card({});
+    await offered;
+    expect(state.plugins.ask).toBeNull();
+    expect(invite.plugin).toBe(link);
+    takePluginLink();
+    expect(invite.plugin).toBe(link);
+    state.plugins.picking = false;
+    vi.mocked(catalogCardOf).mockResolvedValue({} as never);
+    takePluginLink();
+    expect(invite.plugin).toBeNull();
+    await vi.waitFor(() => expect(state.plugins.ask).not.toBeNull());
+    state.answer?.(false);
+    vi.useRealTimers();
   });
 });

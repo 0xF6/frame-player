@@ -74,6 +74,13 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
         await tellAboutLink(failure);
         return;
       }
+      // A file picked from detached Settings while the card was read (its window has no backdrop): the
+      // picked file's sheet comes first, and the link is offered again when it is installed.
+      if (plugins.picking) {
+        declined = false;
+        invite.plugin ??= link;
+        return;
+      }
     }
     if (!(await askAboutLink(link, card))) return;
     linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
