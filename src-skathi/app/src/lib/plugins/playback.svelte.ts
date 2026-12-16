@@ -32,7 +32,7 @@ import { decideStart } from './resume-decision';
 import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, addressOfOpening, isPluginRef, carriedSecrets, noteCarried, noteQueuedTitle, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
+import { addPluginSource, addressOfOpening, isPluginRef, setFilmReader, type FilmToRead, carriedSecrets, noteCarried, noteQueuedTitle, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -372,6 +372,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
       ...(request.chapters.length ? { chapters: request.chapters } : {}),
       ...(request.skip.intro || request.skip.credits ? { skip: request.skip } : {}),
       ...(season ? { queue: season } : {}),
+      fetch: { address: request.url, headers: Object.entries(request.headers) },
     };
     addPluginSource(source);
     runs.set(source, run);
@@ -468,9 +469,33 @@ async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
   }
 }
 
+/**
+ * Where a queued film is now, for the player to read its first and last minutes (`skip-detect.svelte.ts`): the
+ * plugin's `open` is asked with `prepare: true`, which says that nothing will play. Only a plugin that runs
+ * already (its film holds it) and may open films is asked; its answer is checked as any film's is, and the
+ * film is read under the reference it was asked by, whatever key the answer names.
+ */
+async function readQueued(ref: string): Promise<FilmToRead | null> {
+  const film = parsePluginRef(ref);
+  const plugin = film ? pluginById(film.plugin) : undefined;
+  if (!film || !plugin || !mayRun(plugin) || !may(plugin, 'player.open')) return null;
+  const session = manager.live(film.plugin);
+  if (!session) return null;
+  try {
+    const answer = asObject(await session.call('fpOpen', [{ key: film.key, ...(film.source ? { source: film.source } : {}), resume: null, prepare: true }]));
+    if (!answer.url) return null;
+    const request = readOpen({ ...answer, key: film.key, source: film.source }, accessOf(plugin), pluginName(plugin, locale()));
+    return { plugin: film.plugin, reference: ref, address: request.url, headers: Object.entries(request.headers) };
+  } catch (e) {
+    logLine(film.plugin, 'warn', `the next film was not given for reading: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
+
 /** The plugins' films: opened, and reported on. Call once, at start. */
 export function initPluginPlayback(): void {
   setPluginOpener(openFilm);
+  setFilmReader(readQueued);
   onPluginTrackPicked(trackPicked);
   // The player is closing: the film's last position reaches its plugin before the window goes.
   onBeforeQuit(async () => {

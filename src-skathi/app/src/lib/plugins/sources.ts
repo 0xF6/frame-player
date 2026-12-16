@@ -62,6 +62,11 @@ export interface PluginSource extends FilmId {
   skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
   /** The plugin that opened it was removed: another one under its id hears nothing of it. */
   orphan?: boolean;
+  /**
+   * Where the player itself reads it from, outside mpv, for its opening and credits (`skip-detect.svelte.ts`):
+   * the plugin's own address and headers, through the gate. In memory only, as the rest of this record.
+   */
+  fetch?: { address: string; headers: [string, string][] };
   /** The season the plugin put around it, by keys (`Film.episodes`): mpv's queue holds their references. */
   queue?: { films: { key: string; title: string }[]; at: number };
 }
@@ -266,6 +271,38 @@ export function noteQueuedTitle(ref: string, title: string): void {
 /** What a queued reference is called; null for any other entry. */
 export function queuedTitleOf(path: string): string | null {
   return isPluginRef(path) ? (queuedTitles.get(path) ?? parsePluginRef(path)?.key ?? null) : null;
+}
+
+// ---- Reading one for its sound ----
+
+/** A plugin's film as the host reads it for its opening and credits: whose, under which reference, from where now. */
+export interface FilmToRead {
+  plugin: string;
+  reference: string;
+  address: string;
+  headers: [string, string][];
+}
+
+/** The film playing at `path`, as the host reads it; null for anything but a plugin's film that says where it is. */
+export function filmPlaying(path: string | null | undefined): FilmToRead | null {
+  const source = pluginSourceOf(path);
+  if (!source?.fetch || source.orphan) return null;
+  return { plugin: source.plugin, reference: pluginRef(source), address: source.fetch.address, headers: source.fetch.headers };
+}
+
+let reader: ((ref: string) => Promise<FilmToRead | null>) | null = null;
+
+/** Who asks a plugin where a queued film is now, to read it: `playback.svelte.ts`, which this leaf cannot import. */
+export function setFilmReader(read: (ref: string) => Promise<FilmToRead | null>): void {
+  reader = read;
+}
+
+/**
+ * Where a queued film (by its reference) is now, asked of its plugin for reading, not for playing: nothing is
+ * opened, and a plugin may answer nothing. Null when it is not running or does not say.
+ */
+export function filmToRead(ref: string): Promise<FilmToRead | null> {
+  return reader ? reader(ref) : Promise.resolve(null);
 }
 
 // ---- Opening one from its card ----

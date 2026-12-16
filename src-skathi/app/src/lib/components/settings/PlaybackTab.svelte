@@ -236,6 +236,13 @@
     on={playlist.autoSkipIntro}
     onclick={() => setPlaylistPref('autoSkipIntro', !playlist.autoSkipIntro)}
   />
+
+  <SwitchRow
+    id="set.skip_over_network"
+    hint={t('set.skip_over_network_hint')}
+    on={playlist.skipOverNetwork}
+    onclick={() => setPlaylistPref('skipOverNetwork', !playlist.skipOverNetwork)}
+  />
 </div>
 
 <style>

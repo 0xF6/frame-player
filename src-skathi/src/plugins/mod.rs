@@ -26,6 +26,7 @@
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
 pub mod gate;
+pub mod remote;
 mod disk;
 pub mod manifest;
 pub mod package;
@@ -531,6 +532,8 @@ impl Store {
             Ok(())
         })?;
         gate::forget(id);
+        // What was found of its films' sound, kept under their references.
+        crate::intro::forget_references(&format!("plugin://{id}/"));
         self.clean(id).unwrap_or_else(|e| eprintln!("[plugins] {e}"));
         Ok(())
     }

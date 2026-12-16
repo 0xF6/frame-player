@@ -4,7 +4,7 @@
 // as a plugin is by this one.
 //
 // Every call is a task: a moment of the disk. A failure is a sentence of the host's.
-import type { Info as NativeInfo, Labels, Level, Permission } from 'native:plugins';
+import type { Info as NativeInfo, Labels, Level, Permission, RemoteFilm } from 'native:plugins';
 
 import { call } from './calls';
 import { plugins } from './native';
@@ -84,3 +84,44 @@ export const blankPluginLog = (values: string[], url: string): Promise<void> => 
 /** Why a picture or a film was refused since the last time, for the plugin's own log. */
 export const pluginRefusals = (id: string): Promise<string[]> => ask('refusals', (h) => h.refusals(id));
 export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.capabilities());
+
+export type PluginRemoteFilm = RemoteFilm;
+
+// A search over a plugin's film waits on the network and on FFmpeg, so it is started and answered with the
+// module's `done` event, as `host/torrents.ts` answers its calls.
+const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (message: string) => void }>();
+// From a random start: a search the page before a reload started answers into this page's numbering.
+let nextJob = Math.floor(Math.random() * 2 ** 40);
+let listening = false;
+
+/**
+ * The opening (`intro`) or the closing credits (`credits`) of a plugin's film, by its sound shared with other
+ * episodes of the same plugin; null for none. Only the minutes each search needs are read, through the plugins'
+ * gate. A host without plugins finds nothing.
+ */
+export function pluginSkipFind(kind: 'intro' | 'credits', film: RemoteFilm, others: RemoteFilm[]): Promise<{ start: number; end: number } | null> {
+  return call(`plugins.skipFind`, () => {
+    const module = plugins;
+    if (!module) return Promise.resolve(null);
+    if (!listening) {
+      listening = true;
+      module.on('done', (answer) => {
+        const asked = waiting.get(answer.id);
+        if (!asked) return;
+        waiting.delete(answer.id);
+        if (answer.ok) asked.resolve(answer.value ?? null);
+        else asked.reject(String(answer.error ?? 'failed'));
+      });
+    }
+    const n = ++nextJob;
+    return new Promise<{ start: number; end: number } | null>((resolve, reject) => {
+      waiting.set(n, { resolve: resolve as (value: unknown) => void, reject });
+      try {
+        module.skipFind(n, kind, film, others);
+      } catch (e) {
+        waiting.delete(n);
+        reject(e instanceof Error ? e.message : String(e));
+      }
+    });
+  });
+}

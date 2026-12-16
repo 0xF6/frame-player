@@ -483,6 +483,19 @@ declare module 'native:plugins' {
   export function refusals(id: string): Promise<string[]>;
   /** What this build decodes, by FFmpeg's codec names. */
   export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;
+  /** A plugin's film over the network: whose, its reference, its address now, the plugin's headers. */
+  interface RemoteFilm {
+    plugin: string;
+    reference: string;
+    address: string;
+    headers: [string, string][];
+  }
+  /**
+   * The opening (`intro`) or the credits (`credits`) of `film` by its sound shared with `others`: returns at once,
+   * the answer (`{start, end}` or null) is the `done` event of `job` (plugins_module.rs).
+   */
+  export function skipFind(job: number, kind: 'intro' | 'credits', film: RemoteFilm, others: RemoteFilm[]): void;
+  export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
 }
 
 declare module 'native:importv1' {

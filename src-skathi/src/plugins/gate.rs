@@ -67,6 +67,8 @@ const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 /// Openings of films whose tickets still work: the player's queue may play one again.
 const FILMS: usize = 64;
 const NOTES: usize = 20;
+/// One part of a film read outside mpv (`fetch_part`): the time for its answer, its bytes included.
+const PART_TIME: Duration = Duration::from_secs(30);
 
 // ---- Where one may go ----
 
@@ -696,11 +698,11 @@ fn client() -> Result<&'static reqwest::Client, String> {
         .map_err(Clone::clone)
 }
 
-type Jar = fn(&str, &str) -> Option<String>;
+pub(crate) type Jar = fn(&str, &str) -> Option<String>;
 
 /// Where a plugin may go, as its record says when it is asked: a picture waits for its turn and for every
 /// server on its way, and the viewer may have taken an address back meanwhile.
-type Grants = Arc<dyn Fn() -> Result<Access, String> + Send + Sync>;
+pub(crate) type Grants = Arc<dyn Fn() -> Result<Access, String> + Send + Sync>;
 
 async fn now(grants: &Grants) -> Result<Access, String> {
     let grants = grants.clone();
@@ -758,6 +760,105 @@ async fn fetch_picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Re
     }
     Err(format!("{} leads on and on", host(&url)))
 }
+
+// ---- A film read in parts, outside mpv ----
+
+/// What one request of a film's bytes brought: the bytes, and what the server said of the whole.
+#[derive(Debug)]
+pub(crate) struct Part {
+    pub bytes: Vec<u8>,
+    /// The film's whole length, when the server said it (`Content-Range`, or the length of a whole answer).
+    pub total: Option<u64>,
+    /// The server answered the range (206); otherwise `bytes` is the whole file from its start.
+    pub ranged: bool,
+    /// The address the bytes came from after the redirects, every one of them checked: the next part is asked
+    /// of it, checked again.
+    pub url: Url,
+    /// What tells this content from another at the same address (`ETag`, else `Last-Modified`), or empty.
+    pub stamp: String,
+}
+
+/// The bytes `from..from + len` of a plugin's film, every hop of the way asked of `grants` before it, with the
+/// plugin's `headers` and the cookies of its own jar (none from the jar where the plugin writes `Cookie`
+/// itself). A server that ignores the range answers the whole file, which is taken only up to `whole_limit`:
+/// a playlist, a segment, a key. What the plugin may not reach, a redirect out of it included, is refused
+/// before it is asked; the reason names a host, never the whole address.
+pub(crate) async fn fetch_part(
+    grants: &Grants,
+    id: &str,
+    address: &str,
+    headers: &[(String, String)],
+    range: (u64, u64),
+    whole_limit: usize,
+    jar: Jar,
+) -> Result<Part, String> {
+    let (from, len) = range;
+    let mut url = Url::parse(address).map_err(|e| format!("not an address: {e}"))?;
+    let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
+    let own_cookie = headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("cookie"));
+    for _ in 0..MAX_HOPS {
+        let access = now(grants).await?;
+        access.check(&url)?;
+        let mut request = client_for(&access, &url).await?.get(url.clone()).timeout(PART_TIME);
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        if !own_cookie {
+            if let Some(cookies) = cookies_for(id, &url, jar).await {
+                request = request.header("cookie", cookies);
+            }
+        }
+        if len > 0 {
+            request = request.header("range", format!("bytes={from}-{}", from + len - 1));
+        }
+        let mut answer = request.send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
+        if answer.status().is_redirection() {
+            let next = answer.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|v| url.join(v).ok());
+            url = next.ok_or_else(|| format!("{} leads nowhere", host(&url)))?;
+            continue;
+        }
+        let ranged = answer.status().as_u16() == 206;
+        if !ranged && !answer.status().is_success() {
+            return Err(format!("{} answered {}", host(&url), answer.status().as_u16()));
+        }
+        let text = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let stamp = text("etag").or_else(|| text("last-modified")).unwrap_or_default();
+        let total = if ranged {
+            text("content-range").and_then(|v| v.rsplit('/').next().and_then(|t| t.trim().parse().ok()))
+        } else {
+            answer.content_length()
+        };
+        let limit = if ranged { usize::try_from(len).unwrap_or(usize::MAX) } else { whole_limit };
+        if !ranged && total.is_some_and(|t| t > whole_limit as u64) {
+            return Err(format!("{} does not give a part of a file of {} MiB", host(&url), total.unwrap_or(0) >> 20));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = answer.chunk().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))? {
+            if bytes.len() + chunk.len() > limit {
+                if ranged {
+                    bytes.extend_from_slice(&chunk[..limit - bytes.len()]);
+                    break;
+                }
+                return Err(format!("{} does not give a part of a file over {} MiB", host(&url), whole_limit >> 20));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let total = total.or_else(|| (!ranged).then_some(bytes.len() as u64));
+        return Ok(Part { bytes, total, ranged, url, stamp });
+    }
+    Err(format!("{} leads on and on", host(&url)))
+}
+
+/// Where a plugin may go now, for reading its film outside mpv: asked of its record at every part, so a
+/// plugin switched off, or an address the viewer took back, ends the reading at its next request. Unlike a
+/// film mpv plays, nothing here goes on for a plugin that is off: it is the player's errand, not the viewer's.
+pub(crate) fn film_grants(store: &Store, id: &str) -> Grants {
+    let (store, id) = (store.clone(), id.to_string());
+    Arc::new(move || store.allowed(&id, Permission::Net).map(|record| record.access()))
+}
+
+/// The plugin's own jar, for a film read outside mpv.
+pub(crate) const OWN_JAR: Jar = own_cookies;
 
 /// The innermost reason of a failed request, which names no address.
 fn cause(e: &reqwest::Error) -> String {

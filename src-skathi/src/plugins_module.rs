@@ -140,10 +140,37 @@ fn strays(domain: &str, secure: bool, to: &Url) -> bool {
     (secure && to.scheme() == "http") || !(before.is_empty() || before.ends_with('.'))
 }
 
+static UI: std::sync::OnceLock<skathi::Handle> = std::sync::OnceLock::new();
+
+/// The running app's handle, from `setup` on both platforms: what the `done` event is sent with.
+pub fn attach(ui: skathi::Handle) {
+    let _ = UI.set(ui);
+}
+
+/// Work that waits on a network and on FFmpeg, on the network runtime's blocking pool: the page's call `id` is
+/// answered with the `done` event, `{id, ok, value | error}`, so neither the page's thread nor one of Skathi's
+/// workers is held while a plugin's film is read.
+fn job<T, F>(id: f64, work: F)
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    crate::net_runtime::spawn(async move {
+        let answer = match crate::net_runtime::spawn_blocking(work).await {
+            Ok(Ok(found)) => serde_json::json!({ "id": id, "ok": true, "value": value(found) }),
+            Ok(Err(error)) => serde_json::json!({ "id": id, "ok": false, "error": error }),
+            Err(e) => serde_json::json!({ "id": id, "ok": false, "error": format!("internal error: {e}") }),
+        };
+        if let Some(ui) = UI.get() {
+            let _ = ui.emit_to("plugins", "done", &answer);
+        }
+    });
+}
+
 #[derive(Default)]
 pub struct PluginsModule;
 
-#[skathi::module]
+#[skathi::module(events(done = Value))]
 impl PluginsModule {
     /// Every plugin, as `plugins::Info`; an error while the state cannot be read.
     #[task]
@@ -278,6 +305,32 @@ impl PluginsModule {
     pub fn refusals(&self, caller: skathi::Caller, id: String) -> Result<Vec<String>, String> {
         page_only(&caller)?;
         Ok(plugins::gate::take_notes(&id))
+    }
+
+    /// The opening (`kind` `intro`) or the closing credits (`credits`) of a plugin's film, by its sound shared
+    /// with another episode of the same plugin (`others`, tried in order for the credits, the first alone for the
+    /// opening): `{start, end}` or null, as the `done` event of `id`. Each film is `{plugin, reference, address,
+    /// headers}`; only the minutes each search needs are read, through the gate, within its budget.
+    pub fn skip_find(&self, caller: skathi::Caller, id: f64, kind: String, film: Value, others: Value) -> Result<(), String> {
+        page_only(&caller)?;
+        let film: plugins::remote::Film = serde_json::from_value(film).map_err(|e| format!("film: {e}"))?;
+        let others: Vec<plugins::remote::Film> = serde_json::from_value(others).map_err(|e| format!("others: {e}"))?;
+        if others.iter().any(|other| other.plugin != film.plugin) {
+            return Err("a film is compared only with another of its own plugin".into());
+        }
+        let prefix = format!("plugin://{}/", film.plugin);
+        if !std::iter::once(&film).chain(&others).all(|f| f.reference.starts_with(&prefix)) {
+            return Err("a film is kept under its own plugin's reference".into());
+        }
+        match kind.as_str() {
+            "intro" => job(id, move || match others.first() {
+                Some(other) => crate::intro::intro_find_films(&film, other),
+                None => Ok(None),
+            }),
+            "credits" => job(id, move || crate::credits::credits_find_films(&film, &others)),
+            _ => return Err(format!("no search called {kind}")),
+        }
+        Ok(())
     }
 
     /// What this build decodes: `{video, audio, subtitle}`, FFmpeg's codec names.

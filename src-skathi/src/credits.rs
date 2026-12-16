@@ -140,6 +140,17 @@ pub fn credits_find(path: String, subtitles: Vec<String>, neighbours: Vec<String
     Ok(combine(song, black, duration))
 }
 
+/// The closing credits of a plugin's film, by their song shared with one of `neighbours` (other episodes of the
+/// same plugin, tried in order). Only the song: the picture's search reads the last minutes' frames, which over
+/// the network is the whole picture of them, so a plugin's film whose credits change their music each episode
+/// has none found. Both are read through the plugins' gate, the last minutes of each.
+pub(crate) fn credits_find_films(film: &crate::plugins::remote::Film, neighbours: &[crate::plugins::remote::Film]) -> Result<Option<Span>, String> {
+    let epoch = crate::thumbs::cache_epoch();
+    let found = neighbours.iter().find_map(|n| crate::intro::ending_find_films(film, n, epoch).ok().flatten());
+    // Where the film's sound ends stands for its length: the tail is read to its end.
+    Ok(found.and_then(|(song, ends)| combine(Some(song), None, ends)))
+}
+
 /// The credits from what each search found, in a file of `duration` seconds.
 fn combine(song: Option<Span>, black: Option<Span>, duration: f64) -> Option<Span> {
     let Some(song) = song else { return black };

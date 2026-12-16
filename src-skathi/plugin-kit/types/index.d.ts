@@ -99,6 +99,13 @@ export interface Plugin {
     source?: string;
     /** The player's own record of it. */
     resume: { position: number; updatedAt: number; finished: boolean } | null;
+    /**
+     * `true` when nothing will play: the next episode of the queue, whose first and last minutes the player reads
+     * while this one plays, to find its opening and credits by their music (only those minutes, through the same
+     * addresses and headers). Answer as for playing, or nothing to have it left alone; a server that starts work
+     * for a stream (a transcode) may prefer the file itself here.
+     */
+    prepare?: true;
   }): Film | void | Promise<Film | void>;
   /**
    * A film of this plugin is being watched (the permission `playback`). What it returns is waited for as any call

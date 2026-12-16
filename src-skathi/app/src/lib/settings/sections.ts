@@ -152,6 +152,7 @@ export const ROWS: readonly RowDef[] = [
     ['set.queue', ['set.queue_hint']],
     ['set.autoadvance', ['set.autoadvance_hint']],
     ['set.autoskip_intro', ['set.autoskip_intro_hint']],
+    ['set.skip_over_network', ['set.skip_over_network_hint']],
   ]),
 
   ...card('video', 'sec.picture', [

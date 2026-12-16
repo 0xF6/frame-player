@@ -18,7 +18,15 @@
  *   dialogue in the subtitles.
  *
  * The answers feed the same button as a chapter would (`endscreen.svelte.ts`).
- * Only whole files on disk are read: a local file, or a torrent's file once
+ * **A plugin's film** is read over the network instead, through the plugins'
+ * gate and only in the minutes each search needs (`src/plugins/remote.rs`):
+ * against a neighbour of its season in the queue (`Film.episodes`), whose
+ * address its plugin is asked for just before (`filmToRead`); the next
+ * episode's are found while this one plays, one search at a time, after this
+ * one's own. Not on a metered connection, and not with the setting off
+ * (`playlist.skipOverNetwork`). A plugin that marks its film (`Film.skip`)
+ * is followed instead, and nothing of it is read.
+ * Otherwise only whole files on disk are read: a local file, or a torrent's file once
  * every byte of it has arrived. A file still downloading reads zeros where it
  * has holes, and the demuxer hunting through those was measured spinning a core
  * for minutes. Nothing leaves the machine.
@@ -26,13 +34,15 @@
 
 import { untrack } from 'svelte';
 
+import { costlyConnection } from '$host/network';
+import { pluginSkipFind } from '$host/plugins';
 import { creditsFind, introFind, thumbCacheClears } from '$host/thumbs';
 import { torrentLocalPath } from '$host/torrents';
 import { latest } from './latest';
 import { isAudioPath, player, soundOnly } from './player.svelte';
 import { neighbour, playlist } from './playlist.svelte';
 import { skipLog } from './skip-log';
-import { pluginSourceOf } from './plugins/sources';
+import { filmPlaying, filmToRead, isPluginRef, pluginSourceOf, refOf, type FilmToRead } from './plugins/sources';
 import { isLocalFile, parseTorrentUrl } from './source';
 import { torrent } from './torrent/state.svelte';
 
@@ -354,6 +364,155 @@ async function searchAhead(path: string) {
   skipLog(`the next file's opening ${span ? `found ahead ${span.start.toFixed(1)}-${span.end.toFixed(1)}` : 'not found ahead'} in ${Math.round(performance.now() - began)} ms`);
 }
 
+// ---- A plugin's film, over the network ----
+
+/// What was found of a plugin's films, by reference: an opening address is
+/// new at every opening (`addressOfOpening`), the reference stays. The next
+/// episode's spans are found ahead and shown the moment it opens.
+interface KnownFilm {
+  intro?: { start: number; end: number } | null;
+  credits?: { start: number; end: number } | null;
+}
+const knownFilms = new Map<string, KnownFilm>();
+let knownFilmsClears = -1;
+
+function filmMemory(ref: string): KnownFilm {
+  const clears = thumbCacheClears();
+  if (clears !== knownFilmsClears) knownFilms.clear();
+  knownFilmsClears = clears;
+  let entry = knownFilms.get(ref);
+  if (!entry) {
+    entry = {};
+    knownFilms.set(ref, entry);
+    while (knownFilms.size > KNOWN_ENTRIES) knownFilms.delete(knownFilms.keys().next().value as string);
+  }
+  return entry;
+}
+
+/// Whether a plugin's film may be read over the network now.
+export function mayReadOverNetwork(): boolean {
+  return playlist.skipOverNetwork && !costlyConnection();
+}
+
+/// The queued episodes around a plugin's film, by reference: the next first.
+function filmNeighbours(): string[] {
+  return [neighbour(1), neighbour(-1)].map((entry) => entry?.path).filter((p): p is string => !!p && isPluginRef(p));
+}
+
+/// Where each of `refs` is now, asked of its plugin one after another. `run`: stale ends the asking.
+async function readable(refs: string[], run: { stale: boolean }): Promise<FilmToRead[]> {
+  const films: FilmToRead[] = [];
+  for (const ref of refs) {
+    const film = await filmToRead(ref);
+    if (run.stale) return [];
+    if (film) films.push(film);
+  }
+  return films;
+}
+
+async function searchFilmIntro(path: string, here: FilmToRead) {
+  const run = introSearches.begin();
+  const began = performance.now();
+  const others = await readable(filmNeighbours(), run);
+  if (run.stale) return;
+  for (const there of others) {
+    const span = await pluginSkipFind('intro', here, [there]).catch(() => null);
+    if (run.stale) return;
+    if (span) {
+      filmMemory(here.reference).intro = span;
+      found.intro = arrived(path, span);
+      skipLog(`a plugin's film: opening found ${span.start.toFixed(1)}-${span.end.toFixed(1)} over the network in ${Math.round(performance.now() - began)} ms`);
+      return;
+    }
+  }
+  skipLog(others.length ? `a plugin's film: no opening found against ${others.length} neighbour(s)` : "a plugin's film: no neighbour to compare with");
+}
+
+async function searchFilmCredits(path: string, here: FilmToRead) {
+  const run = creditsSearches.begin();
+  const began = performance.now();
+  const others = await readable(filmNeighbours(), run);
+  if (run.stale || !others.length) return;
+  const span = await pluginSkipFind('credits', here, others).catch(() => null);
+  if (run.stale) return;
+  filmMemory(here.reference).credits = span;
+  if (span) found.credits = arrived(path, span);
+  skipLog(`a plugin's film: ${span ? `credits found ${span.start.toFixed(1)}-${span.end.toFixed(1)}` : 'no credits found'} over the network in ${Math.round(performance.now() - began)} ms`);
+}
+
+/// The next episode's opening and credits, found while this one plays and
+/// after its own searches: one search at a time, against this film only.
+async function searchFilmAhead(here: FilmToRead) {
+  const run = aheadSearches.begin();
+  const next = neighbour(1)?.path;
+  if (!next || !isPluginRef(next) || next === here.reference) return;
+  const memory = filmMemory(next);
+  if (memory.intro !== undefined && memory.credits !== undefined) return;
+  const there = await filmToRead(next);
+  if (!there || run.stale) return;
+  const began = performance.now();
+  if (memory.intro === undefined) {
+    const intro = await pluginSkipFind('intro', there, [here]).catch(() => undefined);
+    if (run.stale) return;
+    if (intro !== undefined) memory.intro = intro;
+  }
+  if (memory.credits === undefined) {
+    const credits = await pluginSkipFind('credits', there, [here]).catch(() => undefined);
+    if (run.stale) return;
+    if (credits !== undefined) memory.credits = credits;
+  }
+  skipLog(`the next plugin film read ahead in ${Math.round(performance.now() - began)} ms: opening ${memory.intro ? 'found' : 'none'}, credits ${memory.credits ? 'found' : 'none'}`);
+}
+
+/// The plugin's film's opening: known from before (found ahead), or looked
+/// for. Returns the effect's cleanup.
+function filmIntro(path: string): (() => void) | void {
+  const here = filmPlaying(path);
+  const ref = refOf(path);
+  if (!here || !ref) return sayOnce(path, "a plugin's film that says nowhere to read it from: nothing is searched");
+  const memory = filmMemory(ref);
+  if (memory.intro && !introOf(path)) {
+    found.intro = arrived(path, memory.intro);
+    sayOnce(path, `a plugin's film: opening ${memory.intro.start.toFixed(1)}-${memory.intro.end.toFixed(1)} known before it opened`);
+  }
+  if (memory.intro !== undefined) return;
+  if (!mayReadOverNetwork()) return sayOnce(path, "a plugin's film: not read over the network (the setting, or a metered connection)");
+  if (!filmNeighbours().length) return sayOnce(path, "a plugin's film: no other episode in the queue to compare with");
+  const timer = setTimeout(() => void searchFilmIntro(path, here), INTRO_SETTLE_MS);
+  return () => {
+    clearTimeout(timer);
+    introSearches.begin();
+  };
+}
+
+function filmCredits(path: string): (() => void) | void {
+  const here = filmPlaying(path);
+  const ref = refOf(path);
+  if (!here || !ref) return;
+  const memory = filmMemory(ref);
+  if (memory.credits && !creditsOf(path)) found.credits = arrived(path, memory.credits);
+  if (memory.credits !== undefined || !mayReadOverNetwork() || !filmNeighbours().length) return;
+  let timer = setTimeout(() => {
+    if (player.duration - player.timePos < CREDITS_NEAR_SECONDS) void searchFilmCredits(path, here);
+    else timer = setTimeout(() => void searchFilmCredits(path, here), CREDITS_DELAY_MS - CREDITS_SOON_MS);
+  }, CREDITS_SOON_MS);
+  return () => {
+    clearTimeout(timer);
+    creditsSearches.begin();
+  };
+}
+
+function filmAhead(path: string): (() => void) | void {
+  const here = filmPlaying(path);
+  // A plugin that marks its films marks the next one too: nothing is read ahead for it.
+  if (!here || serviceMarked(path) || !mayReadOverNetwork()) return;
+  const timer = setTimeout(() => void searchFilmAhead(here), AHEAD_DELAY_MS);
+  return () => {
+    clearTimeout(timer);
+    aheadSearches.begin();
+  };
+}
+
 /**
  * Look for the opening and the credits of each file that opens without
  * chapters.
@@ -376,6 +535,12 @@ export function initSkipDetect() {
       return sayOnce(path, 'a sound file: no opening or credits are looked for');
     }
     if (player.hasChapters) return sayOnce(path, 'the file has chapters: the button follows their names, nothing is searched');
+    if (untrack(() => pluginSourceOf(path))) {
+      // Re-read when the queue grows: the plugin's season is queued after its film opens.
+      void playlist.entries.length;
+      void player.playlistPos;
+      return untrack(() => filmIntro(path));
+    }
     if (!found.whole) return sayOnce(path, 'nothing is searched yet: the torrent\'s file is not all on disk');
     // Re-read when the queue grows, which it does after a torrent's first
     // episode opens.
@@ -408,6 +573,8 @@ export function initSkipDetect() {
     void playlist.entries.length;
     void player.playlistPos;
     void creditsRetry;
+    if (untrack(() => serviceMarked(path))) return;
+    if (untrack(() => pluginSourceOf(path))) return untrack(() => filmCredits(path));
     if (untrack(() => creditsOf(path))) return;
     const search = () => {
       // The external subtitle files mpv found for it, of every language: the
@@ -430,6 +597,7 @@ export function initSkipDetect() {
     if (soundOnly(player)) return;
     void playlist.entries.length;
     void player.playlistPos;
+    if (untrack(() => pluginSourceOf(path))) return untrack(() => filmAhead(path));
     const timer = setTimeout(() => void searchAhead(path), AHEAD_DELAY_MS);
     return () => {
       clearTimeout(timer);

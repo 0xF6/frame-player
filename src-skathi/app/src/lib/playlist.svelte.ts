@@ -77,6 +77,9 @@ class PlaylistState {
   /// Take the "Skip intro" (and recap) offer by itself after a short
   /// countdown, as the credits are with `autoAdvance`.
   autoSkipIntro = $state(false);
+  /// Read a few minutes of a plugin's episodes over the network to find their openings and credits
+  /// (`skip-detect.svelte.ts`): this one's start and end, and the next one's. Never on a metered connection.
+  skipOverNetwork = $state(true);
 
   get hasQueue(): boolean {
     return player.playlistCount > 1;
@@ -89,16 +92,17 @@ export function loadPlaylistPrefs() {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return;
-    const saved = JSON.parse(raw) as { queueFolder?: boolean; autoAdvance?: boolean; autoSkipIntro?: boolean };
+    const saved = JSON.parse(raw) as { queueFolder?: boolean; autoAdvance?: boolean; autoSkipIntro?: boolean; skipOverNetwork?: boolean };
     if (typeof saved.queueFolder === 'boolean') playlist.queueFolder = saved.queueFolder;
     if (typeof saved.autoAdvance === 'boolean') playlist.autoAdvance = saved.autoAdvance;
     if (typeof saved.autoSkipIntro === 'boolean') playlist.autoSkipIntro = saved.autoSkipIntro;
+    if (typeof saved.skipOverNetwork === 'boolean') playlist.skipOverNetwork = saved.skipOverNetwork;
   } catch {
     // corrupt entry — the defaults stay
   }
 }
 
-export function setPlaylistPref(key: 'queueFolder' | 'autoAdvance' | 'autoSkipIntro', value: boolean) {
+export function setPlaylistPref(key: 'queueFolder' | 'autoAdvance' | 'autoSkipIntro' | 'skipOverNetwork', value: boolean) {
   playlist[key] = value;
   // Off: a look already reading the folder must not add to the queue after it.
   // The queue already built stays the folder's (`queueFromFolder`).
@@ -106,7 +110,12 @@ export function setPlaylistPref(key: 'queueFolder' | 'autoAdvance' | 'autoSkipIn
   try {
     localStorage.setItem(
       PREFS_KEY,
-      JSON.stringify({ queueFolder: playlist.queueFolder, autoAdvance: playlist.autoAdvance, autoSkipIntro: playlist.autoSkipIntro }),
+      JSON.stringify({
+        queueFolder: playlist.queueFolder,
+        autoAdvance: playlist.autoAdvance,
+        autoSkipIntro: playlist.autoSkipIntro,
+        skipOverNetwork: playlist.skipOverNetwork,
+      }),
     );
   } catch {
     // not critical: the choice simply will not survive a restart
