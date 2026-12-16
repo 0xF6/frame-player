@@ -285,8 +285,8 @@ pub async fn current() -> Result<Index, Failure> {
             f.with_kind(kind).within("the plugin catalog cannot be read")
         }
     };
-    let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread(false))?;
-    let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread(true))?;
+    let bytes = super::fetch::get_within(&url, MAX_INDEX, on_the_site).await.map_err(unread(false))?;
+    let sig = super::fetch::get_within(&sig_url, MAX_SIG, on_the_site).await.map_err(unread(true))?;
     // One at a time from the floor's reading to the cache: two reads that overlap would otherwise each
     // check against the same floor, and the older could write its sequence and its index over the newer's.
     static TAKING: Mutex<()> = Mutex::new(());
@@ -389,9 +389,9 @@ async fn avatar(a: &Avatar) -> Result<Value, String> {
     avatar_of(&bytes, &a.hash)
 }
 
-/// The picture is asked for before the viewer presses and its path is the plugin's owner's, so it may
-/// reach the catalog's own site and nobody else: a redirect to any other origin is refused before it is
-/// followed.
+/// What is asked before the viewer presses (the index, its signature, the author's picture, whose path
+/// is the plugin's owner's) reaches the catalog's own site and nobody else: a redirect to any other
+/// origin is refused before it is followed.
 fn on_the_site(url: &Url) -> Result<(), Failure> {
     super::fetch::checked_address(url)?;
     let site = Url::parse(&index_url()).map_err(|e| Failure::new(Kind::BadAddress, e.to_string()))?;
