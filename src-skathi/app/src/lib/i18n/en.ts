@@ -1864,6 +1864,7 @@ export const en = {
   'plugin.fail_no_hash': 'The link carries no checksum of the plugin, so it cannot be checked.',
   'plugin.fail_mismatch': 'The downloaded file is not the one that was promised, so it was not installed.',
   'plugin.fail_busy': 'Another plugin is being downloaded. Try again when it is done.',
+  'plugin.fail_locked': 'Another running copy of {app} is changing plugins right now. Nothing was changed: try again in a moment.',
   'plugin.fail_gone': 'The download is no longer there. Open the link again.',
   'plugin.fail_other': 'The plugin could not be downloaded.',
   'plugin.in_catalog': 'In the {app} catalog: a person reviewed this version.',

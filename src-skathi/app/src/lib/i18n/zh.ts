@@ -1755,6 +1755,7 @@ export const zh = {
   'plugin.fail_no_hash': '该链接未包含插件的校验值，因此无法验证。',
   'plugin.fail_mismatch': '下载的文件与承诺的不一致，因此未安装。',
   'plugin.fail_busy': '正在下载另一个插件。请在完成后重试。',
+  'plugin.fail_locked': '另一个正在运行的 {app} 正在更改插件。未做任何更改：请稍后重试。',
   'plugin.fail_gone': '下载已不存在。请重新打开链接。',
   'plugin.fail_other': '无法下载插件。',
   'plugin.in_catalog': '已收录于 {app} 插件库：此版本经过人工审核。',

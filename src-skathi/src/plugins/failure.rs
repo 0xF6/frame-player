@@ -55,6 +55,9 @@ pub enum Kind {
     /// The plugin the sheet said would be replaced changed while it was up (another player on the same
     /// data folder installed, removed or changed it): the viewer is asked again, about what is there now.
     Changed { id: String },
+    /// Another player on the same data folder held the plugins' state for longer than a change waits:
+    /// nothing was changed, and the viewer tries again.
+    Locked,
 }
 
 /// A failure: its kind for the page, its detail for the log.

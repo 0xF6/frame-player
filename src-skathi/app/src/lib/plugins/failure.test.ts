@@ -33,6 +33,12 @@ describe('a failure of the catalog or a download', () => {
     expect(sayPluginError(told({ kind: 'privateAddress', host: '192.168.0.10' }))).toBe(t('plugin.fail_private', { host: '192.168.0.10' }));
   });
 
+  it('says another running copy holds the plugins, and that nothing changed', () => {
+    const locked = told({ kind: 'locked' });
+    expect(failureOf(locked)).toEqual({ kind: 'locked' });
+    expect(sayPluginError(locked)).toBe(t('plugin.fail_locked', { app: APP_NAME }));
+  });
+
   it('says an installed plugin changed under its sheet, by its id', () => {
     const changed = told({ kind: 'changed', id: 'org.example.shelf' });
     expect(failureOf(changed)).toEqual({ kind: 'changed', id: 'org.example.shelf' });

@@ -39,6 +39,7 @@ pub mod values;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -204,6 +205,20 @@ fn locked() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How long a change waits for another player on the same data folder (a second copy opened with
+/// `open -n`, a development build sharing the folder) to finish its own: a read and a write of the
+/// state, a package written, a partition dropped. One held longer is a process stopped while it holds
+/// it, and the change is refused (`Kind::Locked`) instead of waited for with nothing able to end the wait.
+const STATE_WAIT: Duration = Duration::from_secs(5);
+
+/// A change's turn: this process's [`LOCK`], then the lock between processes on `.state.lock` beside
+/// the state, both held until it is dropped. [`LOCK`] comes first, so a thread of this process never
+/// waits on the file for another of its own.
+struct Turn {
+    _across: std::fs::File,
+    _held: MutexGuard<'static, ()>,
+}
+
 /// One writer of plugins' secrets at a time, so that what a removal deletes is all there is and is not
 /// a later plugin's. Taken before [`LOCK`], never while it is held.
 fn secrets_turn() -> MutexGuard<'static, ()> {
@@ -219,6 +234,21 @@ impl Store {
 
     fn state_file(&self) -> PathBuf {
         self.root.join("state.json")
+    }
+
+    /// The turn to read the state and write it back ([`Turn`]): without the lock between processes,
+    /// another player's save between this one's read and its write would be lost to it (a revoked
+    /// address back, a plugin switched off on again), and its half-done change taken for one to undo.
+    fn turn(&self) -> Result<Turn, String> {
+        let held = locked();
+        let path = self.root.join(".state.lock");
+        let unlocked = |e: String| -> String {
+            failure::Failure::new(failure::Kind::Locked, format!("the plugins' state cannot be locked: {e}")).into()
+        };
+        std::fs::create_dir_all(&self.root).map_err(|e| unlocked(e.to_string()))?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| unlocked(e.to_string()))?;
+        disk::lock_within(&file, STATE_WAIT).map_err(|e| unlocked(e.to_string()))?;
+        Ok(Turn { _across: file, _held: held })
     }
 
     /// An error where it cannot be read now: nobody may act, and nobody is taken for removed.
@@ -247,7 +277,7 @@ impl Store {
     /// The one way the state and the folders change. Saving the state is what makes a change; one that
     /// failed at any step before leaves both as they were.
     fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
-        let _held = locked();
+        let _turn = self.turn()?;
         let before = State::load(&self.state_file())?;
         self.settle(&before);
         let mut state = before.clone();
@@ -288,7 +318,8 @@ impl Store {
     /// system's prompt, so it has a thread of its own.
     pub fn tidy(&self) {
         let state = {
-            let _held = locked();
+            // Never another player's change half done: what it set aside would be put back.
+            let Ok(_turn) = self.turn() else { return };
             let Ok(state) = State::load(&self.state_file()) else { return };
             self.settle(&state);
             state
@@ -303,19 +334,23 @@ impl Store {
     /// Deletes what a removed plugin kept. Nothing to do for an id nobody was removed under.
     fn clean(&self, id: &str) -> Result<(), String> {
         let _turn = secrets_turn();
-        let Some(secrets) = self.state()?.leaving.remove(id) else { return Ok(()) };
         let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
-        let partition = (self.drop_partition)(id);
-        {
+        // What goes by the id goes while the state, read in the same turn, still names the removal: no
+        // plugin is installed under an id that is `leaving`, so nothing deleted here is a later one's,
+        // whichever player cleans and however late (another may have finished this removal already).
+        let (secrets, partition) = {
+            let _turn = self.turn()?;
+            let Some(secrets) = State::load(&self.state_file())?.leaving.remove(id) else { return Ok(()) };
+            let partition = (self.drop_partition)(id);
             // The package as well, where it could not be deleted at once: without the id in
             // `leaving` it would be one to put back.
-            let _held = locked();
             for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
                 std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
             }
-        }
-        disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
-        disk::sweep(&self.data);
+            disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
+            disk::sweep(&self.data);
+            (secrets, partition)
+        };
         for key in secrets {
             crate::credentials::delete(&secret_store(id), &key).map_err(failed)?;
         }
@@ -326,12 +361,13 @@ impl Store {
         })
     }
 
-    /// Before a plugin is put here: nothing one removed under its id kept is left, and a new one finds
-    /// neither stores nor a partition, also where the state that knew of the old one was lost.
-    fn make_room(&self, id: &str) -> Result<(), String> {
-        self.clean(id)?;
-        // A record owns what is kept under the id; a folder without one owns nothing of it.
-        if self.state()?.plugins.contains_key(id) {
+    /// Inside the change that puts a plugin here, after it was found to be the one the sheet allowed
+    /// (`state` is read in the same turn): a new one finds neither stores nor a partition, also where
+    /// the state that knew of an old one was lost. A record owns what is kept under the id; a folder
+    /// without one owns nothing of it. Read in the same turn as the write, no other player can have
+    /// installed the id in between, so nothing deleted here is a successor's.
+    fn make_room(&self, id: &str, state: &State) -> Result<(), String> {
+        if state.plugins.contains_key(id) {
             return Ok(());
         }
         disk::set_aside(&self.data.join(id)).map_err(|e| format!("what an earlier plugin {id} kept is not deleted yet: {e}"))?;
@@ -442,7 +478,8 @@ impl Store {
         speaks(&package.manifest)?;
         let id = &package.manifest.id;
         let dir = self.dir_of(id)?;
-        self.make_room(id)?;
+        // Nothing one removed under its id kept is left.
+        self.clean(id)?;
         let record = self.change(|s| {
             nothing_left(s, id)?;
             if !over_dev && s.plugins.get(id).and_then(Record::dev).is_some() {
@@ -454,6 +491,7 @@ impl Store {
                 return Err(failure::Failure::new(failure::Kind::Changed { id: id.clone() }, detail).into());
             }
             not_older(self.installed(id, s)?.as_ref(), &package)?;
+            self.make_room(id, s)?;
             package.write_to(&dir)?;
             s.approve(&package.manifest, hash, choice);
             let record = s.plugins.entry(id.clone()).or_default();
@@ -492,7 +530,7 @@ impl Store {
         speaks(&package.manifest)?;
         let id = package.manifest.id.clone();
         let dir = self.dir_of(&id)?;
-        self.make_room(&id)?;
+        self.clean(&id)?;
         let record = self.change(|s| {
             nothing_left(s, &id)?;
             if dir.exists() || s.plugins.get(&id).is_some_and(|r| r.dev().is_none()) {
@@ -501,6 +539,7 @@ impl Store {
             if s.plugins.get(&id).and_then(Record::dev).is_some_and(|from| from != path) {
                 return Err(format!("the plugin {id} runs from another folder: remove it to run it from this one"));
             }
+            self.make_room(&id, s)?;
             s.approve(&package.manifest, &package.hash(), &Choice::default());
             let record = s.plugins.entry(id).or_default();
             record.enabled = true;
@@ -1179,6 +1218,84 @@ mod tests {
         let source = Source::Catalog { url: "https://plugins.example.com/fresh.fpplugin".into() };
         let changed = store.install_fetched(&mine, &seen.plugin.hash, &seen.incumbent, &Choice::default(), source).unwrap_err();
         assert_eq!(changed, failure::Failure::new(failure::Kind::Changed { id: fresh.into() }, "").wire());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The lock a second player on the same data folder takes: another handle on the same file, as
+    /// another process would have.
+    fn other_players_lock(store: &Store, wait: Duration) -> Option<std::fs::File> {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(store.root.join(".state.lock")).unwrap();
+        disk::lock_within(&file, wait).ok().map(|()| file)
+    }
+
+    #[test]
+    fn a_change_waits_for_another_player_on_the_folder_and_reads_what_it_saved() {
+        let (store, dir) = store("across");
+        let id = "org.example.across";
+        running(&store, &dir, id, true, ALL);
+        store.grant_origin(id, "http://192.168.1.20:8420/", &[]).unwrap();
+        let other = store.clone();
+        // Another player holds the state, and its change is not saved yet: this one waits for it.
+        let held = other_players_lock(&store, Duration::ZERO).expect("nobody holds it");
+        let (done, answer) = std::sync::mpsc::channel();
+        let mine = store.clone();
+        let waiting = std::thread::spawn(move || done.send(mine.set_level(id, Level::Process)).unwrap());
+        assert!(answer.recv_timeout(Duration::from_millis(300)).is_err(), "the change waits for the other player");
+        // What the other player saves meanwhile (the address revoked) is what this change starts from.
+        let mut theirs = State::load(&other.state_file()).unwrap();
+        theirs.plugins.get_mut(id).unwrap().origins.clear();
+        theirs.save(&other.state_file()).unwrap();
+        drop(held);
+        answer.recv_timeout(STATE_WAIT).unwrap().unwrap();
+        waiting.join().unwrap();
+        let now = &store.state().unwrap().plugins[id];
+        assert_eq!(now.level, Level::Process);
+        assert!(now.origins.is_empty(), "the revoked address does not come back");
+
+        // One that holds it past the wait refuses the change, which writes nothing.
+        let held = other_players_lock(&store, Duration::ZERO).unwrap();
+        let refused = store.set_level(id, Level::Vm).unwrap_err();
+        assert_eq!(refused, failure::Failure::new(failure::Kind::Locked, "").wire());
+        drop(held);
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Process);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_late_cleaner_deletes_nothing_of_a_plugin_installed_under_the_id_since() {
+        // Another player, at the moment this one drops the removed plugin's partition: it finishes the
+        // removal and installs a successor under the id, with something kept, if the state lets it.
+        static ROOT: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+        static SUCCEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn other_player(id: &str) -> Result<(), String> {
+            let Some((root, data)) = ROOT.lock().unwrap().take() else { return Ok(()) };
+            let probe = Store { root, data, drop_partition: |_| Ok(()) };
+            if let Some(_held) = other_players_lock(&probe, Duration::from_millis(100)) {
+                let mut state = State::load(&probe.state_file()).unwrap();
+                state.leaving.remove(id);
+                state.plugins.insert(id.to_string(), Record { approved: "successor".into(), ..Record::default() });
+                state.save(&probe.state_file()).unwrap();
+                std::fs::create_dir_all(probe.data.join(id)).unwrap();
+                std::fs::write(probe.data.join(id).join("kept"), "successor").unwrap();
+                SUCCEEDED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        let (store, dir) = store("late-cleaner");
+        let store = Store { drop_partition: other_player, ..store };
+        let id = "org.example.late";
+        let file = package_file(&dir, "late.fpplugin", &manifest(id, "[]", false, "[]"), "1");
+        let seen = store.inspect(&file).unwrap();
+        // Removed earlier, what it kept not deleted yet.
+        let mut state = State::load(&store.state_file()).unwrap();
+        state.leaving.insert(id.to_string(), Vec::new());
+        state.save(&store.state_file()).unwrap();
+        std::fs::create_dir_all(store.data.join(id)).unwrap();
+        *ROOT.lock().unwrap() = Some((store.root.clone(), store.data.clone()));
+        let _ = store.install(&file, &seen.plugin.hash, &seen.incumbent, &Choice::default());
+        // The cleaning held the state while it deleted by the id: the other player could not install.
+        assert!(!SUCCEEDED.load(std::sync::atomic::Ordering::SeqCst), "the other player installed while the id was being cleaned");
+        assert!(store.state().unwrap().leaving.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
