@@ -31,7 +31,7 @@ import { decideStart } from './resume-decision';
 import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource } from './sources';
+import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -354,6 +354,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     // Switched off while the player prepared the load: not sent to mpv. One sent already plays on.
     let sent = false;
     const gated: Attempt = {
+      of: run,
       get stale() {
         const record = pluginById(id);
         return run.stale || (!sent && !(record && mayRun(record) && may(record, 'player.open')));
@@ -385,19 +386,20 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
  * The press on the card is the viewer's gesture. A plugin that is off is not started for it: the card
  * says to switch it on.
  */
-async function openFilm(ref: string): Promise<void> {
+async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
   const film = parsePluginRef(ref);
   const plugin = film ? pluginById(film.plugin) : undefined;
   if (!film || !plugin) {
     showOsd(t('plugin.card_gone'));
-    return;
+    return 'failed';
   }
   const name = pluginName(plugin, locale());
   if (!mayRun(plugin)) {
     showOsd(t('plugin.card_off', { name }));
-    return;
+    return 'failed';
   }
-  const run = beginOpen();
+  if (begun?.stale) return 'overtaken';
+  const run = begun ?? beginOpen();
   noteGesture(film.plugin);
   asked.set(ref, run);
   // Said before it starts: the plugin asks its server before anything reaches mpv.
@@ -405,7 +407,7 @@ async function openFilm(ref: string): Promise<void> {
   const before = opened;
   try {
     const session = await manager.ensure(film.plugin);
-    if (run.stale) return;
+    if (run.stale) return 'overtaken';
     const own = ownRecordOf(ref);
     // The start of it took its time: the press still counts from where the plugin hears of it.
     noteGesture(film.plugin);
@@ -418,13 +420,17 @@ async function openFilm(ref: string): Promise<void> {
     ]);
     const answer = asObject(answered);
     // Opened by the plugin itself, or something else by the viewer.
-    if (opened !== before || run.stale) return;
+    if (opened !== before) return 'opened';
+    if (run.stale) return 'overtaken';
     if (!answer.url) throw new Error('the plugin opened nothing');
     // The card is of this film, whatever the plugin calls the one it answers with.
     await open(pluginById(film.plugin) ?? plugin, { ...answer, key: film.key, source: film.source });
+    return run.stale ? 'overtaken' : 'opened';
   } catch (e) {
     logLine(film.plugin, 'error', `its film did not open from a card: ${e instanceof Error ? e.message : String(e)}`);
-    if (!run.stale) showOsd(t('plugin.card_failed', { name }));
+    if (run.stale) return 'overtaken';
+    showOsd(t('plugin.card_failed', { name }));
+    return 'failed';
   } finally {
     if (asked.get(ref) === run) asked.delete(ref);
     // Nothing reached mpv (the plugin refused, or failed): the busy state is this open's to take down.

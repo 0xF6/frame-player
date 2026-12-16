@@ -477,8 +477,9 @@ declare module 'native:plugins' {
   export function list(): Promise<Info[]>;
   /** The package at `path` (a `.fpplugin` file or a folder), looked at and not installed. */
   export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
-  /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. */
-  export function install(path: string, hash: string): Promise<Info>;
+  /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. `give` and
+   *  `refuse`: the consent sheet's switches of optional permissions, saved with the approval. */
+  export function install(path: string, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
   /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). Started: the `Fetched` comes as `done` for `job`. */
   export function fetchLink(job: number, url: string, hash: string): void;
   /** The same for an entry of the signed catalog index. */
@@ -487,14 +488,15 @@ declare module 'native:plugins' {
   export function catalogCard(job: number, id: string): void;
   /** The answer to a started call (`fetchLink`, `fetchCatalog`, `catalogCard`). */
   export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
-  /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. */
-  export function installFetched(ticket: string, hash: string): Promise<Info>;
+  /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. `give` and `refuse`: the
+   *  sheet's switches of optional permissions, saved with the approval. */
+  export function installFetched(ticket: string, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
   /** The viewer said no: the download is deleted. */
   export function forgetFetched(ticket: string): Promise<void>;
   /** Runs a plugin from its author's folder, switched on (developer mode). */
   export function devFolder(path: string): Promise<Info>;
-  /** Switches a plugin on, approving the files `hash` names, or off. */
-  export function setEnabled(id: string, on: boolean, hash: string): Promise<Info>;
+  /** Switches a plugin on, approving the files `hash` names with the sheet's switches (`give`, `refuse`), or off. */
+  export function setEnabled(id: string, on: boolean, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
   export function setLevel(id: string, level: Level): Promise<void>;
   export function setPermission(id: string, permission: Permission, on: boolean): Promise<void>;
   /** The plugin, its stores, its secrets, its grants and its partition. Its isolate has ended first. */

@@ -50,6 +50,12 @@ fn word<T: serde::de::DeserializeOwned>(text: String) -> Result<T, String> {
     serde_json::from_value(Value::String(text)).map_err(|e| e.to_string())
 }
 
+/// A consent sheet's switches, by the permissions' names. One name that is not a permission refuses the call.
+fn choice(give: Vec<String>, refuse: Vec<String>) -> Result<plugins::Choice, String> {
+    let words = |names: Vec<String>| names.into_iter().map(word).collect::<Result<Vec<_>, _>>();
+    Ok(plugins::Choice { give: words(give)?, refuse: words(refuse)? })
+}
+
 /// Deletes a partition, or empties it while something holds it. A file held for a moment is waited for,
 /// as in `plugins::disk`. Until it is done, nothing is put under the id (`Store::drop_partition`).
 pub fn drop_partition(id: &str) -> Result<(), String> {
@@ -191,10 +197,11 @@ impl PluginsModule {
         page_only(&caller)?.inspect(Path::new(&path)).map(value)
     }
 
-    /// Installs the package at `path` if it is still the one inspected (`hash`).
+    /// Installs the package at `path` if it is still the one inspected (`hash`), with the sheet's
+    /// switches of optional permissions: those it `give`s and those it `refuse`s.
     #[task]
-    pub fn install(&self, caller: skathi::Caller, path: String, hash: String) -> Result<Value, String> {
-        page_only(&caller)?.install(Path::new(&path), &hash).map(value)
+    pub fn install(&self, caller: skathi::Caller, path: String, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
+        page_only(&caller)?.install(Path::new(&path), &hash, &choice(give, refuse)?).map(value)
     }
 
     /// Downloads the package a link named, after the viewer's press: HTTPS to public addresses only, at
@@ -222,11 +229,13 @@ impl PluginsModule {
         Ok(())
     }
 
-    /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new.
+    /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new, with the
+    /// sheet's switches of optional permissions: those it `give`s and those it `refuse`s.
     #[task]
-    pub fn install_fetched(&self, caller: skathi::Caller, ticket: String, hash: String) -> Result<Value, String> {
+    pub fn install_fetched(&self, caller: skathi::Caller, ticket: String, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
         let store = page_only(&caller)?;
-        plugins::fetch::install(&store, &ticket, &hash).map(value)
+        let choice = choice(give, refuse)?;
+        plugins::fetch::install(&store, &ticket, &hash, &choice).map(value)
     }
 
     /// The viewer said no: the download is deleted.
@@ -243,10 +252,11 @@ impl PluginsModule {
         page_only(&caller)?.dev_folder(Path::new(&path)).map(value)
     }
 
-    /// Switches a plugin on (approving the files `hash` names) or off.
+    /// Switches a plugin on (approving the files `hash` names, with the sheet's switches of optional
+    /// permissions) or off.
     #[task]
-    pub fn set_enabled(&self, caller: skathi::Caller, id: String, on: bool, hash: String) -> Result<Value, String> {
-        page_only(&caller)?.set_enabled(&id, on, &hash).map(value)
+    pub fn set_enabled(&self, caller: skathi::Caller, id: String, on: bool, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
+        page_only(&caller)?.set_enabled(&id, on, &hash, &choice(give, refuse)?).map(value)
     }
 
     /// `vm` or `process`, for the next isolate.

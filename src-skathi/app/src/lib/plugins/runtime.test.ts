@@ -55,8 +55,9 @@ import { connectPlugins, type FilmCookies, type PluginHost, type SurfaceOptions 
 import { closePluginSection, initPluginSection, openPluginSection, parkPluginSection, pluginSection, setQuery, unparkPluginSection, unwindPluginSection } from './section.svelte';
 import { noteGone, openPluginRef, optionsFor, pluginSourceOf, pluginTrackPicked, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
+import type { Choice } from './grants';
 import { linkInstall, offerPluginLink } from './link-install.svelte';
-import type { Manifest, PluginRecord } from './types';
+import type { Manifest, Permission, PluginRecord } from './types';
 
 const ID = 'org.example.shelf';
 const FILM = 'https://media.example.org/films/1.mkv?key=s3cret';
@@ -82,14 +83,15 @@ const find = (id: string) => disk.find((r) => r.manifest.id === id) as PluginRec
 const host: PluginHost = {
   list: async () => structuredClone(disk),
   inspect: async () => ({ manifest: next.manifest, locales: next.locales, hash: next.hash }),
-  install: async (_, hash) => {
+  install: async (_, hash, choice) => {
     if (hash !== next.hash) throw new Error('not the package that was looked at');
     const old = find(ID);
-    disk = disk.filter((r) => r !== old).concat({ ...next, on: !!old?.on && !old.dev, approved: true, origins: old?.origins ?? [] });
+    disk = disk.filter((r) => r !== old).concat(withSheet({ ...next, on: !!old?.on && !old.dev, approved: true, origins: old?.origins ?? [] }, choice));
     return structuredClone(find(ID));
   },
-  setEnabled: async (id, on) => {
-    Object.assign(find(id), { on, ...(on ? { approved: true } : {}) });
+  // As the host's: an approval and the sheet's switches are one change.
+  setEnabled: async (id, on, _, choice) => {
+    Object.assign(find(id), on ? { ...withSheet(find(id), choice), on, approved: true } : { on });
     return structuredClone(find(id));
   },
   remove: async (id) => void (disk = disk.filter((r) => r.manifest.id !== id)),
@@ -114,10 +116,10 @@ const host: PluginHost = {
     category: 'own-server', hosts: ['media.example.org'], userHosts: true, avatar: { mime: 'image/webp', data: 'UklGRg==' },
   }),
   // As the host's: a ticket is taken by the installation whatever comes of it, and installs once.
-  installFetched: async (ticket, hash) => {
+  installFetched: async (ticket, hash, choice) => {
     if (ticket !== issued) throw new Error('plugin-failure:{"kind":"gone"}');
     issued = null;
-    return host.install('', hash);
+    return host.install('', hash, choice);
   },
   forgetFetched: async (ticket) => {
     if (ticket === issued) issued = null;
@@ -130,8 +132,15 @@ const forgotten: string[] = [];
 /** The download the host keeps for its sheet, by its ticket. */
 let issued: string | null = null;
 
+/** The record with a consent sheet's switches in it, as the host saves them with an approval. */
+function withSheet(record: PluginRecord, choice: Choice): PluginRecord {
+  const named = Object.keys(choice) as Permission[];
+  const refused = [...(record.refused ?? []).filter((p) => !named.includes(p)), ...named.filter((p) => choice[p] === false)];
+  return { ...record, refused };
+}
+
 /** `work` while this function of the host's fails. */
-async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin', work: () => Promise<void>): Promise<void> {
+async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin' | 'install' | 'installFetched' | 'setEnabled', work: () => Promise<void>): Promise<void> {
   const spy = vi.spyOn(host, name).mockRejectedValueOnce(new Error('the disk is full'));
   await work();
   spy.mockRestore();
@@ -448,17 +457,18 @@ describe('installing', () => {
     set.mockRestore();
   });
 
-  it('gives what the sheet’s switches gave, as the settings’ switch would, before anything of it runs', async () => {
+  it('gives what the sheet’s switches gave with the approval itself, before anything of it runs', async () => {
     const asks = [{ name: 'net' }, { name: 'toast', optional: true }, { name: 'catalog.open', optional: true }] as Manifest['permissions'];
     disk = [];
     await refreshPlugins();
     next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }), refused: ['toast', 'catalog.open'] });
+    const install = vi.spyOn(host, 'install');
     const told = vi.spyOn(host, 'setPermission');
     const work = installPluginFromFile();
     await settle();
     answerPluginAsk(true, { toast: true, 'catalog.open': false });
     await work;
-    expect(told.mock.calls).toEqual([[ID, 'toast', true]]);
+    expect(install.mock.calls.at(-1)?.[2]).toEqual({ toast: true, 'catalog.open': false });
     expect(pluginById(ID)?.refused).toEqual(['catalog.open']);
     // An update keeps what was given; what is switched off on its sheet is taken back.
     next = record({ hash: 'h3', manifest: manifest({ version: '3.0.0', permissions: asks }), refused: ['catalog.open'] });
@@ -466,51 +476,54 @@ describe('installing', () => {
     await settle();
     answerPluginAsk(true, { toast: false, 'catalog.open': false });
     await again;
-    expect(told.mock.calls.at(-1)).toEqual([ID, 'toast', false]);
     expect(pluginById(ID)?.refused?.toSorted()).toEqual(['catalog.open', 'toast']);
+    // Never a second call after the approval, which could fail and leave it approved with more.
+    expect(told).not.toHaveBeenCalled();
+    install.mockRestore();
     told.mockRestore();
   });
 
-  it('leaves an update switched off, and not resumed, when the host could not take the sheet’s switches', async () => {
+  it('keeps the old files and what was agreed to for them when the host could not take an update', async () => {
     const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
     disk = [record({ manifest: manifest({ permissions: asks }) })];
     await refreshPlugins();
-    openPluginSection(ID, 'home');
-    await settle();
-    const old = now();
     next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
     const work = installPluginFromFile();
     await settle();
-    // Switched off on the sheet: the new code would have it still.
-    await failing('setPermission', async () => {
+    await failing('install', async () => {
       answerPluginAsk(true, { toast: false });
       await work;
     });
-    await settle();
-    expect(old.dead).toBe(true);
-    expect(isolator.alive).toHaveLength(0);
     expect(plugins.error).toBe('the disk is full');
-    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
-    // Off with the host too, so a restart does not bring it back on.
-    expect(find(ID)).toMatchObject({ on: false, hash: 'h2' });
+    expect(find(ID)).toMatchObject({ hash: 'h1', approved: true });
+    expect(pluginById(ID)?.hash).toBe('h1');
   });
 
-  it('keeps a plugin off whose sheet’s switches the host could not take when it was switched on', async () => {
+  it('asks again, and starts nothing, when the host could not take the approval with the sheet’s switches', async () => {
     const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    // Given before, as files that changed since keep it; the sheet takes it back.
     disk = [record({ manifest: manifest({ permissions: asks }), on: false, approved: false })];
     await refreshPlugins();
     const work = setPluginEnabled(pluginById(ID) as PluginRecord, true);
     await settle();
     expect(plugins.ask?.kind).toBe('enable');
-    await failing('setPermission', async () => {
+    await failing('setEnabled', async () => {
       answerPluginAsk(true, { toast: false });
       await work;
     });
     await settle();
     expect(plugins.error).toBe('the disk is full');
-    expect(pluginById(ID)?.on).toBe(false);
-    expect(find(ID).on).toBe(false);
+    expect(find(ID)).toMatchObject({ on: false, approved: false });
+    expect(pluginById(ID)).toMatchObject({ on: false, approved: false });
     expect(isolator.alive).toHaveLength(0);
+    // The next switch shows the sheet again, and what it withholds is saved with the approval.
+    const again = setPluginEnabled(pluginById(ID) as PluginRecord, true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('enable');
+    answerPluginAsk(true, { toast: false });
+    await again;
+    expect(find(ID)).toMatchObject({ on: true, approved: true, refused: ['toast'] });
+    expect(pluginById(ID)?.refused).toEqual(['toast']);
   });
 
   it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
@@ -604,6 +617,52 @@ describe('a plugin link', () => {
     expect(issued).toBeNull();
     expect(forgotten).toEqual([]);
     fetch.mockRestore();
+  });
+
+  it('saves what the sheet withholds with the approval of the download, and nothing after it', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
+    const installed = vi.spyOn(host, 'installFetched');
+    const told = vi.spyOn(host, 'setPermission');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(true, { toast: false });
+    await work;
+    expect(installed).toHaveBeenCalledWith('t-link', 'h2', { toast: false });
+    expect(find(ID)).toMatchObject({ approved: true, on: false, refused: ['toast'] });
+    expect(pluginById(ID)?.refused).toEqual(['toast']);
+    expect(told).not.toHaveBeenCalled();
+    installed.mockRestore();
+    told.mockRestore();
+  });
+
+  it('leaves a new plugin unapproved when the host could not install the download', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
+    const told = vi.spyOn(host, 'setPermission');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    await failing('installFetched', async () => {
+      answerPluginAsk(true, { toast: false });
+      await settle();
+    });
+    if (plugins.ask?.kind === 'notice') answerPluginAsk(false);
+    await work;
+    expect(plugins.error).toBe('the disk is full');
+    expect(disk).toEqual([]);
+    expect(pluginById(ID)).toBeUndefined();
+    expect(told).not.toHaveBeenCalled();
+    expect(isolator.alive).toHaveLength(0);
+    told.mockRestore();
   });
 
   it('lets the download go when the installation stops before it is handed over', async () => {

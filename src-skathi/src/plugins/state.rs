@@ -165,21 +165,31 @@ impl State {
         self.plugins.get(id).filter(|r| r.enabled && !r.approved.is_empty())
     }
 
-    /// Records the viewer's approval of a package. A grant to an address stays only while the
-    /// package still says it asks for such addresses, and a yes to an optional permission while it is
-    /// still asked for.
-    pub fn approve(&mut self, manifest: &Manifest, hash: &str) {
+    /// Records the viewer's approval of a package, with the switches of the sheet they approved it on
+    /// (`choice`): one record, so no approval is ever saved without them. A grant to an address stays
+    /// only while the package still says it asks for such addresses, and a yes to an optional
+    /// permission while it is still asked for and the sheet did not take it back.
+    pub fn approve(&mut self, manifest: &Manifest, hash: &str, choice: &Choice) {
         let record = self.plugins.entry(manifest.id.clone()).or_default();
         record.approved = hash.to_string();
         record.hosts = manifest.hosts.clone();
         record.user_hosts = manifest.user_hosts;
-        record.permissions = manifest.permissions.iter().filter(|p| !p.optional || record.permissions.contains(&p.name)).map(|p| p.name).collect();
+        let held = |name: &Permission| !choice.refuse.contains(name) && (record.permissions.contains(name) || choice.give.contains(name));
+        record.permissions = manifest.permissions.iter().filter(|p| !p.optional || held(&p.name)).map(|p| p.name).collect();
         if !manifest.user_hosts {
             record.origins.clear();
             record.addresses.clear();
             record.pins.clear();
         }
     }
+}
+
+/// The switches of a consent sheet for the permissions the package marks optional: what it gives and
+/// what it withholds. What it does not name stays as it was; a required permission is not switched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub give: Vec<Permission>,
+    pub refuse: Vec<Permission>,
 }
 
 /// An address a viewer may grant, in one spelling: `http://host:port` or `https://host:port`, the
@@ -246,22 +256,37 @@ mod tests {
     fn an_optional_permission_is_the_viewers_to_give_and_stays_while_it_is_asked_for() {
         let mut state = State::default();
         let optional = r#"{"name":"net"},{"name":"secrets","optional":true}"#;
-        state.approve(&with(false, optional), "a");
+        state.approve(&with(false, optional), "a", &Choice::default());
         let record = state.plugins.get_mut("org.example.shelf").unwrap();
         assert!(record.may(Permission::Net) && !record.may(Permission::Secrets));
         record.permissions.push(Permission::Secrets);
-        state.approve(&with(false, optional), "b");
+        state.approve(&with(false, optional), "b", &Choice::default());
         assert!(state.plugins["org.example.shelf"].may(Permission::Secrets));
-        state.approve(&manifest(false), "c");
+        state.approve(&manifest(false), "c", &Choice::default());
         assert_eq!(state.plugins["org.example.shelf"].permissions, [Permission::Net]);
+    }
+
+    #[test]
+    fn the_sheet_the_approval_was_given_on_is_saved_with_it() {
+        let mut state = State::default();
+        let optional = r#"{"name":"net"},{"name":"secrets","optional":true},{"name":"toast","optional":true}"#;
+        let give = Choice { give: vec![Permission::Secrets, Permission::Net], refuse: vec![] };
+        state.approve(&with(false, optional), "a", &give);
+        assert_eq!(state.plugins["org.example.shelf"].permissions, [Permission::Net, Permission::Secrets]);
+        // Taken back on the next sheet, held before: gone in the same record as the approval.
+        let refuse = Choice { give: vec![Permission::Toast], refuse: vec![Permission::Secrets, Permission::Net] };
+        state.approve(&with(false, optional), "b", &refuse);
+        let record = &state.plugins["org.example.shelf"];
+        assert_eq!(record.approved, "b");
+        assert_eq!(record.permissions, [Permission::Net, Permission::Toast], "a required one is not refused");
     }
 
     #[test]
     fn a_record_reaches_nothing_without_the_permission() {
         let mut state = State::default();
-        state.approve(&with(false, r#"{"name":"net","optional":true}"#), "a");
+        state.approve(&with(false, r#"{"name":"net","optional":true}"#), "a", &Choice::default());
         assert!(state.plugins["org.example.shelf"].access().hosts.is_empty());
-        state.approve(&manifest(false), "b");
+        state.approve(&manifest(false), "b", &Choice::default());
         assert_eq!(state.plugins["org.example.shelf"].access().hosts.len(), 1);
     }
 
@@ -269,7 +294,7 @@ mod tests {
     fn a_plugin_acts_only_while_on_and_approved() {
         let mut state = State::default();
         assert!(state.active("org.example.shelf").is_none());
-        state.approve(&manifest(true), "abc");
+        state.approve(&manifest(true), "abc", &Choice::default());
         assert!(state.active("org.example.shelf").is_none(), "approved is not on");
         state.plugins.get_mut("org.example.shelf").unwrap().enabled = true;
         let record = state.active("org.example.shelf").unwrap();
@@ -281,11 +306,11 @@ mod tests {
     #[test]
     fn a_package_that_stops_asking_for_the_viewers_addresses_loses_them() {
         let mut state = State::default();
-        state.approve(&manifest(true), "a");
+        state.approve(&manifest(true), "a", &Choice::default());
         state.plugins.get_mut("org.example.shelf").unwrap().origins.push("http://192.168.1.20:8420".into());
-        state.approve(&manifest(true), "b");
+        state.approve(&manifest(true), "b", &Choice::default());
         assert_eq!(state.plugins["org.example.shelf"].origins.len(), 1);
-        state.approve(&manifest(false), "c");
+        state.approve(&manifest(false), "c", &Choice::default());
         assert!(state.plugins["org.example.shelf"].origins.is_empty());
     }
 
@@ -294,7 +319,7 @@ mod tests {
         let dir = super::super::package::tests::temp_dir("state");
         let file = dir.join("state.json");
         let mut state = State::default();
-        state.approve(&manifest(true), "abc");
+        state.approve(&manifest(true), "abc", &Choice::default());
         let record = state.plugins.get_mut("org.example.shelf").unwrap();
         record.level = Level::Process;
         record.source = Some(Source::File { name: "shelf.fpplugin".into() });

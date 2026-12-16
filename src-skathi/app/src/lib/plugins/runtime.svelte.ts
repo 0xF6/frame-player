@@ -28,7 +28,7 @@ import type { PluginLink } from '$lib/sync/link.svelte';
 import { cardOfIndex, type PluginCard } from './card';
 import { sayFailure, sayPluginError } from './failure';
 import { cleanLine } from './film';
-import { accessOf, choiceChanges, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
+import { accessOf, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
@@ -383,14 +383,15 @@ async function resume(id: string): Promise<void> {
 interface Offered {
   inspection: PluginInspection;
   downloaded?: Downloaded;
-  install(hash: string): Promise<unknown>;
+  /** By the hash shown, with the sheet's switches (`choice`) saved in the same change as the approval. */
+  install(hash: string, choice: Choice): Promise<unknown>;
   /** The viewer said no. */
   drop?(): Promise<void>;
 }
 
 /** The package looked at, the viewer asked, then installed. One that was on stays on, with its new files. */
 export function installPlugin(path: string): Promise<Installed> {
-  return installOffered(async (host) => ({ inspection: readInspection(await host.inspect(path)), install: (hash) => host.install(path, hash) }));
+  return installOffered(async (host) => ({ inspection: readInspection(await host.inspect(path)), install: (hash, choice) => host.install(path, hash, choice) }));
 }
 
 /** How an installation the viewer was asked about ended. */
@@ -420,7 +421,7 @@ export function installFromLink(link: PluginLink, card: PluginCard | null = null
         // The index's picture belongs on the sheet only of the files the index names.
         ...(card && fetched.catalog === true && card.id === inspection.manifest.id ? { from: { category: card.category, avatar: card.avatar } } : {}),
       },
-      install: (hash) => host.installFetched(fetched.ticket, hash),
+      install: (hash, choice) => host.installFetched(fetched.ticket, hash, choice),
       drop: () => host.forgetFetched(fetched.ticket),
     };
   });
@@ -456,12 +457,12 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
       try {
         // By the hash the viewer was shown: a file exchanged in between is another package.
         handed = true;
-        let installed = readRecord(await settled(offered.install(inspection.hash) as Promise<unknown>));
+        // The sheet's switches are saved with the approval, in the same change, whichever way the package
+        // came: the new files never hold what the sheet withheld.
+        let installed = readRecord(await settled(offered.install(inspection.hash, choice)));
         // The switch is kept by the host, but for a package in the place of a developer's folder.
-        if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash)));
-        // The page has it only with what the sheet gave, so nothing of it starts with less. A step that fails
-        // leaves the new files switched off (`chosenOrOff`): the old code is gone, and nothing is resumed.
-        put(await chosenOrOff(installed, choice));
+        if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
+        put(installed);
         ended = 'installed';
       } finally {
         const now = pluginById(id);
@@ -536,47 +537,10 @@ export function setPluginEnabled(record: PluginRecord, on: boolean): Promise<voi
       void stopPlugin(id);
       gestures.delete(id);
     }
-    const now = readRecord(await settled(seam.host?.setEnabled(id, on, record.hash)));
-    // Before the page has it as on, so that nothing of it starts with less than the sheet gave.
-    put(on ? await chosenOrOff(now, choice) : now);
+    // The sheet's switches go with the approval, in one change of the host's: a plugin is never approved, here
+    // or after a restart, with a permission the sheet withheld. Off takes no choice.
+    put(readRecord(await settled(seam.host?.setEnabled(id, on, record.hash, choice))));
   });
-}
-
-/**
- * The record with the consent sheet's switches of optional permissions in it, each told to the host as the
- * settings' switch tells it (`setPluginPermission`). The plugin was approved a moment before; nothing of it runs.
- */
-async function withChoice(record: PluginRecord, choice: Choice): Promise<PluginRecord> {
-  const id = record.manifest.id;
-  let refused = record.refused ?? [];
-  for (const [permission, on] of choiceChanges(record, choice)) {
-    await settled(seam.host?.setPermission(id, permission, on));
-    refused = [...refused.filter((p) => p !== permission), ...(on ? [] : [permission])];
-  }
-  const { refused: _, ...rest } = record;
-  return refused.length ? { ...rest, refused } : rest;
-}
-
-/**
- * `withChoice`, or the plugin switched off when the host could not take every switch of the sheet: it would
- * run with grants the viewer did not give. Off through the host, so the switch stays off after a restart.
- * The error is the viewer's to read all the same.
- */
-async function chosenOrOff(record: PluginRecord, choice: Choice): Promise<PluginRecord> {
-  try {
-    return await withChoice(record, choice);
-  } catch (e) {
-    const id = record.manifest.id;
-    // The host's list read after the failure has it on: off on the page before anything is awaited.
-    put({ ...(pluginById(id) ?? record), on: false });
-    try {
-      put(readRecord(await settled(seam.host?.setEnabled(id, false, record.hash))));
-    } catch {
-      // The host has it on still: the page keeps it off for this run, and the first error is the one shown.
-      put({ ...(pluginById(id) ?? record), on: false });
-    }
-    throw e;
-  }
 }
 
 /** Its film is on, or on its way to mpv. */

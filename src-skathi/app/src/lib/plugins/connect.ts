@@ -6,6 +6,7 @@ import {
   revokePluginOrigin, setPluginEnabled, setPluginLevel, setPluginPermission, type PluginFetched,
 } from '$host/plugins';
 
+import { choiceLists } from './grants';
 import { codeOf, recordOf } from './host-shape';
 import { connectPlugins, type FetchedPackage } from './seam';
 import { mountSurface } from './ui/mount';
@@ -35,8 +36,14 @@ export function connect(): void {
         // A package that is not installed has no source of its own yet: it is the file being looked at.
         return { manifest, locales, hash, from: path.split(/[/\\]/).at(-1), installed: installed && recordOf(installed) };
       },
-      install: async (path, hash) => recordOf(await installPlugin(path, hash)),
-      setEnabled: async (id, on, hash) => recordOf(await setPluginEnabled(id, on, hash)),
+      install: async (path, hash, choice) => {
+        const { give, refuse } = choiceLists(choice);
+        return recordOf(await installPlugin(path, hash, give, refuse));
+      },
+      setEnabled: async (id, on, hash, choice) => {
+        const { give, refuse } = choiceLists(choice);
+        return recordOf(await setPluginEnabled(id, on, hash, give, refuse));
+      },
       remove: removePlugin,
       source: async (id) => codeOf(await pluginCode(id)),
       grantOrigin: grantPluginOrigin,
@@ -54,7 +61,10 @@ export function connect(): void {
       fetchLink: async (url, hash) => fetchedOf(await fetchPluginLink(url, hash)),
       fetchCatalog: async (id) => fetchedOf(await fetchCatalogPlugin(id)),
       catalogCard,
-      installFetched: async (ticket, hash) => recordOf(await installFetchedPlugin(ticket, hash)),
+      installFetched: async (ticket, hash, choice) => {
+        const { give, refuse } = choiceLists(choice);
+        return recordOf(await installFetchedPlugin(ticket, hash, give, refuse));
+      },
       forgetFetched: forgetFetchedPlugin,
     },
     isolator: runs ? { create: createIsolate, supports: pluginLevelSupport } : null,

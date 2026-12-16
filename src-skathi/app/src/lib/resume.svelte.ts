@@ -29,7 +29,7 @@ import { command, setProperty } from '$host/mpv';
 import { formatTime } from './format';
 import { RESUME_OFFSET, hiddenByRules, positionsLoad } from './history.svelte';
 import { t } from './i18n.svelte';
-import type { Attempt } from './latest';
+import { isOrNarrows, type Attempt } from './latest';
 import { showOsd } from './osd.svelte';
 import { player } from './player.svelte';
 import { seek } from './seek.svelte';
@@ -106,7 +106,7 @@ export function resumeLoadFailed() {
  * becomes visible again.
  */
 export async function prepareResume(path: string, run: Attempt) {
-  if (pending?.id !== undefined && (pending.id !== sourceId(path) || pending.run !== run)) pending = null;
+  if (pending?.id !== undefined && (pending.id !== sourceId(path) || !(pending.run && isOrNarrows(run, pending.run)))) pending = null;
   primeResumeKnob(path);
   if (pending) pending.used = true;
   if (pending?.dur) holdKnob(pending.pos, pending.dur);

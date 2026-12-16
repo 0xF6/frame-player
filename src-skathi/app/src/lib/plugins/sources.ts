@@ -20,6 +20,7 @@
  * A leaf but for the hash: the history and the player's session both ask it.
  */
 import { markOf } from '../import-v1/forgotten';
+import type { Attempt } from '../latest';
 
 /** Where a film begins, decided before it is opened (`resume-decision.ts`). */
 export interface FilmStart {
@@ -247,16 +248,23 @@ export function groupOf(path: string | null | undefined): string | null {
 
 // ---- Opening one from its card ----
 
-let opener: ((ref: string) => Promise<void>) | null = null;
+/** How an opening by reference ended: handed to mpv, given way to a newer open, or refused and said on screen. */
+export type RefOpened = 'opened' | 'overtaken' | 'failed';
+type Opener = (ref: string, run?: Attempt) => Promise<RefOpened>;
+
+let opener: Opener | null = null;
 
 /** Who plays a reference again: `playback.svelte.ts`, which this leaf cannot import. */
-export function setPluginOpener(open: (ref: string) => Promise<void>): void {
+export function setPluginOpener(open: Opener): void {
   opener = open;
 }
 
-/** Plays the film a card's reference names, by asking its plugin. */
-export function openPluginRef(ref: string): Promise<void> {
-  return opener ? opener(ref) : Promise.resolve();
+/**
+ * Plays the film a card's reference names, by asking its plugin, which must be on and may refuse. `run`: an
+ * open already begun for it (undo's), which the plugin's film then belongs to.
+ */
+export function openPluginRef(ref: string, run?: Attempt): Promise<RefOpened> {
+  return opener ? opener(ref, run) : Promise.resolve('failed');
 }
 
 // ---- Which plugins are on: asked by the history, which cannot import the list itself ----

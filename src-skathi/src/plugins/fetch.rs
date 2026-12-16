@@ -34,7 +34,7 @@ use super::failure::{Failure, Kind};
 use super::gate::public_address;
 use super::package::{Package, MAX_ARCHIVE};
 use super::state::Source;
-use super::{index, Info, Store};
+use super::{index, Choice, Info, Store};
 
 /// A package is read to this size and no further (`package.rs`).
 pub const MAX_PACKAGE: u64 = MAX_ARCHIVE;
@@ -355,10 +355,11 @@ fn beyond_listed(failure: Failure, listed: Option<u64>) -> Failure {
     }
 }
 
-/// Installs the download `ticket` names, if it is still the package of the sheet (`hash`).
-pub fn install(store: &Store, ticket: &str, hash: &str) -> Result<Info, String> {
+/// Installs the download `ticket` names, if it is still the package of the sheet (`hash`), with that
+/// sheet's switches of optional permissions (`choice`) saved in the same change as the approval.
+pub fn install(store: &Store, ticket: &str, hash: &str, choice: &Choice) -> Result<Info, String> {
     let Some(found) = waiting().take_if(|w| w.ticket == ticket) else { return Err(Failure::new(Kind::Gone, "the download is gone: open the link again").into()) };
-    let done = store.install_fetched(&found.file, hash, found.source);
+    let done = store.install_fetched(&found.file, hash, choice, found.source);
     let _ = std::fs::remove_file(&found.file);
     done
 }
@@ -513,7 +514,7 @@ mod tests {
     fn a_ticket_installs_once() {
         let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
         let (store, dir) = super::super::tests::store("fetch-ticket");
-        assert_eq!(install(&store, "nothing", "0").unwrap_err(), Failure::new(Kind::Gone, "").wire());
+        assert_eq!(install(&store, "nothing", "0", &Choice::default()).unwrap_err(), Failure::new(Kind::Gone, "").wire());
         forget("nothing");
         // A download that waits, as `fetch_now` leaves one: installed by its ticket once, and gone after.
         std::fs::create_dir_all(&dir).unwrap();
@@ -521,11 +522,36 @@ mod tests {
         let hash = store.inspect(&file).unwrap().plugin.hash;
         let source = Source::Link { url: "https://plugins.example.com/staged.fpplugin".into() };
         *waiting() = Some(Waiting { ticket: "t1".into(), file: file.clone(), source });
-        let info = install(&store, "t1", &hash).unwrap();
+        let info = install(&store, "t1", &hash, &Choice::default()).unwrap();
         assert_eq!(info.id, "org.example.staged");
         assert!(!file.exists(), "the staged file goes with the installation");
-        assert_eq!(install(&store, "t1", &hash).unwrap_err(), Failure::new(Kind::Gone, "").wire());
+        assert_eq!(install(&store, "t1", &hash, &Choice::default()).unwrap_err(), Failure::new(Kind::Gone, "").wire());
         assert!(tickets().is_empty());
+    }
+
+    #[test]
+    fn a_staged_install_saves_the_sheets_refusal_with_the_approval() {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let (store, dir) = super::super::tests::store("fetch-choice");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "org.example.staged.choice";
+        let permissions = r#"[{"name":"storage"},{"name":"secrets","optional":true}]"#;
+        let file = super::super::tests::package_file(&dir, "choice.fpplugin", &super::super::tests::manifest(id, "[]", false, permissions), "1");
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+        let source = Source::Link { url: "https://plugins.example.com/choice.fpplugin".into() };
+        *waiting() = Some(Waiting { ticket: "t2".into(), file, source });
+        let refuse = Choice { give: vec![], refuse: vec![super::super::Permission::Secrets] };
+        let info = install(&store, "t2", &hash, &refuse).unwrap();
+        let secrets = |info: &Info| info.permissions.iter().find(|p| p.ask.name == super::super::Permission::Secrets).map(|p| p.granted);
+        assert!(info.approved && !info.enabled);
+        assert_eq!(secrets(&info), Some(false), "refused across the call");
+        // Saved in the one change that approved it: read back from the file, it is still refused.
+        let state = super::super::state::State::load(&store.state_file()).unwrap();
+        let record = &state.plugins[id];
+        assert_eq!(record.approved, hash);
+        assert!(record.may(super::super::Permission::Storage) && !record.may(super::super::Permission::Secrets));
+        assert_eq!(secrets(&store.list().unwrap()[0]), Some(false));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -538,7 +564,7 @@ mod tests {
             super::super::tests::package_file(&dir, &format!("{version}.fpplugin"), &manifest, "1")
         };
         let later = at("2.0.0");
-        store.install(&later, &store.inspect(&later).unwrap().plugin.hash).unwrap();
+        store.install(&later, &store.inspect(&later).unwrap().plugin.hash, &Choice::default()).unwrap();
         let older = at("1.0.0");
         let error = store.inspect(&older).unwrap_err();
         let package = Package::read(&older).unwrap();
