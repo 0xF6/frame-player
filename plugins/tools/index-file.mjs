@@ -23,15 +23,39 @@ export function indexOf(entries, sequence, generated) {
 }
 
 /**
- * The index's `sequence`: the committer time, in seconds, of the revision it was built from (`git log -1
- * --format=%ct`), so it follows the order revisions reached the site's branch and not the order builds
- * ran. A re-run of an older revision's build then signs an index the players that took a later one
- * refuse, rather than one that puts a withdrawn entry back. Without git (a local build, never signed)
- * it is the build's time; in CI that is an error, since a deploy is never signed with a build's time.
+ * Above every `sequence` an earlier build could have signed, when it was the revision's committer time
+ * in seconds (that reaches 2e9 in 2033): a player that took one of those still takes every index after.
  */
-export function sequenceOf(commitTime, { ci, now }) {
-  const seconds = Number(String(commitTime ?? '').trim());
-  if (commitTime != null && Number.isSafeInteger(seconds) && seconds > 0) return seconds;
-  if (ci) throw new Error("the catalog's index needs the commit's time, and git did not give it");
+export const SEQUENCE_FLOOR = 2_000_000_000;
+
+/**
+ * How many revisions the site's branch has had up to the one checked out, along first parents (`git
+ * rev-list --count --first-parent HEAD`), or null when git cannot say — no git, or a shallow checkout,
+ * whose count is only its own depth. `git` runs git with the given arguments and returns what it
+ * printed, or throws.
+ */
+export function revisionsOf(git) {
+  try {
+    if (git(['rev-parse', '--is-shallow-repository']).trim() !== 'false') return null;
+    return git(['rev-list', '--count', '--first-parent', 'HEAD']);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The index's `sequence`: `SEQUENCE_FLOOR` plus the revision's place on the site's branch
+ * (`revisionsOf`). Each revision that reaches the branch is the first parent of the next, so the next
+ * always counts one more — which a committer time does not promise: git lets a child carry an earlier
+ * time than its parent, and the player would refuse that index. A re-run of an older revision's build
+ * keeps that revision's lower count, so the players that took a later one refuse it rather than take
+ * an index that puts a withdrawn entry back: a rollback is a commit that reverts, never a re-run. This
+ * holds while the branch is never rewritten and the index is signed only from it. Without git (a local
+ * build, never signed) it is the build's time; in CI that is an error.
+ */
+export function sequenceOf(revisions, { ci, now }) {
+  const count = Number(String(revisions ?? '').trim());
+  if (revisions != null && Number.isSafeInteger(count) && count > 0) return SEQUENCE_FLOOR + count;
+  if (ci) throw new Error("the catalog's index needs the revision's place on its branch, and git did not give it (a shallow checkout cannot)");
   return Math.floor(now / 1000);
 }

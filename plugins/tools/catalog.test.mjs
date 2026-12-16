@@ -1,11 +1,15 @@
 // node --test plugins/tools/
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
-import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems, sequenceOf } from './catalog.mjs';
+import { SEQUENCE_FLOOR, cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, revisionsOf, schemaProblems, sequenceOf } from './catalog.mjs';
 import { compareVersions, issueFields, issueNames, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
@@ -294,12 +298,35 @@ test('the index lists every entry by id and keeps the repository’s own fields 
   assert.equal(JSON.parse(indexOf([], 1, 'x')).plugins.length, 0);
 });
 
-test("the index's sequence is its revision's time, not its build's", () => {
+test("the index's sequence is its revision's place on the branch, not its time and not its build's", () => {
+  // A child committed with an earlier committer time than its parent, which git allows.
+  const dir = mkdtempSync(join(tmpdir(), 'fp-sequence-'));
+  try {
+    const git = (args, date) => execFileSync('git', ['-C', dir, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@example.com', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@example.com', ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}) } });
+    git(['init', '-q']);
+    git(['commit', '-q', '--allow-empty', '-m', 'parent'], '@1700000000 +0000');
+    const parent = sequenceOf(revisionsOf((a) => git(a)), { ci: true, now: 0 });
+    git(['commit', '-q', '--allow-empty', '-m', 'child'], '@1699999000 +0000');
+    assert.ok(Number(git(['log', '-1', '--format=%ct'])) < 1700000000, 'the child is the earlier by its time');
+    const child = sequenceOf(revisionsOf((a) => git(a)), { ci: true, now: 0 });
+    assert.equal(child, parent + 1);
+    // Above every committer time the earlier scheme could have signed.
+    assert.ok(parent > 1700000000 && parent > Date.UTC(2032, 0) / 1000);
+    // A shallow checkout counts only its depth: no answer, which CI refuses.
+    const shallow = mkdtempSync(join(tmpdir(), 'fp-shallow-'));
+    try {
+      execFileSync('git', ['clone', '-q', '--depth', '1', `file://${dir}`, shallow], { stdio: 'ignore' });
+      assert.equal(revisionsOf((a) => execFileSync('git', ['-C', shallow, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })), null);
+    } finally {
+      rmSync(shallow, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   const now = Date.UTC(2026, 11, 16);
-  assert.equal(sequenceOf('1765843200\n', { ci: true, now }), 1765843200);
-  // An older revision built later keeps its own, lower, sequence.
-  assert.ok(sequenceOf('1765000000', { ci: true, now }) < now / 1000);
+  assert.equal(sequenceOf('5120\n', { ci: true, now }), SEQUENCE_FLOOR + 5120);
   // Without git: the build's time locally, and an error where the index is signed.
+  assert.equal(revisionsOf(() => { throw new Error('no git'); }), null);
   assert.equal(sequenceOf(null, { ci: false, now }), now / 1000);
-  for (const told of [null, '', 'fatal: not a git repository']) assert.throws(() => sequenceOf(told, { ci: true, now }), /commit's time/);
+  for (const told of [null, '', '0', 'fatal: not a git repository']) assert.throws(() => sequenceOf(told, { ci: true, now }), /place on its branch/);
 });
