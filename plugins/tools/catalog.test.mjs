@@ -131,6 +131,27 @@ test('a package is refused for what the player refuses in its list of files, and
   assert.doesNotThrow(() => readPackage(handZip([...all, ['notes.txt', Buffer.from('hi'), { flags: 1, crc: 0 }]])));
 });
 
+test('a package is refused for JSON the player refuses: a lone surrogate, bytes not UTF-8, a locale not of texts', () => {
+  const withFile = (name, text) => zip({ ...files, [name]: Buffer.from(text) });
+  // Written as escapes, so JSON.parse takes them; serde_json does not.
+  const lone = JSON.stringify(manifest).replace('"Example Author"', '"\\ud800x"');
+  assert.throws(() => readPackage(withFile('plugin.json', lone)), /plugin\.json has half of a surrogate pair/);
+  const loneKey = JSON.stringify(manifest).replace('"author"', '"\\udc00":"x","author"');
+  assert.throws(() => readPackage(withFile('plugin.json', loneKey)), /half of a surrogate pair/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"manifest.name":"\\udbff"}')), /locales\/ru\.json has half of a surrogate pair/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"\\ud800":"x"}')), /half of a surrogate pair/);
+  // Bytes that are not UTF-8: JavaScript would read U+FFFD, the player refuses.
+  assert.throws(() => readPackage(zip({ ...files, 'locales/ru.json': Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xff, 0x22, 0x7d]) })), /locales\/ru\.json is not UTF-8/);
+  // A locale that does not parse, or is not one flat table of texts.
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":')), /locales\/ru\.json is not JSON/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '{"a":{"b":"c"}}')), /not one flat table of texts/);
+  assert.throws(() => readPackage(withFile('locales/ru.json', '["a"]')), /not one flat table of texts/);
+  // A pair written as two escapes is one character, and an emoji as itself is fine.
+  const pair = JSON.stringify(manifest).replace('"Example Author"', '"\\ud83c\\udfac Author"');
+  assert.equal(readPackage(withFile('plugin.json', pair)).manifest.author, '🎬 Author');
+  assert.doesNotThrow(() => readPackage(withFile('locales/ru.json', '{"manifest.name":"Полка 🎬"}')));
+});
+
 test('an entry is held to its schema', () => {
   assert.deepEqual(entryProblems(entry(), 'org.example.shelf.json'), []);
   const bad = { ...entry(), category: 'anything', hash: 'b'.repeat(64), extra: 1, package: 'http://elsewhere.example.com/a.fpplugin' };

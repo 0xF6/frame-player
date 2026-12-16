@@ -220,10 +220,46 @@ export function readPackage(bytes) {
   for (const name of all.keys()) {
     if (!name.startsWith(root)) continue;
     const path = name.slice(root.length);
-    if (localeOf(path)) take(path, MAX_LOCALE);
+    if (localeOf(path)) {
+      const bytes = take(path, MAX_LOCALE);
+      // `package.rs` `parse_texts`: a locale the player cannot read refuses the whole package.
+      const words = playerJson(bytes, path);
+      if (!words || typeof words !== 'object' || Array.isArray(words) || Object.values(words).some((v) => typeof v !== 'string')) {
+        throw new Error(`${path} is not one flat table of texts`);
+      }
+    }
   }
-  const manifest = JSON.parse(manifestBytes.toString('utf8'));
+  const manifest = playerJson(manifestBytes, 'plugin.json');
   return { manifest, files, hash: `sha256:${contentHash(files)}` };
+}
+
+/**
+ * JSON as serde_json reads it into a `String`: UTF-8 bytes, and no escape that leaves half of a
+ * surrogate pair (`"\ud800"`). JavaScript takes both — invalid bytes become U+FFFD and a lone half
+ * stays a lone half that `cardOf` then drops — so without this the catalog would list a package the
+ * player refuses to install. A pair (an emoji written as two escapes) is one character and fine. Every
+ * key and value is held to it, including fields the player ignores: stricter there, never looser.
+ */
+function playerJson(bytes, path) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${path} is not UTF-8 text`);
+  }
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${path} is not JSON: ${e.message}`);
+  }
+  const lone = (v) => {
+    if (typeof v === 'string') return !v.isWellFormed();
+    if (v && typeof v === 'object') return Object.entries(v).some(([k, x]) => !k.isWellFormed() || lone(x));
+    return false;
+  };
+  if (lone(value)) throw new Error(`${path} has half of a surrogate pair, which the player refuses`);
+  return value;
 }
 
 export function contentHash(files) {
@@ -287,7 +323,7 @@ export function cardOf(manifest, files = {}) {
       const words = JSON.parse(Buffer.from(bytes).toString('utf8'));
       if (words && typeof words === 'object' && !Array.isArray(words)) locales[lang] = words;
     } catch {
-      // A locale that does not parse is the player's to refuse; here it has no words.
+      // `readPackage` refuses a locale that does not parse, as the player does; here it has no words.
     }
   }
   const own = (o, k) => (o && typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k) && typeof o[k] === 'string' ? o[k] : undefined);
