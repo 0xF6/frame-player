@@ -12,6 +12,8 @@ export class FakeIsolate implements IsolateLike {
   code = '';
   calls: [string, unknown[]][] = [];
   dead = false;
+  /** Its exit has come: until then it holds its place in the engine, even when it no longer takes calls. */
+  gone = false;
   /** Its thread spins: nothing asked of it is answered, or (`refuses`) the isolator takes it for ended and says nothing of it. */
   spins: boolean | 'refuses' = false;
   #exit!: (exit: IsolateExit) => void;
@@ -58,8 +60,12 @@ export class FakeIsolate implements IsolateLike {
     if (this.dead) return;
     this.dead = true;
     this.#die(Object.assign(new Error(`isolate ended: ${exit.reason}`), { code: exit.reason }));
-    if (this.exitDelay) setTimeout(() => this.#exit(exit), this.exitDelay);
-    else this.#exit(exit);
+    const exited = () => {
+      this.gone = true;
+      this.#exit(exit);
+    };
+    if (this.exitDelay) setTimeout(exited, this.exitDelay);
+    else exited();
   }
 
   terminate(): Promise<IsolateExit> {
@@ -75,7 +81,7 @@ export class FakeIsolator implements IsolatorLike {
   exitDelay = 0;
   refuse: Error | null = null;
   available = true;
-  /** The most that ran at once, counted as each is made. */
+  /** The most that held a place at once (made and not exited yet), counted as each is made. */
   most = 0;
 
   constructor(public plugin: () => FakePlugin = () => ({ fpStart: () => ({}) })) {}
@@ -89,7 +95,7 @@ export class FakeIsolator implements IsolatorLike {
     if (this.refuse) throw this.refuse;
     const isolate = new FakeIsolate(options, this.plugin(), this.exitDelay);
     this.made.push(isolate);
-    this.most = Math.max(this.most, this.alive.length);
+    this.most = Math.max(this.most, this.made.filter((i) => !i.gone).length);
     return isolate;
   }
 

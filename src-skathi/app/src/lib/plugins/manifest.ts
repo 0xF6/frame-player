@@ -60,8 +60,10 @@ export function readHost(raw: unknown, dev = false): string {
 
 function readPermissions(raw: unknown): PermissionEntry[] {
   if (!Array.isArray(raw)) return fail('permissions is a list');
+  // Refused whole rather than read in part: a required permission past the cut would go unchecked.
+  if (raw.length > 64) return fail('it lists more than 64 permissions');
   const out: PermissionEntry[] = [];
-  for (const entry of raw.slice(0, 64)) {
+  for (const entry of raw) {
     const e = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : fail('a permission is { name, reason }');
     const name = e.name as Permission;
     if (!PERMISSIONS.includes(name)) {

@@ -7,6 +7,7 @@
  */
 
 import { tick } from 'svelte';
+import { deferWhileResizing, forgetDeferred } from '../chrome.svelte';
 
 /** What only the viewer does to a box that scrolls. Its scrollbar is pressed like the rest of it. */
 const BY_HAND = ['wheel', 'pointerdown', 'keydown'] as const;
@@ -24,7 +25,8 @@ export function keepScroll(box: HTMLElement, page: HTMLElement, back: number): (
     pending = false;
   };
   const reach = () => {
-    if (!pending) return;
+    // A box is not read while the window is resized by hand: once, at the release.
+    if (!pending || deferWhileResizing(reach)) return;
     box.scrollTop = back;
     if (box.scrollTop >= back - 1) pending = false;
   };
@@ -35,6 +37,7 @@ export function keepScroll(box: HTMLElement, page: HTMLElement, back: number): (
   for (const name of BY_HAND) box.addEventListener(name, byHand, { passive: true });
   return () => {
     pending = false;
+    forgetDeferred(reach);
     grown.disconnect();
     box.removeEventListener('scroll', note);
     for (const name of BY_HAND) box.removeEventListener(name, byHand);

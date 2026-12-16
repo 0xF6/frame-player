@@ -152,7 +152,8 @@ function leave(quitting = false): void {
   // Left before it was said to have started: said now, so that the plugin never hears of an end without a beginning.
   sayStarted();
   playing = null;
-  stopWatchingStart();
+  // A newer film's own wait (armed when its load was handed over, before mpv says it loaded) is not this one's.
+  if (startWatch?.source === source) stopWatchingStart();
   // The time is for all of it: a plugin that is starting again is waited for no longer than one that runs.
   const told = quitting ? Promise.race([send(source, 'stopped', LAST_WORD_MS), sleep(LAST_WORD_MS)]) : send(source, 'stopped');
   const done = Promise.all([blankLog(source), told]).then(() => {

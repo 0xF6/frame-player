@@ -28,6 +28,14 @@ export class LinkLimit {
     return true;
   }
 
+  /**
+   * Its first question is on screen now: the minute counts from here, not from the lookup before it (a
+   * catalog's card can take its time), so no three questions are ever put within one minute.
+   */
+  shown(): void {
+    if (this.open && this.asked.length) this.asked[this.asked.length - 1] = this.now();
+  }
+
   /** The link's questions are over; `declined`: the viewer said no to one of them. */
   done(declined: boolean): void {
     this.open = false;

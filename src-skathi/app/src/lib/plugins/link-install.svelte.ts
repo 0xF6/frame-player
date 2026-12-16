@@ -93,10 +93,12 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
         }
         if (failure !== null) {
           declined = false;
+          limit.shown();
           await tellAboutLink(failure);
           return;
         }
       }
+      if (round === 1) limit.shown();
       if (!(await askAboutLink(link, card))) return;
       linkInstall.fetching = link.kind === 'catalog' ? '' : hostOf(link.url);
       const ended = await installFromLink(link, card);
