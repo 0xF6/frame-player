@@ -11,11 +11,13 @@
  * hook — see the `$effect` rule in docs/rules/frontend.md.
  */
 
+import { demoGivesWay, demoTaken } from './demo.svelte';
 import { demoFileLoaded, demoLoadFailed, yieldToFile } from './onboarding.svelte';
-import { mainWindow, ProgressBarStatus, windowPictureCovered } from '$host/window';
+import { mainWindow, ProgressBarStatus, windowPictureCovered, windowPictureWash } from '$host/window';
 import { getProperty, setProperty } from '$host/mpv';
 import { WHITE } from './accent';
 import { START_BASE } from './appearance';
+import { audioGround, audioScreen } from './audio-screen.svelte';
 import { appearance } from './appearance.svelte';
 import { fsPicture } from '$host/fullscreen';
 import { accent } from './accent.svelte';
@@ -54,7 +56,7 @@ import {
   type PlayerHooks,
 } from './player.svelte';
 import { dropPosters, forgetFolder, loadPlaylist, queueFolder } from './playlist.svelte';
-import { applyResume, prepareResume } from './resume.svelte';
+import { applyResume, prepareResume, resumeLoadFailed } from './resume.svelte';
 import { resetSeekProbe, seek } from './seek.svelte';
 import { backBufferFor, parseTorrentUrl } from './source';
 import { armVideoReady, enterStartScreen, startGround, startScreen } from './start-screen.svelte';
@@ -63,7 +65,9 @@ import { cancelStep, schedulePrewarm, step, USE_STEP_ENGINE } from './step-engin
 import { syncNoteFileLoaded, syncNoteLoadFailed, syncNoteLoadStarting, syncNotePlaybackRestart } from './sync/apply.svelte';
 import { noteFileOpened, notePlaying } from './skip-detect.svelte';
 import { maybeStartThumbs } from './thumbs.svelte';
+import { WASH_W, washOver } from './wash';
 import { playlistReordered, slideTitle, title } from './title.svelte';
+import { noteFilmFailed, noteFilmLeaving, noteFilmOpened, noteFilmUp, noteSeekLanded } from './undo-log';
 import { upNextFileLoaded } from './up-next';
 import { attachTorrentSubtitles, releaseTorrent, torrent } from './torrent.svelte';
 import { applyTiming, restoreTrackChoice } from './tracks.svelte';
@@ -108,7 +112,10 @@ function releaseUnlessReplaced(hash: string) {
 
 /// What `initPlayer` is handed: the page's side of every mpv event.
 export const playerHooks: PlayerHooks = {
-  beforeLoad: async (path) => {
+  beforeLoad: async (path, run) => {
+    // First: the lines below let go of the queue and end the cast it reads.
+    noteFilmLeaving(run);
+    demoGivesWay();
     // Whatever opens now replaces mpv's playlist: the queued folder's look
     // must not write into the new one (`filesOpened` watches again for one file).
     forgetFolder();
@@ -119,6 +126,8 @@ export const playerHooks: PlayerHooks = {
     // episode on purpose and hands it over (`castFollowing`).
     if (cast.active && !castFollowing()) {
       await endCast({ osd: t('cast.stopped'), resumeLocal: false });
+      // The television takes its time, and the place and the rest below may be a newer open's by now.
+      if (run.stale) return;
     }
     cancelStep();
     fileOpening();
@@ -134,10 +143,11 @@ export const playerHooks: PlayerHooks = {
     // rather than in turn.
     // The external-track folders join them: `sub-file-paths` and
     // `audio-file-paths` are read when the file opens, like `start`.
-    await Promise.all([prepareResume(path), raiseCurtain(), pointAtExternalTracks(path)]);
+    await Promise.all([prepareResume(path, run), raiseCurtain(), pointAtExternalTracks(path)]);
   },
   property: onPlayerProperty,
   fileLoaded: onFileLoaded,
+  handingOver: noteFilmOpened,
   // Opening ONE file queues the rest of its folder; opening several is an
   // explicit selection and is left exactly as it was given.
   filesOpened: (videos) => {
@@ -157,6 +167,8 @@ export const playerHooks: PlayerHooks = {
     const backToRoom = syncNoteLoadFailed(opening.attempting);
     // A plugin's film that never loaded is over for its plugin too.
     pluginLoadFailed();
+    noteFilmFailed();
+    resumeLoadFailed();
     fileOpenFailed();
     if (!demoLoadFailed()) reportLoadFailure(backToRoom ?? undefined);
   },
@@ -164,6 +176,7 @@ export const playerHooks: PlayerHooks = {
   playbackRestart: () => {
     armVideoReady();
     noteLanding();
+    noteSeekLanded();
     notePlaying();
     // Frames are being produced, which is the one thing the curtain is
     // waiting to hear and the picture's own properties may not say: a
@@ -315,12 +328,25 @@ async function checkReorder(pos: number, path: string | null) {
 }
 
 function onFileLoaded() {
+  player.fileLoads++;
   noteFileOpened();
   pluginFileLoaded();
   upNextFileLoaded();
-  demoFileLoaded();
+  // The demo's own load, landing while a file of the viewer's is being opened, is not that file's
+  // arrival: the attempt stands, or its failure would have no name, and so does the position mpv was
+  // told to start it at.
+  const unsure = demoTaken();
+  void demoFileLoaded().then((demos) => {
+    if (!unsure || demos) return;
+    noteFilmUp();
+    noteOpened();
+    applyResume();
+  });
   curtainFileLoaded();
-  noteOpened();
+  if (!unsure) {
+    noteFilmUp();
+    noteOpened();
+  }
   resetZoom(true);
   // Rotation and aspect are global mpv options: a phone clip turned upright
   // would still be turned for the next episode. Loop points and track delays
@@ -342,7 +368,7 @@ function onFileLoaded() {
   resolveTitleIfMissing();
   // Releases the knob, clears mpv's sticky `start`, and seeks only if the
   // load did not already begin at the resume point.
-  applyResume();
+  if (!unsure) applyResume();
   // Last, and deliberately: it reads the title and the duration, which are
   // what the room shows, and both are worth more once the rest has run.
   void syncNoteFileLoaded();
@@ -411,17 +437,22 @@ export function initCastFollow() {
   // that frame (start-screen.svelte.ts `startGround`). Windows is told, for its transition, that there is no
   // picture (`fsPicture`), and takes the colour (`ground`) to cover the window while the page catches up with
   // the one-step change; it ignores the casting screen's call, the page's ground being enough there.
+  // A song is covered as the start screen is, in its screen's own ground: the cover's blur where the host can
+  // draw one (macOS, `windowPictureWash`), its mean colour on Windows, where the cover stands for a few frames.
   $effect(() => {
     const colors = accent.colors;
-    const ground = !cast.remote && startGround();
+    const song = !cast.remote && audioGround();
+    const ground = song || (!cast.remote && startGround());
     fsPicture.none = ground;
     // No `data-theme` without the panel bar: the root's base, the glass theme's.
     const theme = appearance.host.panel ? appearance.look.theme : 'glass';
+    const wash = washOver(START_BASE[theme], song ? audioScreen.wash : null);
+    void windowPictureWash({ width: WASH_W, pixels: wash.pixels }).catch(() => {});
     void windowPictureCovered({
       on: cast.remote || ground,
       glow: colors.fill,
       strength: colors === WHITE ? CAST_GLOW.white : CAST_GLOW.color,
-      ground: ground ? START_BASE[theme] : '',
+      ground: ground ? wash.mean : '',
     }).catch(() => {});
   });
 }

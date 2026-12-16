@@ -7,7 +7,7 @@
   /// Svelte scopes a selector to the component that wrote it, so neither could
   /// have reached this element from there; they arrive as props and are written
   /// on the bar itself.
-  import type { Snippet } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import AppMark from './AppMark.svelte';
   import Parts from './Parts.svelte';
   import { APP_NAME } from '$lib/app-name';
@@ -15,7 +15,8 @@
   import { borderHeight } from '$lib/dom';
   import { hdrPicture } from '$lib/hdr-picture.svelte';
   import { t } from '$lib/i18n.svelte';
-  import { chipPulse } from '$lib/loop';
+  import { chipPulse, reducedMotion } from '$lib/loop';
+  import { markMorph, type MarkShape } from '$lib/mark-home';
   import { withKey } from '$lib/keys.svelte';
   import { faded } from '$lib/faded.svelte';
   import { IS_MAC } from '$lib/platform';
@@ -174,6 +175,17 @@
     return e.me ? t('sync.ev_host_you') : t('sync.ev_host', { name });
   }
 
+  /// The mark under the pointer turns into a house (mark-home.ts). Held here and not in the mark: going
+  /// to the start screen takes the button away, and the mark left in its place turns back from there.
+  let overHome = $state(false);
+  let markShape = $state.raw<MarkShape | null>(null);
+  const mark = markMorph((shape) => (markShape = shape), reducedMotion);
+  onDestroy(mark.stop);
+  $effect(() => {
+    // A bar that went, or a button that did, is not sure to be told the pointer left it.
+    if (idle || !player.hasFile) overHome = false;
+    mark.to(overHome);
+  });
 </script>
 
 {#snippet brandMark()}
@@ -185,6 +197,9 @@
       class="home"
       data-tip={withKey(t('ctx.back_to_start'), 'back_to_start')}
       aria-label={t('ctx.back_to_start')}
+      onpointerenter={() => (overHome = true)}
+      onpointermove={() => (overHome = true)}
+      onpointerleave={() => (overHome = false)}
       onclick={() => void backToStart()}
     >{@render brandGlyphs()}</button>
   {:else}
@@ -193,7 +208,7 @@
 {/snippet}
 
 {#snippet brandGlyphs()}
-  <AppMark class="logo" bright />
+  <AppMark class="logo" bright shape={markShape} />
   <span class="appname">{APP_NAME}</span>
 {/snippet}
 
@@ -247,12 +262,12 @@
   {#if updateAvail}
     <button
       class="updbtn"
-      data-tip={updatePct === null ? updateTip : undefined}
+      data-tip={updateTip}
       data-tip-below
       class:progressing={updatePct !== null}
       style="--pct: {updatePct ?? 0}%"
       onclick={onInstallUpdate}
-      disabled={updatePct !== null}
+      aria-disabled={updatePct !== null}
     >
       {updatePreparing
         ? t('bar.update_preparing')
@@ -269,21 +284,21 @@
   {#if !IS_MAC}
     <div class="winbtns">
       <!-- The minimise line on a whole pixel row (5 to 6) at 100 %: at y=5 it straddled two rows at half
-           strength, 2:1 over a white picture with its outline bleeding into both. -->
+           strength, 2:1 over a white picture. -->
       <button class="winbtn" data-tip={t('bar.minimize')} aria-label={t('bar.minimize')} onclick={onMinimize}>
-        <svg viewBox="0 0 10 10"><path class="halo" d="M0 5.5h10"/><path stroke="currentColor" d="M0 5.5h10"/></svg>
+        <svg viewBox="0 0 10 10"><path stroke="currentColor" d="M0 5.5h10"/></svg>
       </button>
       {#if fullscreen}
         <button class="winbtn fsx" data-tip={t('bar.fullscreen_exit_esc')} aria-label={t('bar.fullscreen_exit_esc')} onclick={() => onExitFullscreen()}>
-          <svg viewBox="0 0 24 24"><path class="halo" d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/><path fill="currentColor" d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
         </button>
       {:else}
         <button class="winbtn fsx" data-tip={withKey(t('bar.fullscreen'), 'fullscreen')} aria-label={t('bar.fullscreen')} onclick={() => onToggleFullscreen()}>
-          <svg viewBox="0 0 24 24"><path class="halo" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/><path fill="currentColor" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+          <svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
         </button>
       {/if}
       <button class="winbtn close" data-tip={t('bar.close')} aria-label={t('bar.close')} onclick={onClose}>
-        <svg viewBox="0 0 10 10"><path class="halo" d="M0 0l10 10M10 0L0 10"/><path stroke="currentColor" d="M0 0l10 10M10 0L0 10"/></svg>
+        <svg viewBox="0 0 10 10"><path stroke="currentColor" d="M0 0l10 10M10 0L0 10"/></svg>
       </button>
     </div>
   {/if}
@@ -614,6 +629,7 @@
     background: none;
     color: inherit;
     pointer-events: auto;
+    cursor: pointer;
   }
 
   .brand .home:hover .appname {
@@ -1018,11 +1034,14 @@
     white-space: nowrap;
   }
 
-  .updbtn:hover:not(:disabled) {
+  /* While it downloads the badge is not a button yet, but it stays one the pointer can rest on:
+     `aria-disabled` rather than `disabled`, which would also take the notes' tooltip away (a
+     disabled control gets no pointer events). A press then does nothing (`installUpdate`). */
+  .updbtn:hover:not([aria-disabled='true']) {
     background: var(--accent-hover);
   }
 
-  .updbtn:disabled {
+  .updbtn[aria-disabled='true'] {
     opacity: 0.75;
     cursor: default;
   }
@@ -1035,38 +1054,17 @@
     place-items: center;
     background: transparent;
     border: none;
-    color: #d6d6de;
+    /* White, and nothing around the glyph: the top shade is 0.6 black here, which leaves white at 5.7:1
+       over a white picture. A dark outline of the glyph's own read as a grey, dirty edge. */
+    color: #fff;
     padding: 0;
   }
 
   .winbtn svg {
     width: 10px;
     height: 10px;
-    /* The halo reaches past the glyph's box (the cross's ends are its corners). */
+    /* The cross's ends are the corners of its box, and their caps reach past it. */
     overflow: visible;
-  }
-
-  /* The glyph's own dark outline, drawn under it: the glyphs sit directly over the frame, and the top
-     shade alone leaves the thin light lines at about 2:1 over a white picture (it is 0.4 to 0.57 black
-     where they are, and lighter towards its tail for the title's sake). It used to be the logo's
-     `drop-shadow`, which Skathi does not draw on these: nothing at all was measured around them. A ring
-     about a pixel wide darkens nothing beyond it, so the top of a dark picture keeps its shade. */
-  .winbtn .halo {
-    fill: none;
-    stroke: rgba(0, 0, 0, 0.62);
-    stroke-width: 3;
-    stroke-linejoin: round;
-  }
-
-  .winbtn.fsx .halo {
-    stroke-width: 3.4;
-  }
-
-  /* On hover the button gets a background of its own, which provides the
-     contrast — an outline on top of it only muddies the glyph (especially on the
-     red close button). */
-  .winbtn:hover .halo {
-    stroke: transparent;
   }
 
   /* The enter/exit fullscreen glyphs fill ~60% of their viewBox — compensate
@@ -1078,12 +1076,10 @@
 
   .winbtn:hover {
     background: rgba(255, 255, 255, 0.12);
-    color: #fff;
   }
 
   .winbtn.close:hover {
     background: #c42b1c;
-    color: #fff;
   }
 
   /* Mini: a 420px window is mostly picture, so the chrome has to earn its

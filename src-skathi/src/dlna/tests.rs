@@ -84,6 +84,12 @@ async fn a_session_serves_the_file_and_is_controlled() {
     state_is(&service, &cast, "playing").await;
     control(&service, "volume".into(), Some(0.5)).await.unwrap();
     assert!(tv.actions().contains(&"SetVolume 50".to_string()));
+    // The mute the renderer took is what the status says, so the next press unmutes.
+    assert!(!status(&service, &cast).muted);
+    control(&service, "mute".into(), Some(1.0)).await.unwrap();
+    assert!(status(&service, &cast).muted);
+    control(&service, "mute".into(), Some(0.0)).await.unwrap();
+    assert!(!status(&service, &cast).muted);
     assert!(control(&service, "rewind".into(), None).await.is_err());
 
     // The end: the renderer is stopped and the server is gone with its token.
@@ -335,7 +341,7 @@ async fn the_growing_stream_follows_the_encoder_to_its_end() {
     let conversion = convert::by_hand(&cast);
     let path = conversion.info.path.clone();
     append(&path, &full[..5000]);
-    let url = crate::cast::serve_conversion(&cast, loopback, conversion.clone(), "video/mp2t").await.unwrap();
+    let url = crate::cast::serve_conversion(&cast, loopback, conversion.clone(), "video/mp2t", || true).await.unwrap();
 
     // What exists, and no length yet.
     let (status, range, body) = ranged(&client, &url, 1000).await;
@@ -400,8 +406,8 @@ async fn the_growing_stream_follows_the_encoder_to_its_end() {
     let stale = conversion;
     let conversion = convert::by_hand(&cast);
     append(&conversion.info.path, &full[..5000]);
-    assert_eq!(crate::cast::serve_conversion(&cast, loopback, stale, "video/mp2t").await.unwrap_err(), "canceled");
-    let url = crate::cast::serve_conversion(&cast, loopback, conversion.clone(), "video/mp2t").await.unwrap();
+    assert_eq!(crate::cast::serve_conversion(&cast, loopback, stale, "video/mp2t", || true).await.unwrap_err(), "canceled");
+    let url = crate::cast::serve_conversion(&cast, loopback, conversion.clone(), "video/mp2t", || true).await.unwrap();
     let res = client.get(&url).send().await.unwrap();
     assert_eq!(res.status().as_u16(), 200);
     let mut stream = res.bytes_stream();
@@ -603,5 +609,157 @@ async fn a_disconnect_ends_a_load_still_retrying_play() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let commands: Vec<String> = tv.actions().into_iter().filter(|a| ["Stop", "SetAVTransportURI", "Play"].contains(&a.as_str())).collect();
     assert_eq!(commands, ["Stop", "SetAVTransportURI", "Play", "Stop"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ERROR_OCCURRED` is a failed load whatever state it comes with: after a `TRANSITIONING` while
+/// `Play` is refused, the load is refused; in the same breath as `PLAYING`, the poll says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renderer_that_gives_up_fails_the_load() {
+    let dir = scratch("dlna-gives-up");
+    let film = dir.join("film.mp4");
+    blob(&film, 1000);
+    let cast = CastService::with_cache(dir.join("cache"));
+
+    let refusing = fake::start(Habits { play_refusals: 5, gives_up: true, ..Default::default() }).await;
+    let service = Arc::new(DlnaService::default());
+    connect(&service, refusing.device()).unwrap();
+    let err = load(&service, &cast, film.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap_err();
+    assert!(err.starts_with("refused:play:video/mp4:"), "{err}");
+    assert_eq!(status(&service, &cast).error.as_deref(), Some("load_failed"));
+    disconnect(&service, &cast).await.unwrap();
+
+    let playing = fake::start(Habits { gives_up: true, ..Default::default() }).await;
+    let service = Arc::new(DlnaService::default());
+    connect(&service, playing.device()).unwrap();
+    load(&service, &cast, film.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, &cast, "error").await;
+    assert_eq!(status(&service, &cast).error.as_deref(), Some("load_failed"));
+    disconnect(&service, &cast).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The next film on the same session starts clean: nothing of the last one's paused seek, held
+/// state or length; the renderer's seek unit stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_load_forgets_the_first_film() {
+    let dir = scratch("dlna-second-load");
+    let (first, second) = (dir.join("first.mp4"), dir.join("second.mp4"));
+    blob(&first, 1000);
+    blob(&second, 1000);
+    let tv = fake::start(Habits::default()).await;
+    let (service, cast) = (Arc::new(DlnaService::default()), CastService::with_cache(dir.join("cache")));
+    connect(&service, tv.device()).unwrap();
+    load(&service, &cast, first.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, &cast, "playing").await;
+    let state = service.inner.lock().unwrap().session.as_ref().unwrap().state.clone();
+    {
+        let mut s = state.lock().unwrap();
+        s.duration = 5400.0;
+        s.seek_target = Some((3000.0, std::time::Instant::now() + Duration::from_secs(120)));
+        s.settle_until = Some(std::time::Instant::now() + Duration::from_secs(120));
+        s.seek_unit = Some("ABS_TIME");
+        assert!(s.saw_playing);
+    }
+    load(&service, &cast, second.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    {
+        let s = state.lock().unwrap();
+        // `saw_playing` is not asked here: the poll may already have seen the second film play.
+        assert!(s.seek_target.is_none() && s.settle_until.is_none());
+        assert_eq!(s.duration, 0.0);
+        assert_eq!(s.seek_unit, Some("ABS_TIME"));
+    }
+    disconnect(&service, &cast).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A paused seek the renderer refused holds nothing: the next report puts the knob back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_paused_seek_is_not_held() {
+    let dir = scratch("dlna-refused-seek");
+    let film = dir.join("film.mp4");
+    blob(&film, 1000);
+    let tv = fake::start(Habits { no_seek: true, ..Default::default() }).await;
+    let (service, cast) = (Arc::new(DlnaService::default()), CastService::with_cache(dir.join("cache")));
+    connect(&service, tv.device()).unwrap();
+    load(&service, &cast, film.to_string_lossy().into_owned(), 0.0, None, false, None).await.unwrap();
+    state_is(&service, &cast, "playing").await;
+    control(&service, "pause".into(), None).await.unwrap();
+    assert!(control(&service, "seek".into(), Some(50.0)).await.is_err());
+    let state = service.inner.lock().unwrap().session.as_ref().unwrap().state.clone();
+    assert!(state.lock().unwrap().seek_target.is_none());
+    wait_for("the renderer's position", 5, || status(&service, &cast).time < 1.0).await;
+    disconnect(&service, &cast).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The viewer's own subtitle is sent as it is and never deleted, whatever its folder is called.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_viewers_subtitle_outlives_the_session() {
+    let dir = scratch("dlna-own-subtitle");
+    let film = dir.join("film.mp4");
+    blob(&film, 1000);
+    let subs = dir.join(crate::cast::CAPTION_DIR);
+    std::fs::create_dir_all(&subs).unwrap();
+    let sub = subs.join("film.srt");
+    std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nHello\n").unwrap();
+    let tv = fake::start(Habits::default()).await;
+    let (service, cast) = (Arc::new(DlnaService::default()), CastService::with_cache(dir.join("cache")));
+    connect(&service, tv.device()).unwrap();
+    load(&service, &cast, film.to_string_lossy().into_owned(), 0.0, None, false, Some(sub.to_string_lossy().into_owned()))
+        .await
+        .unwrap();
+    assert_eq!(tv.log.lock().unwrap().captions[0].status, 200);
+    disconnect(&service, &cast).await.unwrap();
+    assert!(sub.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DLNA's loads overlap: a load the page has overtaken still finishes its subtitle after a newer
+/// load registered its film and its converted copy. Neither the stale load's clearing of the
+/// copies' folder (it sends no copy) nor its refused attach (it converted the same subtitle, so
+/// its copy is the newer one's file) may take the copy the current registration serves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_load_leaves_the_newer_loads_subtitle() {
+    if crate::cast::ffmpeg_bin().is_none() {
+        eprintln!("no ffmpeg: skipped");
+        return;
+    }
+    let dir = scratch("dlna-stale-caption");
+    let (old_film, new_film) = (dir.join("old.mp4"), dir.join("new.mp4"));
+    blob(&old_film, 1000);
+    blob(&new_film, 1000);
+    let ass = dir.join("film.ass");
+    std::fs::write(
+        &ass,
+        "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n\
+         [Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,Hello\n",
+    )
+    .unwrap();
+    let cast = CastService::with_cache(dir.join("cache"));
+    let here: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let old = crate::cast::serve_one_file(&cast, here, &old_film, false, None).await.unwrap();
+    let new = crate::cast::serve_one_file(&cast, here, &new_film, false, None).await.unwrap();
+
+    // The newer load converts the subtitle and serves the copy beside its film.
+    assert!(caption::attach_subtitle(&cast, Some(ass.to_string_lossy().into_owned()), &new).await.is_some());
+    let copies = |d: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(d).map(|e| e.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    let subs = dir.join("cache").join(crate::cast::CAPTION_DIR);
+    let served = copies(&subs);
+    assert_eq!(served.len(), 1);
+
+    // The stale load with the same subtitle: refused, and the shared copy stays.
+    assert!(caption::attach_subtitle(&cast, Some(ass.to_string_lossy().into_owned()), &old).await.is_none());
+    assert!(served[0].is_file(), "a refused load deleted the copy the newer one serves");
+
+    // The stale load with no subtitle: a leftover goes, the served copy stays.
+    let leftover = subs.join("0000000000000000.srt");
+    std::fs::write(&leftover, "1\n").unwrap();
+    assert!(caption::attach_subtitle(&cast, None, &old).await.is_none());
+    assert!(!leftover.exists());
+    assert!(served[0].is_file(), "a load that sent no copy emptied the folder");
+    crate::cast::disconnect(&cast);
     let _ = std::fs::remove_dir_all(&dir);
 }

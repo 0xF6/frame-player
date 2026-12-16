@@ -3,6 +3,7 @@
 import type { ConvertInfo } from '$host/cast';
 
 import { conversionText } from './conversion';
+import { soundText } from './sound';
 import { cast, session, type CastStatusMsg, type CastVerdict, type TvDevice, type Transport } from './state.svelte';
 
 /**
@@ -61,6 +62,7 @@ function deviceCapabilities(device: TvDevice | null): string {
 function verdictText(v: CastVerdict | null | undefined): string | null {
   if (!v) return null;
   if (v.kind === 'refuse') return `refuse (${v.reason})`;
+  if (v.kind === 'prepare' && v.sound) return `prepare sound (${soundText(v.sound)})`;
   return `${v.kind}${v.transcodeAudio ? ' + audio transcode' : ''}`;
 }
 
@@ -103,6 +105,16 @@ export function noteSession(status: Pick<CastStatusMsg, 'state' | 'error' | 'fet
     r.endedAt = Date.now();
     r.ending = ending;
   }
+}
+
+/// The queue moved the session to its next file: what was said of the previous one — the type it was
+/// sent as, its conversion, a refusal — does not describe this one. The connection, the device and
+/// the start stay, since the session does.
+export function noteNextItem(): void {
+  if (!castRecord || castRecord.endedAt !== null) return;
+  castRecord.mime = null;
+  castRecord.conversion = null;
+  castRecord.error = null;
 }
 
 /// The MIME type a DLNA renderer was sent the file as (`null` when the load failed before one).

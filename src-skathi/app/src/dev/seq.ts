@@ -619,7 +619,31 @@ export function installSeq(): void {
             const el = document.activeElement;
             console.log(`[glass] focus t=${Math.round(Number(at))} ${el ? `${el.tagName.toLowerCase()}.${el.className} [${(el.textContent ?? '').trim().slice(0, 30)}] visible ${el.matches(':focus-visible') ? 1 : 0}` : '-'}`);
           }
-          else if (act.startsWith('key:')) document.body.dispatchEvent(new KeyboardEvent('keydown', { code: act.slice(4), key: act.slice(4), bubbles: true, cancelable: true }));
+          // key:[<meta|ctrl|shift|alt>+...]<code>: a press, as the player's hotkeys get it (`key:meta+KeyZ`).
+          else if (act.startsWith('key:')) {
+            const mods = act.slice(4).split('+');
+            const code = mods.pop()!;
+            const held = (m: string) => mods.includes(m);
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { code, key: code, metaKey: held('meta'), ctrlKey: held('ctrl'), shiftKey: held('shift'), altKey: held('alt'), bubbles: true, cancelable: true }));
+          }
+          // keyup:<code>: that key let go, for an action that ends with it (`speed_hold`).
+          else if (act.startsWith('keyup:')) document.body.dispatchEvent(new KeyboardEvent('keyup', { code: act.slice(6), key: act.slice(6), bubbles: true, cancelable: true }));
+          // open:<file in FPUI_GLASS_SEQ_DIR>: opened as a drop or the Open dialog opens it, where `load:` is mpv's alone.
+          // The log has the call's time, how long it held the page, and when the file was handed to mpv.
+          else if (act.startsWith('open:')) void import('$lib/player.svelte').then((p) => {
+            const t = mpv.glassMs();
+            console.log(`[unload] open t=${t.toFixed(1)} ready ${p.player.ready} ${act.slice(5)}`);
+            void p.loadFiles([`${mpv.glassEnv('FPUI_GLASS_SEQ_DIR')}/${act.slice(5)}`]).then(() => console.log(`[unload] handed t=${mpv.glassMs().toFixed(1)}`));
+            console.log(`[unload] open held ${(mpv.glassMs() - t).toFixed(1)}`);
+          });
+          // wheelmode:<volume|seek|zoom>: the setting of that name.
+          else if (act.startsWith('wheelmode:')) void import('$lib/seek-steps.svelte').then((m) => m.setWheelMode(act.slice(10) as 'zoom'));
+          // where: the film, its position and pause as mpv has them, its zoom, pan and volume, and what the popup says.
+          else if (act === 'where') void Promise.all([import('$host/mpv'), import('$lib/osd.svelte')]).then(async ([p, o]) => {
+            const [path, pos, pause] = await Promise.all([p.getProperty('path', 'string'), p.getProperty('time-pos', 'double'), p.getProperty('pause', 'flag')].map((v) => v.catch(() => null)));
+            const view = await Promise.all(['video-zoom', 'video-pan-x', 'video-pan-y', 'volume'].map((k) => p.getProperty(k, 'double').then((v) => v?.toFixed(3), () => '-')));
+            console.log(`[seq] where t=${Math.round(Number(at))} ${String(path).split('/').pop()} ${typeof pos === 'number' ? pos.toFixed(2) : '-'} ${pause ? 'paused' : 'playing'} bars ${c.chrome.idle ? 'down' : 'up'} zoom,pan,vol ${view.join(' ')} osd ${JSON.stringify(o.osd())}`);
+          });
           // front: the window counts as the active one, so that a click on the picture is a command (`ActivationGate`).
           else if (act === 'front') document.hasFocus = () => true;
           // cast:<what>: casting, through the page's own functions (the cast menu's, the remote's), for a run
@@ -804,6 +828,18 @@ export function installSeq(): void {
             await p.command('set', ['ab-loop-b', b]);
           });
           else if (act.startsWith('load:')) void import('$host/mpv').then((p) => p.command('loadfile', [`${mpv.glassEnv('FPUI_GLASS_SEQ_DIR')}/${act.slice(5)}`]));
+          // unload / unload:context: mpv ended now (`unloadPlayer`), and how long the call held the page.
+          else if (act === 'unload' || act === 'unload:context') void import('$lib/player.svelte').then((m) => {
+            const t = mpv.glassMs();
+            m.unloadPlayer(act === 'unload:context');
+            console.log(`[unload] asked t=${t.toFixed(1)} held ${(mpv.glassMs() - t).toFixed(2)}`);
+          });
+          // props:<name>|<name>...: those mpv properties' values now, a `[props]` line.
+          else if (act.startsWith('props:')) void import('$host/mpv').then(async (p) => {
+            const got = [];
+            for (const name of act.slice(6).split('|')) got.push(`${name}=${await p.getProperty(name, 'string').catch(() => '?')}`);
+            console.log(`[props] t=${mpv.glassMs().toFixed(1)} ${got.join(' | ')}`);
+          });
           // ranges:<a>-<b>;<a>-<b>;...: several bands on disk (a torrent's scattered pieces), none to
           // clear them. rng:<candidate>: the look of those bands, as FPUI_GLASS_SEEK_RANGES sets it.
           else if (act.startsWith('ranges:')) void import('$lib/torrent.svelte').then((m) => {

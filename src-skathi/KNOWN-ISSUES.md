@@ -47,7 +47,7 @@ symptom as it was reported, the build it was seen in, the status, and the cause 
 | 44 | Onboarding: the sun widens through the way into fullscreen and narrows on the way out, and is out of round while an edge of the window is dragged | Windows beta.27 (reported) | Fixed. While the window changes size the swap chain keeps its own and was stretched to the box: the sun 13 % wider than tall by the end of the way in, 29 % through a 480 px drag (measured in every desktop frame). A picture that is laid out in the window is now shown at one scale about the window's middle, from a chain made wider than the window so that nothing is uncovered: 0 frames out of round or at a wrong scale in two fullscreen round trips and in drags of every edge, both sun levels. Films are as they were |
 | 53 | After a start, the window blinks once at the end of the first way out of fullscreen; later round trips do not | Windows beta.33/34 (reported) | Fixed: the restored window was composed once with its picture still at the fullscreen window's place, the desktop through all of it for one desktop frame, because the first restore after a start keeps the window's thread 5 to 6 ms longer than the later ones; the picture's new place is now committed before the system applies the rect. 1 frame in 39 of 40 first ways out before, 0 in 100 after (measured) |
 | 63 | After the window was out of sight (behind another window, minimised, its app hidden) and comes back, the glass shows the picture of the moment it left for an instant, then jumps to the current one | macOS, 2026-12-02 (reported, by eye) | Shortened, not removed: the picture is handed over anew as the window returns, so the old glass lasts one page frame (17-25 ms on screen) and not 33-61 ms; the one frame left is Skathi's. `FPUI_GLASS_RETURN=0` is the old behaviour |
-| 64 | The window grows by 22x12 px (150 %) at every way out of the mini player; the title bar's window buttons fade into a white picture; a subtitle once inside the bar after it was forced up | Windows beta.67 | Fixed: the way back takes the frame it left (10 trips exact); each button glyph has its own outline (3.6:1 or more over white at 100 and 150 %). The subtitle: a test step's artefact, the lift lands with the bar's first frame |
+| 64 | The window grows by 22x12 px (150 %) at every way out of the mini player; the title bar's window buttons fade into a white picture; a subtitle once inside the bar after it was forced up | Windows beta.67 | Fixed: the way back takes the frame it left (10 trips exact); each button glyph had its own outline until 2026-12-14, when it was dropped for white glyphs (5.7:1 to the shade over white, computed). The subtitle: a test step's artefact, the lift lands with the bar's first frame |
 | 67 | Every settings tab, every segment and row drawn as if under the pointer, at rest | macOS v2 (task 12, not released) | Skathi 0.10: a `background-image` from a custom property in a `:hover` rule is painted at rest. Avoided: the hover is a colour per rest (`--hover`, `--fill-hover`, `--card-hover`) |
 | 68 | The menus' scroll fade missing (a chevron only); written in pixels, the list cut at half its height | macOS beta.67 | Skathi 0.10 draws none of a two-layer mask with `calc()` stops of registered properties; a `calc()` stop drops the layer; a px stop is read in device pixels. Fixed: one layer in percentages, written by `MenuBody` |
 | 69 | A quick swipe across the home's rail swung back, or stopped 4px in with the left arrow showing | macOS beta.67 | Three of Skathi's: a cancelled wheel puts the boxes under the pointer back (undoing what the handler wrote), the momentum's vertical part moves a sideways-only box backwards, and an arrow appearing under the pointer takes the rest of the gesture. Fixed: the rail's wheel is the page's (`RailWheel`), measured |
@@ -2936,6 +2936,9 @@ is too. **After:** over white the glyph to its outline 5.85 / 9.66 / 3.80 at 150
 100 %, to the shade 3.58 everywhere; a light grid 4.5 to 10.5, the fractal 7.2 to 12.2; the same in the three
 themes (the title bar is not themed). The top of a near-black picture: mean luminance of the strip under the bar
 0.0124 before and after (0.4135 over white, both).
+**Since (2026-12-14):** the outline read as a grey, dirty edge around the glyphs (reported on Windows). It is
+gone and the glyphs are white instead of #d6d6de: over white 5.7 to the shade at 100 and 150 % against 4.0
+(the page's styles rendered in Chrome; not measured in the app).
 
 **The subtitle (investigated; nothing to fix).** In that capture the page had the bars idle (`fgeo ... idle 1`)
 while the test step `hold` drew the bar by an attribute; the lift follows the page's idle state, so it stood
@@ -4659,3 +4662,52 @@ saved frames only). The mini player's way in and out and fullscreen in and out t
 frames as before, with no black frame. **Left**: the main thread is busy as a fit starts (the page's change of
 file), so a way still has holds of up to 120 ms in all, as before. **Not checked**: a real pointer, a 60 Hz
 display, a second display.
+
+## 113. Black through a fullscreen change while a song plays (both systems)
+
+**Seen** by the owner: with a song on, the window's ground was the cover's blurred colours before and after a
+fullscreen change and black during it. The audio screen is part of the interface, which is away for the change, and
+under it was mpv's empty picture.
+
+**Changed**. The ground is drawn under the whole interface too (`AudioGround.svelte` in `shell/Root.svelte`), and the
+page says there is no picture to move (`audioGround`, beside `startGround`, in `bridge.svelte.ts`). macOS hides the
+page for the change, so the host draws the same ground over the video layer: the page hands it the blur's 48x27
+pixels, already over the theme's base (`wash.ts`, `pictureWash`, child.rs `set_wash`). Windows switches at once, as
+from the start screen (entry 106), its cover in the blur's mean colour until the page is drawn at the new size.
+
+**Found on the way**: the sublayers of the video layer that follow its size (the casting screen's glow as well) took
+the end size at the start of the way in, because an animation of a layer's bounds resizes nothing inside it; they
+stood off the box and were cut by the window. `fp_layer_move` now animates them with it.
+
+**Checked** on macOS without a Space of its own, the way in slowed to 4 s: the ground fills the growing box at each
+capture, no black in it. **Not checked**: Windows, fullscreen in a Space of its own, the casting screen's glow.
+
+## 114. The first film of a session 0.3-0.5 s late, and black after mpv was made again (macOS)
+
+**Seen** while mpv was made to leave on the start screen (`app/src/lib/mpv-idle.svelte.ts`). Two separate things:
+
+1. The first picture of every new mpv came 0.4-0.75 s after a running one's, the first film of every session
+   included. mpv's log named it: `mpv_render_context_render() not being called or stuck`.
+2. After mpv had been ended and made again, the window stayed black while the host logged ordinary presents.
+
+**Cause** (measured). 1: three threads waited for each other. The render thread waited on the main one (up to
+500 ms, for the layer's format and colour space); the main thread sat in a property read, waiting for mpv's core;
+and the core waited for the render thread to draw its first frame. Only a timeout ended it. 2: the layer had been
+emptied with `contents = nil`, which takes a `CAMetalLayer` off its drawables for good.
+
+**Changed** (`src/macos/{mpv,child}.rs`). The render thread asks the main thread for the layer's change and does
+not wait: it skips frames until the change has landed (or 500 ms have passed). A change that lands late sets the
+format asked for last (`child::want_format`), not the one it was sent with: an unload and a new render thread may
+have come between. The layer is emptied by presenting
+one black 1x1 drawable (`child::empty`). Presents in the log do not prove a picture; a capture of the window does.
+
+**After** (ms from the open to mpv's first frame on the layer, median of 3, warm shader cache):
+
+| First film of a session | Before | After |
+|---|---|---|
+| 1080p | 542 | 255 |
+| 4K HDR | 850 | 301 |
+| 720p with the upscaler | 571 | 160 |
+
+A film opened with mpv already there is as before. **Not checked**: Windows (its render thread and layer are other
+code), a Mac with another graphics chip, a second display.

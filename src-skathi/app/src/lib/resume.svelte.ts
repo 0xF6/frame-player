@@ -29,6 +29,7 @@ import { command, setProperty } from '$host/mpv';
 import { formatTime } from './format';
 import { RESUME_OFFSET, hiddenByRules, positionsLoad } from './history.svelte';
 import { t } from './i18n.svelte';
+import type { Attempt } from './latest';
 import { showOsd } from './osd.svelte';
 import { player } from './player.svelte';
 import { seek } from './seek.svelte';
@@ -58,17 +59,43 @@ class Resume {
 export const resume = new Resume();
 
 let holdTimer: ReturnType<typeof setTimeout> | undefined;
-/// The snapshot an update left behind, consumed by the first load after it.
-let pending: { pos: number; paused: boolean } | null = null;
+/// A place handed over for the next load: the snapshot an update left behind, or
+/// the film undo is bringing back (`undo.ts`). With an `id` it is for that source
+/// and the open `run` alone: another film must not start there, nor the same one
+/// opened by hand meanwhile.
+/// `used`: the load it is for went out with it.
+type Pending = { pos: number; paused: boolean; id?: string; dur?: number; run?: Attempt; used?: boolean };
+let pending: Pending | null = null;
 /// The load went out with mpv's `start` pointing at the resume position, so
 /// `applyResume` must not seek again.
 let startPrimed = false;
 
 /// Hand over the position an update restart is resuming from. It outranks the
 /// store: the snapshot was written seconds ago and the store's last write may
-/// be up to five seconds older.
-export function setPendingResume(pos: number, paused: boolean) {
-  pending = { pos: Math.max(0, pos - RESUME_OFFSET), paused };
+/// be up to five seconds older. With `exact` it is undo's: that very place, in
+/// that source only. Returns what takes it back if nothing was opened after all.
+export function setPendingResume(pos: number, paused: boolean, exact?: { id: string; dur: number; run: Attempt }): () => void {
+  const mine: Pending = exact
+    ? { pos, paused, id: exact.id, dur: exact.dur, run: exact.run }
+    : { pos: Math.max(0, pos - RESUME_OFFSET), paused };
+  pending = mine;
+  return () => {
+    if (pending !== mine) return;
+    pending = null;
+    if (!mine.used) return;
+    // `prepareResume` has told mpv already, and the load may not have gone out yet.
+    startPrimed = false;
+    clearTimeout(holdTimer);
+    resume.hint = null;
+    seek.value = 0;
+    seek.settling = false;
+    void setProperty('start', 'none').catch(() => {});
+  };
+}
+
+/** mpv gave up on the file undo was bringing back: opened again by hand, it starts as any other. */
+export function resumeLoadFailed() {
+  if (pending?.id !== undefined && pending.used) pending = null;
 }
 
 /**
@@ -78,8 +105,11 @@ export function setPendingResume(pos: number, paused: boolean) {
  * load-time option, so it has to land first or mpv opens at zero and the seek
  * becomes visible again.
  */
-export async function prepareResume(path: string) {
+export async function prepareResume(path: string, run: Attempt) {
+  if (pending?.id !== undefined && (pending.id !== sourceId(path) || pending.run !== run)) pending = null;
   primeResumeKnob(path);
+  if (pending) pending.used = true;
+  if (pending?.dur) holdKnob(pending.pos, pending.dur);
   const target = pending?.pos ?? resume.hint?.pos;
   startPrimed = target !== undefined;
   await setProperty('start', startPrimed ? String(target) : 'none').catch(() => {});
@@ -123,8 +153,13 @@ export function primeResumeKnob(path: string) {
     seek.settling = false;
     return;
   }
-  resume.hint = { pos: at.pos, dur: at.dur };
-  seek.value = resume.hint.pos;
+  holdKnob(at.pos, at.dur);
+}
+
+function holdKnob(pos: number, dur: number) {
+  clearTimeout(holdTimer);
+  resume.hint = { pos, dur };
+  seek.value = pos;
   // Hold the knob there: until the file is open, `time-pos` reports zero and the
   // observer would write that straight back.
   seek.settling = true;
@@ -168,7 +203,8 @@ export function applyResume() {
     clearTimeout(holdTimer);
     seek.settling = false;
   }
-  if (pending) {
+  // Not one that waits for another source: a queue can move on by itself while a torrent resolves.
+  if (pending && (pending.id === undefined || (player.filePath && pending.id === sourceId(player.filePath)))) {
     const p = pending;
     pending = null;
     if (!primed) seekTo(p.pos);

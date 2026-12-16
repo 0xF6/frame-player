@@ -662,8 +662,8 @@ function renderV2() {
   w('executable, so you may replace any of them with your own build. On Windows see');
   w('[Windows](#windows) below.');
   w();
-  w('**Source code.** Every component below is unmodified upstream code except mpv');
-  w('and libplacebo, whose changes are listed next, and the build files of FFmpeg,');
+  w('**Source code.** Every component below is unmodified upstream code except mpv,');
+  w('libplacebo and FFmpeg, whose changes are listed next, and the build files of FFmpeg,');
   w('nv-codec-headers, libvpl and shaderc on Windows, also listed. The "Source" link');
   w("for each goes to the project that publishes it. In Frame Player's repository,");
   w('<https://github.com/frameplayer/frame-player>, `scripts/build-macos-libs.sh --v2`');
@@ -672,10 +672,11 @@ function renderV2() {
   w('Windows set from the sources `src-skathi/patches/windows-libmpv.txt` and');
   w('`src-skathi/patches/windows/libs.lock` pin.');
   w();
-  w('**Modifications to mpv, libplacebo and the build of FFmpeg.** mpv is built from');
+  w('**Modifications to mpv, libplacebo and FFmpeg.** mpv is built from');
   w('the head of its pull request #18845 with patches of ours, and libplacebo on macOS');
-  w('with one; on Windows the meson build of FFmpeg is given three changes to its build');
-  w('file. All of them are published in `src-skathi/patches/` of the repository:');
+  w('with one; FFmpeg is built with one change to a source file, and on Windows its meson');
+  w('build is given three changes to its build file. All of them are published in');
+  w('`src-skathi/patches/` of the repository:');
   w();
   for (const x of spec.patches) {
     w(`- \`${x.file}\` (${x.platform}), against ${x.base}; ${x.build}. ${x.summary} Files changed: ${filesOf(x.file)
@@ -698,12 +699,13 @@ function renderV2() {
   w('distributed under any terms as part of a larger work that is not a parser');
   w('generator, so it places no GPL obligation on what links it.');
   w();
-  w('**Frame Player\'s own assets.** The backdrop and the music of the first-run setup');
-  w('(`shaders/onboarding-sun.glsl`, `shaders/onboarding-ambience.ogg`) are original');
+  w('**Frame Player\'s own assets.** The music of the first-run setup and the plain sun');
+  w('behind it (`shaders/onboarding-ambience.ogg`, `shaders/onboarding-sun*.glsl`) are original');
   w('works of the Frame Player project, made for it and carrying nobody else\'s');
   w('material: the picture is drawn by the shader, the music was synthesised by a');
   w('program written for the purpose, from no recording and no sample. Both are');
-  w('under the application\'s own license.');
+  w('under the application\'s own license. The star shown there first is a clip rendered');
+  w('from somebody else\'s shader: skathi-shader-collections, below.');
   w();
   w('---');
   w();

@@ -32,6 +32,11 @@ pub(crate) struct Habits {
     pub refuse_uri: bool,
     /// `GetVolume` is refused with 606.
     pub closed_volume: bool,
+    /// `Seek` is refused with 710 in every unit.
+    pub no_seek: bool,
+    /// The stream is given up on: `GetTransportInfo` reports `ERROR_OCCURRED` beside whatever
+    /// state the transport is in.
+    pub gives_up: bool,
     /// The paths of the Samsung Tizen set: the description at `/dmr/description.xml`, the
     /// controls at `/upnp/control/AVTransport1` and its siblings. Nothing in the control URL
     /// says where the description is.
@@ -163,6 +168,10 @@ fn fault(code: u32, description: &str) -> Response<Full<Bytes>> {
     Response::builder().status(StatusCode::INTERNAL_SERVER_ERROR).body(Full::new(Bytes::from(xml))).unwrap()
 }
 
+fn moved(to: String) -> Response<Full<Bytes>> {
+    Response::builder().status(StatusCode::FOUND).header("Location", to).body(Full::new(Bytes::new())).unwrap()
+}
+
 fn plain(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
     Response::builder().status(status).header("Content-Type", "text/xml").body(Full::new(Bytes::from(body))).unwrap()
 }
@@ -207,6 +216,17 @@ async fn handle(req: Request<hyper::body::Incoming>, state: Arc<Mutex<State>>, l
         other => other.to_string(),
     };
     if req.method() == hyper::Method::GET {
+        // Two redirects: one to the description on this same host, one to it under another host
+        // name (`localhost`, which is this same loopback renderer by another name).
+        let port = req.uri().port_u16().or_else(|| {
+            let host = req.headers().get("host")?.to_str().ok()?;
+            host.rsplit_once(':')?.1.parse().ok()
+        });
+        match path.as_str() {
+            "/moved.xml" => return moved("/desc.xml".into()),
+            "/away.xml" => return moved(format!("http://localhost:{}/desc.xml", port.unwrap_or(80))),
+            _ => {}
+        }
         return match path.as_str() {
             "/desc.xml" => plain(StatusCode::OK, DESCRIPTION),
             "/dmr/description.xml" => plain(StatusCode::OK, SAMSUNG_DESCRIPTION),
@@ -304,7 +324,7 @@ async fn handle(req: Request<hyper::body::Incoming>, state: Arc<Mutex<State>>, l
                 if s.habits.no_paused_seek && s.transport == "PAUSED_PLAYBACK" {
                     return fault(501, "Action Failed");
                 }
-                if s.habits.abs_time_only && arg("Unit") == "REL_TIME" {
+                if s.habits.no_seek || (s.habits.abs_time_only && arg("Unit") == "REL_TIME") {
                     return fault(710, "Seek mode not supported");
                 }
                 s.time = super::avtransport::parse_hms(&arg("Target")).unwrap_or(0.0);
@@ -321,8 +341,9 @@ async fn handle(req: Request<hyper::body::Incoming>, state: Arc<Mutex<State>>, l
         ("/av", "GetTransportInfo") => {
             let s = state.lock().unwrap();
             answer(&action, &service, &format!(
-                "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
-                s.transport
+                "<CurrentTransportState>{}</CurrentTransportState><CurrentTransportStatus>{}</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>",
+                s.transport,
+                if s.habits.gives_up { "ERROR_OCCURRED" } else { "OK" }
             ))
         }
         ("/av", "GetPositionInfo") => {

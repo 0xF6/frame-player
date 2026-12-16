@@ -16,6 +16,20 @@
     background: var(--glass-tint, rgba(255, 255, 255, 0.04));
     border: 1px solid var(--glass-rim, rgba(255, 255, 255, 0.18));
   }
+  /* The panel on its way to another layout (lib/bar-motion.ts): its material is the plate's, which moves,
+     and the bar itself has none. Every rule that gives the bar a material gives it to the plate as well. */
+  :global(html[data-glass] .player .osc[data-moving]) {
+    background: transparent;
+    border-color: transparent;
+    backdrop-filter: none;
+    --shading: none;
+  }
+  :global(html[data-glass] .osc[data-moving] > .oscplate) {
+    display: block;
+    border-radius: var(--panel-r, 18px);
+    background: var(--glass-tint, rgba(255, 255, 255, 0.04));
+    border: 1px solid var(--glass-rim, rgba(255, 255, 255, 0.18));
+  }
   :global(html[data-glass-shown] .osc.hidden) {
     opacity: 1;
     transform: none;
@@ -33,7 +47,8 @@
     padding: 2px 8px 4px;
     border-radius: 12px;
   }
-  :global(html[data-glass='css'] .osc) {
+  :global(html[data-glass='css'] .osc),
+  :global(html[data-glass='css'] .osc > .oscplate) {
     backdrop-filter: blur(24px);
   }
   /* The bar drawn by a Slang backdrop effect over the default route, the video composited under
@@ -54,6 +69,7 @@
     background: #000;
   }
   :global(html[data-glass='slang'] .osc),
+  :global(html[data-glass='slang'] .osc > .oscplate),
   :global(html[data-glass='slang'] .start-glass) {
     --shading: liquid-plus(40px, 14px, 0.08, 3px, 0.6, 2px, 0.6, 24px, 1.25, 0.25, 1, 0, 3, 1, 0.75, 1, -100000px, -100000px, 100000px, 100000px, 2, 24px, 26px, 0, 0.2);
     /* Skathi's tier for the effect's `[SkQuality]` slot: fewer taps on battery, in energy saving and
@@ -74,7 +90,7 @@
   }
   :global(html[data-glass][data-bar='compact'] .osc .seekwrap) {
     order: 2;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     margin: 0 10px;
   }
   :global(html[data-glass][data-bar='compact'] .osc .seekrow .time:first-child) {
@@ -106,7 +122,8 @@
     --pad-x: 22px;
     --pad-b: 7px;
   }
-  :global(html[data-glass][data-bar='v1-dark'] .osc) {
+  :global(html[data-glass][data-bar='v1-dark'] .osc),
+  :global(html[data-glass][data-bar='v1-dark'] .osc[data-moving] > .oscplate) {
     background: rgba(10, 10, 14, 0.72);
   }
   :global(html[data-glass][data-bar^='v1'] .osc .seekrow .time),
@@ -144,6 +161,15 @@
     bottom: calc(100% + var(--bar-head) + 8px);
     /* Over the picture, not over the glass: the shadow the bar's own text does without. */
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7), 0 0 6px rgba(0, 0, 0, 0.45);
+    /* A new place for an open preview takes it there (bar-motion.ts `glideTip`), and the plate of
+       `near` comes or goes on the way. The colour its border fades from is none, not the text's white.
+       A preview that opens has been undisplayed, so nothing of this runs at a hover. */
+    border-color: transparent;
+    transition:
+      background-color 0.42s ease,
+      border-color 0.42s ease,
+      box-shadow 0.42s ease,
+      backdrop-filter 0.42s ease;
   }
   /* That is `above`, the default, one of three places (seekbar.svelte.ts `PREVIEW_PLACES`, a setting).
      The rule for all of them: the bar's top edge never runs through a line of text.
@@ -524,7 +550,7 @@
   }
   :global(html[data-density='compact'] .player:not(.mini) .osc .seekrow .seekwrap) {
     order: 2;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     margin: 0 14px;
   }
   :global(html[data-density='compact'] .player:not(.mini) .osc .seekrow .time:first-child) {
@@ -708,7 +734,8 @@
      gives it `backdrop-filter`); `minimal` is version 1's bar, where `data-glass` is absent and no
      rule here applies. Over white the matte plate keeps the bar's white text at 9:1 (measured for
      the preview's plate, the same fill). */
-  :global(html[data-bar-style='matte'] .osc) {
+  :global(html[data-bar-style='matte'] .osc),
+  :global(html[data-bar-style='matte'] .osc[data-moving] > .oscplate) {
     background: rgba(20, 20, 26, 0.72);
   }
   /* A switch of look: the bar is away while its box, corners and material change
@@ -757,8 +784,7 @@
      the root rule or without it, en and ru rows are the same to the pixel; the zh rules made a
      label 17.33px against Edge's 16 and the tab row 34 against 32, and without them it is 16 and 32. */
 
-  /* `--ui-shadow-drop` (the logo over the video, +page.svelte; the window buttons have an outline
-     of their own, TopBar.svelte `.halo`) is two
+  /* `--ui-shadow-drop` (the logo over the video, +page.svelte; the window buttons have none) is two
      drop-shadows; Skathi keeps the first and drops the second, the 6px halo ("dropped a second
      drop-shadow()"), and the logo's shadow came out at 62% of WebView2's darkness. One shadow,
      a little wider and darker, is 90% (measured on a white strip at a88f6683, Edge 158). */
@@ -931,13 +957,13 @@
     :global(html[data-hdr-text][data-glass][data-bar^='v1'] .osc .controls button.speed),
     :global(html[data-hdr-text] .player.mini .osc.pip .seekrow .time),
     :global(html[data-hdr-text] .hovertip .tiptext),
+    :global(html[data-hdr-text] .winbtn),
     :global(html[data-hdr-text] .mini-play),
     :global(html[data-hdr-text] .mini-corner),
     :global(html[data-hdr-text] .osd .osd-text),
     :global(html[data-hdr-text] .precise-hint > span.on) {
       color: var(--hdr-white) !important;
     }
-    :global(html[data-hdr-text] .winbtn),
     :global(html[data-hdr-text] .hovertip .hover-chapter),
     :global(html[data-hdr-text] .osd .osd-sub),
     :global(html[data-hdr-text] .precise-hint > span:not(.on)) {
@@ -954,12 +980,8 @@
     :global(html[data-hdr-text] .seekpiece.played .seekbuffered) {
       display: none !important;
     }
-    /* The caption buttons' glyphs: their dark halo path, and a stroke-only path's default fill, give the
-       icon a colour of its own, which Skathi clips at white; without them it is a `currentColor` mask and
-       takes the tone. The dense shade under the title bar stands in for the halo. */
-    :global(html[data-hdr-text] .winbtn .halo) {
-      stroke: none !important;
-    }
+    /* The caption buttons' glyphs: a stroke-only path's default fill gives the icon a colour of its own,
+       which Skathi clips at white; without it the icon is a `currentColor` mask and takes the tone. */
     :global(html[data-hdr-text] .winbtn svg path[stroke]) {
       fill: none !important;
     }
@@ -981,7 +1003,8 @@
   :global(html[data-hdr-window][data-glass][data-bar^='v1'] .osc .hovertip[data-place='near']),
   :global(html[data-hdr-window][data-theme='glass'] .volplate),
   :global(html[data-hdr-window][data-theme='glass'] .speedplate),
-  :global(html[data-hdr-window][data-bar-style='matte'] .osc) {
+  :global(html[data-hdr-window][data-bar-style='matte'] .osc),
+  :global(html[data-hdr-window][data-bar-style='matte'] .osc[data-moving] > .oscplate) {
     background: rgba(20, 20, 26, 0.874);
   }
   :global(html[data-hdr-window][data-theme='matte'] .volplate),

@@ -29,7 +29,7 @@ import { seriesOf, type RecentGroup, type RecentItem } from '../recents';
 import { parseTorrentUrl, sourceId, torrentFolderKey } from '../source';
 import type { TorrentRow } from '../torrent/disk';
 import { rememberedTorrent, rememberedTorrents, watchedFiles, type CatalogOrigin } from '../torrent/remembered';
-import { foldersOf, parseName, skipReason, type ParsedName } from './parse';
+import { foldersOf, PARSE_VERSION, parseName, skipReason, type ParsedName } from './parse';
 import { torrentFileScope, torrentOrigin } from './torrent-scope';
 import { candidateKey, decide, titleSimilarity, type Candidate } from './score';
 import { dropOldContent, dueRenewal, identityOf, readCovers, scopeOf, settled, writeCover, type CoverEntry, type KeptEpisode } from './store';
@@ -61,6 +61,10 @@ export interface Subject {
   dur: number;
   origin?: CatalogOrigin;
   parsed: ParsedName | null;
+  /// Where an older reading of the name filed it (`PARSE_VERSION`), when that differs: a "Don't look
+  /// up" and rejections may still be filed there (`formerOff`, `rejectedFor`), a sibling season's
+  /// "Don't look up" too (`seriesOff`). Read, never moved: another card may own that place.
+  former?: string;
 }
 
 function decoded(s: string): string {
@@ -85,12 +89,16 @@ export function subjectOfItem(item: Pick<RecentItem, 'id' | 'path' | 'dur'>): Su
   // A torrent's file is the whole torrent's title only where its release speaks for every file
   // (`torrentFileScope`): a pack's files are looked up one by one, by their own names.
   const inTorrent = hash ? torrentFileScope(item.id, known, parsed) : null;
+  const scopeFor = (p: ParsedName | null, t: typeof inTorrent) =>
+    t ? (t.whole ? torrentFolderKey(hash!) + (t.series ? `\n${t.series}` : '') : item.id) : scopeOf(item, p, folders);
+  const scope = scopeFor(parsed, inTorrent);
+  // Where an older reading of the name filed it: what the viewer said there still holds, read and
+  // never moved (`formerOff`, `rejectedFor`, `seriesOff`).
+  const was = parseName(name, folders, { formerYears: true });
+  const former = scopeFor(was, hash ? torrentFileScope(item.id, known, was, true) : null);
   return {
-    scope: inTorrent
-      ? inTorrent.whole
-        ? torrentFolderKey(hash!) + (inTorrent.series ? `\n${inTorrent.series}` : '')
-        : item.id
-      : scopeOf(item, parsed, folders),
+    scope,
+    ...(former !== scope && { former }),
     source: hash ? item.id : item.path,
     name,
     folders,
@@ -172,7 +180,13 @@ export function coverOfTorrent(row: Pick<TorrentRow, 'info_hash'>): CoverView | 
 
 /** What a card's menu needs about a subject: what is kept for it, and whether its name may be sent at all. */
 export function coverMenuOf(s: Subject): { entry: CoverEntry | undefined; speakable: boolean } {
-  return { entry: entryAt(s.scope), speakable: speakable(s) };
+  const entry = entryAt(s.scope);
+  if (entry?.state === 'off' || !s.former) return { entry, speakable: speakable(s) };
+  const formerEntry = entryAt(s.former);
+  if (formerEntry?.state !== 'off') return { entry, speakable: speakable(s) };
+  // A "Don't look up" an older reading filed for this card alone holds, so the menu offers its way
+  // back; one its torrent's card made is that card's to take back, and this one offers nothing.
+  return ownFormer(s) ? { entry: formerEntry, speakable: speakable(s) } : { entry, speakable: false };
 }
 
 /** The episodes of one season of what a scope was found to be, when they were read. */
@@ -454,7 +468,7 @@ async function lookUp(s: Subject, force: boolean, t: number): Promise<void> {
   if (force ? !speakable(s) : !lookable(s)) return;
   const old = readCovers()[s.scope];
   // "Don't look up for this" holds for a forced lookup too: it was queued before the viewer said so.
-  if (old?.state === 'off' || seriesOff(s.scope)) return;
+  if (old?.state === 'off' || formerOff(s) || seriesOff(s.scope, s.former)) return;
   const season = seasonWanted(s);
   // Found long enough ago to be read again: by the id it was found to be.
   const renew = !force && dueRenewal(old) ? { kind: old!.kind!, id: old!.id! } : null;
@@ -473,7 +487,7 @@ async function lookUp(s: Subject, force: boolean, t: number): Promise<void> {
   if (!ready) return;
   // Before every request: the work is let go once its scope is erased or turned off.
   const check = () => {
-    if (stale(s.scope, t) || readCovers()[s.scope]?.state === 'off' || seriesOff(s.scope)) throw new Dropped();
+    if (stale(s.scope, t) || readCovers()[s.scope]?.state === 'off' || formerOff(s) || seriesOff(s.scope, s.former)) throw new Dropped();
   };
   if (missing !== null) {
     return await withBusy(s, async () => {
@@ -496,7 +510,7 @@ async function lookUp(s: Subject, force: boolean, t: number): Promise<void> {
   }
   await withBusy(s, async () => {
     check();
-    const rejected = new Set(old?.rejected ?? []);
+    const rejected = rejectedFor(s, old);
     const certain = await exactId(s, rejected);
     if (certain) {
       check();
@@ -514,26 +528,51 @@ async function lookUp(s: Subject, force: boolean, t: number): Promise<void> {
     const verdict = await resolve(s, q, rejected, check);
     commit(s.scope, t, (now) => {
       if (now?.sure) return now;
-      if (verdict.state === 'none') return { ts: Date.now(), state: 'none', rejected: now?.rejected };
+      if (verdict.state === 'none') return { ts: Date.now(), state: 'none', rejected: now?.rejected, pv: PARSE_VERSION };
       return { ...matchEntry(verdict.details, { posterOnly: verdict.state === 'match' && verdict.posterOnly }, now), state: verdict.state };
     });
   });
 }
 
 /**
- * "Don't look up for this series", said on a card of another season: a local series' scope is its
- * season's folder, so the mark is found on a sibling folder's entry of the same title.
+ * Where an older reading filed this card alone: its own file's key, or a local series' title in its
+ * folder; not a torrent's own place, which the torrent's card owns and this card may not take back.
  */
-function seriesOff(scope: string): boolean {
+function ownFormer(s: Subject): string | null {
+  return s.former && (s.former === s.source || !s.former.startsWith('torrent:')) ? s.former : null;
+}
+
+/**
+ * "Don't look up", said where an older reading filed this card, its torrent's own place included
+ * (read, never cleared from here).
+ */
+function formerOff(s: Subject): boolean {
+  return !!s.former && readCovers()[s.former]?.state === 'off';
+}
+
+/** What the viewer said is not this title, here and where an older reading filed this card alone. */
+function rejectedFor(s: Subject, now: CoverEntry | undefined): Set<string> {
+  const former = ownFormer(s);
+  return new Set([...(now?.rejected ?? []), ...((former && readCovers()[former]?.rejected) || [])]);
+}
+
+/**
+ * "Don't look up for this series", said on a card of another season: a local series' scope is its
+ * season's folder, so the mark is found on a sibling folder's entry of the same title, or of the
+ * title an older reading gave it (`former`): that sibling's entry moves only when its own card is read.
+ */
+function seriesOff(scope: string, former?: string): boolean {
   if (!scope.includes('\n') || scope.startsWith('torrent:')) return false;
   const parentOf = (k: string) => {
     const folder = identityOf(k);
     return folder.slice(0, folder.lastIndexOf('/'));
   };
-  const title = scope.slice(scope.indexOf('\n') + 1);
+  const titleOf = (k: string) => k.slice(k.indexOf('\n') + 1);
   const parent = parentOf(scope);
   if (!parent) return false;
-  return Object.entries(readCovers()).some(([k, e]) => e.state === 'off' && k.endsWith(`\n${title}`) && parentOf(k) === parent);
+  const titles = new Set([titleOf(scope)]);
+  if (former?.includes('\n') && parentOf(former) === parent) titles.add(titleOf(former));
+  return Object.entries(readCovers()).some(([k, e]) => e.state === 'off' && k.includes('\n') && titles.has(titleOf(k)) && parentOf(k) === parent);
 }
 
 async function withBusy(s: Subject, work: () => Promise<void>) {
@@ -711,7 +750,7 @@ export function noteSubtitleMatch(path: string, dur: number, hit: { hash_match: 
   const old = readCovers()[subject.scope];
   const named = { kind: series ? ('tv' as const) : ('movie' as const), id };
   // What the viewer said: sure already, not to be looked up, or not this title ("Wrong cover").
-  if (old?.sure || old?.state === 'off' || seriesOff(subject.scope) || old?.rejected?.includes(candidateKey(named))) return;
+  if (old?.sure || old?.state === 'off' || formerOff(subject) || seriesOff(subject.scope, subject.former) || rejectedFor(subject, old).has(candidateKey(named))) return;
   exact.set(subject.scope, named);
   if (coversOn()) enqueue(subject, true);
 }
@@ -779,7 +818,13 @@ export function stopLookingUp(scope: string, off: boolean) {
 
 /** "Look up a cover again", after "Don't look up": the mark goes and the subject is looked up as new. */
 export function lookAgain(s: Subject) {
-  writeCover(s.scope, (old) => (old?.rejected?.length ? { ts: 0, state: 'none', rejected: old.rejected } : null));
+  // The mark is here, or only where an older reading filed this card (`coverMenuOf`): what is here
+  // then is a cover or a miss, and stays.
+  if (readCovers()[s.scope]?.state === 'off') writeCover(s.scope, (old) => (old?.rejected?.length ? { ts: 0, state: 'none', rejected: old.rejected } : null));
+  // And where an older reading filed the same mark for this card alone, or it would still hold;
+  // its rejections stay, as they do here.
+  const former = ownFormer(s);
+  if (former) writeCover(former, (old) => (old?.state !== 'off' ? (old ?? null) : old.rejected?.length ? { ts: 0, state: 'none', rejected: old.rejected } : null));
   failed.delete(s.scope);
   covers.rev++;
   enqueue(s, false);

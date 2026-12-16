@@ -5,6 +5,8 @@ declare module 'native:mpv' {
   export function setProperty(name: string, value: Value): void;
   export function getProperty(name: string, format: string): Value;
   export function destroy(): void;
+  /** mpv, or its render context alone, ended on a thread; the `event` `unloaded` is its end. Whether there was one. */
+  export function unload(contextOnly: boolean): boolean;
   export function takePendingFiles(): string[];
   export function takeFullscreenRequest(): boolean;
   export function openDialog(multiple: boolean, directory: boolean): Promise<string[]>;
@@ -92,6 +94,7 @@ declare module 'native:mpv' {
   export function fsAnimExit(ms: number): boolean;
   /** thumb_service.rs (src/thumbs.rs). The bytes are [f64 key LE][JPEG], as the player's raw Response. */
   export function thumbStart(path: string, duration: number): Promise<void>;
+  export function thumbStop(): void;
   export function thumbGet(path: string, pos: number, exact: boolean): Promise<Uint8Array>;
   export function setPrivatePaths(paths: string[], all: boolean, allowed: string[], links: boolean, torrentRoot: string): void;
   export function forgetThumbs(path: string): Promise<void>;
@@ -215,11 +218,25 @@ declare module 'native:cast' {
   /** Answers the lines of the check: `{id, state, detail}[]`. */
   export function castDiagnose(job: number, ip: string, castPort: number | null, dlnaLocation: string | null): void;
 
-  export function castPrepareCached(path: string, audioIndex: number, transcodeAudio: boolean): Promise<string | null>;
+  export function castPrepareCached(
+    path: string,
+    audioIndex: number,
+    transcodeAudio: boolean,
+    sound: { ext: string; codec: string; channels: number } | null,
+  ): Promise<string | null>;
   /** Answers the prepared copy's path. */
   export function castPrepare(
     job: number,
-    args: { path: string; audio_index: number; transcode_audio: boolean; channels: number; hevc_tag: boolean; duration: number; cap_bytes: number },
+    args: {
+      path: string;
+      audio_index: number;
+      transcode_audio: boolean;
+      channels: number;
+      hevc_tag: boolean;
+      duration: number;
+      cap_bytes: number;
+      sound: { ext: string; codec: string; channels: number } | null;
+    },
   ): void;
   /** Answers the copy's path, or null for a probe that found none. */
   export function castPrepareTracks(

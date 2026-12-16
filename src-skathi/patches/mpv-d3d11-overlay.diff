@@ -252,7 +252,7 @@ index 6914278bd4..4dc43c4126 100644
      p->context->fns->done_frame(p->context, frame->display_synced);
  
 diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
-index 9d3826f624..0daac1447a 100644
+index 6a9238cb04..f703d49fd7 100644
 --- a/video/out/gpu_next/video.c
 +++ b/video/out/gpu_next/video.c
 @@ -63,6 +63,7 @@ struct overlay_state {
@@ -271,8 +271,8 @@ index 9d3826f624..0daac1447a 100644
 +    uint64_t overlay_signature;
  
      uint64_t last_id;
-     uint64_t osd_sync;
-@@ -528,11 +531,15 @@ static void update_overlays(struct mppl_video *p, struct mp_osd_res res,
+     double queue_pts[VO_MAX_REQ_FRAMES];
+@@ -531,11 +534,15 @@ static void update_overlays(struct mppl_video *p, struct mp_osd_res res,
      struct sub_bitmap_list *subs = osd_render(p->osd, res, pts, flags, mp_draw_sub_formats);
  
      state->num_overlays = 0;
@@ -288,7 +288,7 @@ index 9d3826f624..0daac1447a 100644
          struct osd_entry *entry = &state->entries[item->render_index];
          if (!upload_overlay_tex(p, entry, item))
              break;
-@@ -1552,6 +1559,97 @@ bool mppl_video_get_hdr_metadata(struct mppl_video *p, struct pl_hdr_metadata *o
+@@ -1579,6 +1586,97 @@ bool mppl_video_get_hdr_metadata(struct mppl_video *p, struct pl_hdr_metadata *o
      return pl_renderer_get_hdr_metadata(p->rr, out);
  }
  
@@ -386,7 +386,7 @@ index 9d3826f624..0daac1447a 100644
  void mppl_video_skip_frame(struct mppl_video *p, struct vo_frame *frame)
  {
      struct frame_params fpar = get_frame_params(p, frame);
-@@ -1643,10 +1741,15 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
+@@ -1670,10 +1768,15 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
  #endif
      }
      stats_time_start(p->stats, "osd-update");
@@ -406,7 +406,7 @@ index 9d3826f624..0daac1447a 100644
      stats_time_end(p->stats, "osd-update");
      apply_crop(&target, p->dst, swframe->fbo->params.w, swframe->fbo->params.h);
      update_tm_viz(&pars->color_map_params, &target);
-@@ -1756,6 +1859,18 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
+@@ -1784,6 +1887,18 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
          goto done;
      }
  

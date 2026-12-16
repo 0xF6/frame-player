@@ -43,6 +43,10 @@ const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_POLL: Duration = Duration::from_secs(1);
 
 const PING_EVERY: Duration = Duration::from_secs(5);
+/// How long a LOAD may go unanswered, from the moment it is sent: neither its answer nor a status
+/// of the media loaded or failed in that time fails it as `load_timeout`. The heartbeat keeps the
+/// connection alive and says nothing about the LOAD, so it does not count.
+pub(super) const LOAD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Ceiling for one CASTV2 frame. The spec caps messages at 64 KB; anything
 /// larger is a desynchronised stream, and reading it as a length would allocate
@@ -272,7 +276,7 @@ pub(super) struct StatusInner {
     /// ended | stopped | error
     pub(super) state: String,
     /// Machine-readable reason, one of the strings the frontend maps to a
-    /// sentence: unreachable | launch_failed | load_failed | closed | app_gone.
+    /// sentence: unreachable | launch_failed | load_failed | load_timeout | closed | app_gone.
     pub(super) error: Option<String>,
     pub(super) media_time: f64,
     pub(super) reported_at: Option<Instant>,
@@ -337,6 +341,19 @@ pub(super) struct Pump {
     pub(super) pending_load: Option<Cmd>,
     /// requestId of the in-flight LOAD, to tie an error answer to it.
     pub(super) load_request: Option<u64>,
+    /// When the in-flight LOAD fails for want of an answer: set when it is sent (`LOAD_DEADLINE`
+    /// after), moved by a newer LOAD, and gone with `load_request` once it is answered.
+    pub(super) load_deadline: Option<tokio::time::Instant>,
+    /// `LOAD_DEADLINE`, or a test's shorter one.
+    pub(super) load_timeout: Duration,
+    /// A LOAD missed its deadline: the `load_timeout` stands until a newer LOAD, and no status of
+    /// the media it was meant to replace (still playing on the receiver) may cover it before the
+    /// page has read it and handed playback back.
+    pub(super) timed_out: bool,
+    /// The requestId of the last LOAD sent, kept past its answer and its timeout. Request ids only
+    /// grow, so a status answering a request sent before it (an older LOAD, replaced or timed out,
+    /// or a poll) describes the media that LOAD displaces, however late it comes.
+    pub(super) last_load: u64,
 }
 
 impl Pump {
@@ -381,6 +398,28 @@ impl Pump {
         self.request_id
     }
 
+    /// The LOAD in flight has had its time: it fails as `load_timeout`, which the page words as a
+    /// television that did not respond and ends the session on, as on any other failed load. A LOAD
+    /// already answered (no `load_request`) has no deadline left to miss.
+    fn expire_load(&mut self, now: tokio::time::Instant) {
+        let Some(deadline) = self.load_deadline else { return };
+        if self.load_request.is_none() {
+            self.load_deadline = None;
+            return;
+        }
+        if now < deadline {
+            return;
+        }
+        eprintln!("[cast] LOAD unanswered for {} s", self.load_timeout.as_secs());
+        self.load_request = None;
+        self.load_deadline = None;
+        self.timed_out = true;
+        set_status(&self.status, |s| {
+            s.state = "error".into();
+            s.error = Some("load_timeout".into());
+        });
+    }
+
     async fn send_load(
         &mut self,
         url: &str,
@@ -394,6 +433,10 @@ impl Pump {
         };
         let id = self.next_id();
         self.load_request = Some(id);
+        self.last_load = id;
+        // A newer LOAD supersedes the older one's deadline with its own, and a timeout before it.
+        self.load_deadline = Some(tokio::time::Instant::now() + self.load_timeout);
+        self.timed_out = false;
         let mut media = json!({
             "contentId": url,
             "streamType": "BUFFERED",
@@ -620,11 +663,39 @@ impl Pump {
             },
             NS_MEDIA => match kind {
                 "MEDIA_STATUS" => {
+                    // After a timeout the receiver still reports the media it kept playing: the
+                    // failure stands until the page has acted on it.
+                    if self.timed_out {
+                        return Ok(false);
+                    }
                     let Some(entry) = payload["status"].as_array().and_then(|a| a.first()) else {
                         return Ok(false);
                     };
                     let player_state = entry["playerState"].as_str().unwrap_or("");
                     let idle_reason = entry["idleReason"].as_str().unwrap_or("");
+                    // While our LOAD is pending, a status of the media it displaces (an answer to
+                    // the poll, a broadcast) says nothing about the new media: taken as its answer,
+                    // it cleared the pending LOAD, and the LOAD's own failure that followed was then
+                    // nobody's — the page went on showing playback. The answer to the LOAD carries
+                    // its requestId, whatever session number the receiver gives the new media.
+                    if let Some(load) = self.load_request {
+                        let answers_load = payload["requestId"].as_u64() == Some(load);
+                        // The answer to a request sent before this LOAD — an older LOAD, replaced or
+                        // timed out, or a poll — is about the media this one displaces, whatever its
+                        // session number: it settles nothing, and its session is the displaced one
+                        // from here on (the polls about it neither). Request ids only grow.
+                        let older = payload["requestId"].as_u64().is_some_and(|id| id != 0 && id < self.last_load);
+                        if older && !answers_load {
+                            if let Some(id) = entry["mediaSessionId"].as_i64() {
+                                self.media_session = Some(id);
+                            }
+                            return Ok(false);
+                        }
+                        let displaced = self.media_session.is_some() && entry["mediaSessionId"].as_i64() == self.media_session;
+                        if displaced && !answers_load {
+                            return Ok(false);
+                        }
+                    }
                     // A LOAD in flight displaces the previous media session,
                     // and the receiver announces that as MEDIA_STATUS
                     // IDLE/INTERRUPTED for the OLD session before the new one
@@ -699,10 +770,13 @@ impl Pump {
 }
 
 /// The session: connect, launch, then pump until told to stop or the wire dies.
+///
+/// `load_timeout` is how long a LOAD may go unanswered (`LOAD_DEADLINE`, a test's shorter one).
 pub(super) async fn run_session(
     device: CastDeviceInfo,
     status: Arc<Mutex<StatusInner>>,
     mut cmd_rx: mpsc::UnboundedReceiver<Cmd>,
+    load_timeout: Duration,
 ) {
     let ip: IpAddr = match device.ip.parse() {
         Ok(ip) => ip,
@@ -767,6 +841,10 @@ pub(super) async fn run_session(
         media_session: None,
         pending_load: None,
         load_request: None,
+        load_deadline: None,
+        load_timeout,
+        timed_out: false,
+        last_load: 0,
     };
 
     // The platform handshake: CONNECT to the platform receiver, ask it what is
@@ -824,6 +902,7 @@ pub(super) async fn run_session(
             },
             _ = tick.tick() => {
                 let mut result = Ok(false);
+                pump.expire_load(tokio::time::Instant::now());
                 if last_traffic.elapsed() > TRAFFIC_TIMEOUT {
                     set_status(&status, |s| {
                         s.state = "error".into();
@@ -908,6 +987,10 @@ pub(crate) async fn probe_receiver(ip: IpAddr, port: u16) -> Result<String, Stri
         media_session: None,
         pending_load: None,
         load_request: None,
+        load_deadline: None,
+        load_timeout: LOAD_DEADLINE,
+        timed_out: false,
+        last_load: 0,
     };
     pump.send(NS_CONNECTION, RECEIVER_ID, json!({ "type": "CONNECT" }))
         .await?;
@@ -927,16 +1010,25 @@ pub(crate) async fn probe_receiver(ip: IpAddr, port: u16) -> Result<String, Stri
             return Err("no RECEIVER_STATUS within 6 s".into());
         }
         let mut len = [0u8; 4];
-        if tokio::time::timeout(left, rd.read_exact(&mut len)).await.is_err() {
-            return Err("no RECEIVER_STATUS within 6 s".into());
+        match tokio::time::timeout(left, rd.read_exact(&mut len)).await {
+            Err(_) => return Err("no RECEIVER_STATUS within 6 s".into()),
+            // Closed before a frame began: nothing more will come, so the check ends now rather than
+            // reading an empty socket until its deadline.
+            Ok(Err(_)) => return Err("connection closed".into()),
+            Ok(Ok(_)) => {}
         }
         let n = u32::from_be_bytes(len) as usize;
         if n > MAX_FRAME {
             return Err("oversized frame".into());
         }
+        // The body is held to the same deadline: a receiver that sends a length and then stalls
+        // must not keep the device check waiting with no limit.
         let mut buf = vec![0u8; n];
-        if rd.read_exact(&mut buf).await.is_err() {
-            return Err("connection closed mid-frame".into());
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(left, rd.read_exact(&mut buf)).await {
+            Err(_) => return Err("no RECEIVER_STATUS within 6 s".into()),
+            Ok(Err(_)) => return Err("connection closed mid-frame".into()),
+            Ok(Ok(_)) => {}
         }
         let Some(msg) = wire::decode(&buf) else {
             continue;

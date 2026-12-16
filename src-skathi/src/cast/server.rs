@@ -50,10 +50,20 @@ pub(super) struct Registered {
     /// was attached to, like everything else this server answers for.
     pub(super) caption: Option<Caption>,
     /// A torrent still downloading, served through librqbit's blocking stream
-    /// (`TorrentService::serve_file`) rather than from `path`: `(info hash,
-    /// file index, name)`. The television's Range requests become piece
-    /// priority exactly as mpv's do.
-    pub(super) torrent: Option<(String, usize, String)>,
+    /// (`TorrentService::serve_file`) rather than from `path`. The television's
+    /// Range requests become piece priority exactly as mpv's do.
+    pub(super) torrent: Option<TorrentSource>,
+}
+
+/// What a torrent registration serves.
+#[derive(Clone)]
+pub(super) struct TorrentSource {
+    pub(super) hash: String,
+    pub(super) index: usize,
+    pub(super) name: String,
+    /// The type the answer names in place of the torrent server's own reading of the name: the
+    /// spelling a DLNA load negotiated and put in its metadata (`torrent_served_as`).
+    pub(super) mime: Option<String>,
 }
 
 pub(super) struct Caption {
@@ -62,6 +72,9 @@ pub(super) struct Caption {
     /// Where the renderer fetches it — also what the video's answer names in
     /// `CaptionInfo.sec` when a Samsung asks for it.
     url: String,
+    /// A copy this player made (a subtitle converted for the renderer), which goes with the
+    /// registration; never the viewer's own file, wherever it lies and whatever its folder is called.
+    owned: bool,
 }
 
 pub(super) struct ServeShared {
@@ -202,20 +215,8 @@ fn simple(status: StatusCode) -> Response<Body> {
 /// that fetched init.mp4 and a segment failed at decoding, and one that asked
 /// for nothing at all is the firewall case the connect flow already warns about.
 async fn serve_cast(shared: Arc<ServeShared>, req: Request<hyper::body::Incoming>, peer: IpAddr) -> Response<Body> {
-    // Per request, not per connection: a receiver keeps its connection alive
-    // across a change of file, and the list is cleared on every registration —
-    // recorded at accept, the next episode's fetches would come from nobody.
-    {
-        let mut peers = shared.peers.lock().unwrap_or_else(|p| p.into_inner());
-        if peers.len() < 16 && !peers.contains(&peer) {
-            peers.push(peer);
-        }
-    }
-    if peer != shared.own_ip {
-        shared.remote_hits.fetch_add(1, Ordering::Relaxed);
-    }
     if !crate::logs::verbose() {
-        return serve_cast_inner(shared, req).await;
+        return serve_cast_inner(shared, req, peer).await;
     }
     let line = format!(
         "{peer} {} {} range={} timeseek={}",
@@ -233,7 +234,7 @@ async fn serve_cast(shared: Arc<ServeShared>, req: Request<hyper::body::Incoming
             .and_then(|v| v.to_str().ok())
             .unwrap_or("-"),
     );
-    let res = serve_cast_inner(shared, req).await;
+    let res = serve_cast_inner(shared, req, peer).await;
     // The type answered, beside the status: what a renderer that refuses a
     // file it was told is `video/avi` was actually given.
     let content_type = res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("-");
@@ -241,7 +242,22 @@ async fn serve_cast(shared: Arc<ServeShared>, req: Request<hyper::body::Incoming
     res
 }
 
-async fn serve_cast_inner(shared: Arc<ServeShared>, req: Request<hyper::body::Incoming>) -> Response<Body> {
+/// Who asked, counted for the registration they asked for (`peers`, `remote_hits`). Per request,
+/// not per connection: a receiver keeps its connection alive across a change of file, and the list
+/// is cleared on every registration — recorded at accept, the next episode's fetches would come
+/// from nobody. Called under the registration's lock, and only for a request that names it: a
+/// request still in flight for the file before is not a fetch of this one (AirPlay reads both).
+fn count_peer(shared: &ServeShared, peer: IpAddr) {
+    let mut peers = shared.peers.lock().unwrap_or_else(|p| p.into_inner());
+    if peers.len() < 16 && !peers.contains(&peer) {
+        peers.push(peer);
+    }
+    if peer != shared.own_ip {
+        shared.remote_hits.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+async fn serve_cast_inner(shared: Arc<ServeShared>, req: Request<hyper::body::Incoming>, peer: IpAddr) -> Response<Body> {
     if req.method() == Method::OPTIONS {
         return simple(StatusCode::NO_CONTENT);
     }
@@ -258,14 +274,12 @@ async fn serve_cast_inner(shared: Arc<ServeShared>, req: Request<hyper::body::In
     let (base, base_mime, is_dir, torrent, caption) = {
         let reg = shared.reg.lock().unwrap_or_else(|p| p.into_inner());
         match reg.as_ref() {
-            Some(r) if r.token == token => (
-                r.path.clone(),
-                r.mime,
-                r.dir,
-                r.torrent.clone(),
-                r.caption.as_ref().map(|c| c.url.clone()),
-            ),
+            Some(r) if r.token == token => {
+                count_peer(&shared, peer);
+                (r.path.clone(), r.mime, r.dir, r.torrent.clone(), r.caption.as_ref().map(|c| c.url.clone()))
+            }
             Some(Registered { caption: Some(c), .. }) if c.token == token => {
+                count_peer(&shared, peer);
                 (c.path.clone(), caption_mime(&c.path), false, None, None)
             }
             _ => return simple(StatusCode::NOT_FOUND),
@@ -282,12 +296,16 @@ async fn serve_cast_inner(shared: Arc<ServeShared>, req: Request<hyper::body::In
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.trim() == "1")
     });
-    if let Some((hash, index, name)) = torrent {
+    if let Some(TorrentSource { hash, index, name, mime }) = torrent {
         shared.hits.fetch_add(1, Ordering::Relaxed);
         let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(|v| v.to_string());
         let mut res = crate::torrent::service()
             .serve_file(&hash, index, &name, range, req.method() == Method::HEAD)
             .await;
+        // Only over an answer that has a type: a refusal keeps its own.
+        if let Some(value) = mime.filter(|_| res.headers().contains_key(header::CONTENT_TYPE)).and_then(|m| hyper::header::HeaderValue::from_str(&m).ok()) {
+            res.headers_mut().insert(header::CONTENT_TYPE, value);
+        }
         if let Some(value) = caption_header.and_then(|u| hyper::header::HeaderValue::from_str(&u).ok()) {
             res.headers_mut().insert("CaptionInfo.sec", value);
         }
@@ -479,12 +497,15 @@ pub(crate) fn server_peers(service: &Arc<CastService>) -> Vec<IpAddr> {
 /// its own, and hand back its URL — the external subtitle a DLNA renderer is
 /// told about alongside the video. Always named by its token, whatever the
 /// file is called: the renderer reads the format off the extension and has no
-/// use for the name, which therefore never leaves the machine.
-pub(crate) fn attach_caption(service: &Arc<CastService>, file: &std::path::Path) -> Option<String> {
+/// use for the name, which therefore never leaves the machine. `owned`: the file is a copy this
+/// player made, deleted with the registration. `video` is the URL of the registration the caption
+/// goes with: a caption is attached to that one only, never to one that replaced it meanwhile (a
+/// load waiting for its subtitle's conversion while the next one registered its own film).
+pub(crate) fn attach_caption(service: &Arc<CastService>, file: &std::path::Path, owned: bool, video: &str) -> Option<String> {
     let inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
     let server = inner.server.as_ref()?;
     let mut reg = server.shared.reg.lock().unwrap_or_else(|p| p.into_inner());
-    let r = reg.as_mut()?;
+    let r = reg.as_mut().filter(|r| video.contains(&format!("/c/{}/", r.token)))?;
     let token = format!("{:032x}", rand::random::<u128>());
     // The extension goes into a URL, and the URL into a response header (`CaptionInfo.sec`) and into
     // the metadata: letters and digits only, or it is not one a renderer reads anyway.
@@ -494,8 +515,58 @@ pub(crate) fn attach_caption(service: &Arc<CastService>, file: &std::path::Path)
         .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
         .unwrap_or_else(|| "srt".into());
     let url = format!("http://{}:{}/c/{token}/{token}.{ext}", server.ip, server.port);
-    r.caption = Some(Caption { token, path: file.to_path_buf(), url: url.clone() });
+    r.caption = Some(Caption { token, path: file.to_path_buf(), url: url.clone(), owned });
     Some(url)
+}
+
+/// Delete every converted copy in `dir` except the one the current registration serves. DLNA's loads
+/// overlap — one the page has overtaken keeps running after a newer one registered its own copy — so
+/// emptying the folder outright could take the newer load's caption from under it. Done under the
+/// registration's lock, so no `attach_caption` lands between the look and the delete.
+pub(crate) fn clear_unregistered_captions(service: &Arc<CastService>, dir: &std::path::Path) {
+    let inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+    let reg = inner.server.as_ref().map(|s| s.shared.reg.lock().unwrap_or_else(|p| p.into_inner()));
+    let keep = served_caption(reg.as_deref());
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if keep.as_ref() != Some(&path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Delete a converted copy a load made and could not attach (its registration was replaced) — unless
+/// the current registration serves that same file. A copy is named after its source, so a stale load
+/// and the newer one that sent the same subtitle share it. Under the registration's lock, as above.
+pub(crate) fn forget_unattached_caption(service: &Arc<CastService>, file: &std::path::Path) {
+    let inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+    let reg = inner.server.as_ref().map(|s| s.shared.reg.lock().unwrap_or_else(|p| p.into_inner()));
+    if served_caption(reg.as_deref()).as_deref() != Some(file) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The converted copy the registration serves, if it serves one of this player's own.
+fn served_caption(reg: Option<&Option<Registered>>) -> Option<std::path::PathBuf> {
+    reg?.as_ref()?.caption.as_ref().filter(|c| c.owned).map(|c| c.path.clone())
+}
+
+/// The torrent registered behind `url` is answered as `mime` from now on: the type a DLNA load put
+/// in its metadata, which a renderer may refuse to see contradicted by the answer (the same rule
+/// as `serve_one_file`'s `mime`). `false` when `url` is not the torrent registered now.
+pub(crate) fn torrent_served_as(service: &Arc<CastService>, url: &str, mime: &str) -> bool {
+    let inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(server) = inner.server.as_ref() else { return false };
+    let mut reg = server.shared.reg.lock().unwrap_or_else(|p| p.into_inner());
+    match reg.as_mut() {
+        Some(Registered { token, torrent: Some(t), .. }) if url.contains(&format!("/c/{token}/")) => {
+            t.mime = Some(mime.to_string());
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The subtitle formats a renderer is handed, by the types DLNA servers
@@ -543,10 +614,12 @@ pub(super) fn cast_mime(name: &str) -> &'static str {
         "3gp" => "video/3gpp",
         "ogv" => "video/ogg",
         "mp3" => "audio/mpeg",
-        "m4a" | "aac" => "audio/mp4",
+        "m4a" | "m4b" | "aac" => "audio/mp4",
         "flac" => "audio/flac",
         "ogg" | "oga" | "opus" => "audio/ogg",
+        "weba" => "audio/webm",
         "wav" => "audio/wav",
+        "aif" | "aiff" => "audio/aiff",
         _ => "application/octet-stream",
     }
 }
@@ -579,8 +652,7 @@ pub(crate) async fn serve_one_file(
     // name never reaches the wire or the television's screen. DLNA made this
     // the sixth enforcement point the day it started using this function.
     let url_name = if hidden {
-        let ext = basename.rsplit('.').next().unwrap_or("mp4").to_ascii_lowercase();
-        format!("{token}.{ext}")
+        super::util::private_url_name(&token, &basename)
     } else {
         super::util::urlencode(&basename)
     };
@@ -609,11 +681,13 @@ pub(crate) async fn serve_conversion(
     device_ip: IpAddr,
     conversion: Arc<super::convert::Conversion>,
     mime: &'static str,
+    still: impl Fn() -> bool,
 ) -> Result<String, String> {
     use super::convert::{Target, PLAYLIST, STREAM};
     // A listener bound for a conversion a newer start has replaced meanwhile does not take the
-    // newer one's place: see `commit_server`.
-    let wanted = || super::convert::current(service).is_some_and(|c| Arc::ptr_eq(&c, &conversion));
+    // newer one's place: see `commit_server`. Nor does one for a load the caller no longer wants
+    // (`still`: a newer load, a disconnect), asked under the same lock and so never a lock itself.
+    let wanted = || still() && super::convert::current(service).is_some_and(|c| Arc::ptr_eq(&c, &conversion));
     let (ip, port, shared) = ensure_server_for(service, device_ip, wanted).await?;
     let token = format!("{:032x}", rand::random::<u128>());
     let hls = conversion.info.target == Target::Hls;
@@ -625,15 +699,21 @@ pub(crate) async fn serve_conversion(
     // Registered only while it is still the current conversion: one a newer start replaced while
     // the server was being bound (its directory already gone) must not take the newer one's place.
     let owner = conversion.clone();
-    super::convert::while_current(service, &owner, || {
+    let registered = super::convert::while_current(service, &owner, || {
+        if !still() {
+            return false;
+        }
         let mut reg = shared.reg.lock().unwrap_or_else(|p| p.into_inner());
         *reg = Some(Registered { token: token.clone(), path, mime, dir: hls, caption: None, torrent: None });
         *shared.live.lock().unwrap_or_else(|p| p.into_inner()) = Some((token, conversion));
         shared.hits.store(0, Ordering::Relaxed);
         shared.peers.lock().unwrap_or_else(|p| p.into_inner()).clear();
         shared.remote_hits.store(0, Ordering::Relaxed);
-    })
-    .ok_or("canceled")?;
+        true
+    });
+    if registered != Some(true) {
+        return Err("canceled".into());
+    }
     Ok(url)
 }
 
@@ -787,7 +867,7 @@ const LIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// `bytes=a-` or `bytes=a-b` of a stream whose length is not known: `(a, b)`. A suffix range
 /// (`bytes=-n`) needs the length and is not one.
 fn parse_live_range(value: &str) -> Option<(u64, Option<u64>)> {
-    let spec = value.trim().strip_prefix("bytes=")?;
+    let spec = super::util::bytes_spec(value)?;
     let (a, b) = spec.split(',').next()?.split_once('-')?;
     let start = a.trim().parse().ok()?;
     let end = match b.trim() {
@@ -806,7 +886,7 @@ pub(super) async fn ensure_server(
 
 /// `ensure_server` for a caller that may stop being wanted while the listener is bound (`wanted`,
 /// asked when it is committed).
-async fn ensure_server_for(
+pub(super) async fn ensure_server_for(
     service: &Arc<CastService>,
     device_ip: IpAddr,
     wanted: impl Fn() -> bool,
@@ -814,19 +894,13 @@ async fn ensure_server_for(
     let lan_ip = lan_ip_for(device_ip).ok_or("no usable network interface")?;
 
     {
-        let mut inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
-        match inner.server.as_ref() {
-            Some(server) if server.ip == lan_ip => {
-                return Ok((server.ip, server.port, server.shared.clone()));
-            }
-            Some(_) => {
-                // Bound for a device on another subnet; that listener is of no
-                // use to this TV.
-                if let Some(server) = inner.server.take() {
-                    server.halt();
-                }
-            }
-            None => {}
+        let inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // One bound for a device on another subnet is of no use to this TV, but it is replaced
+        // only when a new listener is committed, and only by a caller still wanted then
+        // (`commit_server`): a load that a newer one superseded while it waited here must not take
+        // the newer one's listener down on its way out.
+        if let Some(server) = inner.server.as_ref().filter(|s| s.ip == lan_ip) {
+            return Ok((server.ip, server.port, server.shared.clone()));
         }
     }
 
@@ -937,10 +1011,8 @@ pub(super) fn stop_server(server: Option<Server>) {
         if reg.dir {
             let _ = std::fs::remove_dir_all(&reg.path);
         }
-        if let Some(c) = reg.caption {
-            if is_converted_caption(&c.path) {
-                let _ = std::fs::remove_file(&c.path);
-            }
+        if let Some(c) = reg.caption.filter(|c| c.owned) {
+            let _ = std::fs::remove_file(&c.path);
         }
     }
 }
@@ -948,12 +1020,6 @@ pub(super) fn stop_server(server: Option<Server>) {
 /// Converted subtitles live under this dot-dir of the casting cache, like the
 /// HLS sessions, and like them are transient: one session's worth at a time.
 pub(crate) const CAPTION_DIR: &str = ".subs";
-
-fn is_converted_caption(path: &std::path::Path) -> bool {
-    path.parent()
-        .and_then(|p| p.file_name())
-        .is_some_and(|n| n == CAPTION_DIR)
-}
 
 /// Which of our addresses a device on `device_ip` would fetch from — the same
 /// answer `ensure_server` binds to, exposed for the diagnosis, where "no
@@ -963,11 +1029,28 @@ pub(crate) fn lan_ip_for_device(device_ip: IpAddr) -> Option<IpAddr> {
     lan_ip_for(device_ip)
 }
 
+/// Release the LAN server only while it still answers for the registration behind `token`: a load
+/// that ends without sending anything lets go of what it registered, never of a listener a newer
+/// load has registered its own file with since.
+pub(super) fn release_registration(service: &Arc<CastService>, token: &str) {
+    let server = {
+        let mut inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let ours = inner
+            .server
+            .as_ref()
+            .is_some_and(|s| s.shared.reg.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|r| r.token == token));
+        if ours { inner.server.take() } else { None }
+    };
+    stop_server(server);
+}
+
 /// Release the LAN server on behalf of a transport with its own disconnect
 /// path (DLNA). One entry point rather than handing out the private `Server`.
 pub(crate) fn release_server(service: &Arc<CastService>) {
     let server = {
         let mut inner = service.inner.lock().unwrap_or_else(|p| p.into_inner());
+        // A disconnect: a torrent still being registered for this transport registers nothing.
+        service.begin_load();
         inner.server.take()
     };
     stop_server(server);
@@ -1021,6 +1104,15 @@ mod tests {
 
     /// What a receiver is told a file is, before it fetches a byte of it — a
     /// Cast receiver or a DLNA renderer refuses or mis-plays on a wrong type.
+    /// A growing stream's range, whatever the case of its unit; another unit is not one.
+    #[test]
+    fn live_ranges_read_the_unit_in_any_case() {
+        assert_eq!(parse_live_range("bytes=10-"), Some((10, None)));
+        assert_eq!(parse_live_range("Bytes=10-20"), Some((10, Some(20))));
+        assert_eq!(parse_live_range("items=10-"), None);
+        assert_eq!(parse_live_range("bytes=-10"), None);
+    }
+
     /// By the extension, in any case; an unknown one is octet-stream.
     #[test]
     fn content_types_by_extension() {

@@ -14,12 +14,35 @@ pub(crate) fn urlencode(s: &str) -> String {
     out
 }
 
+/// The last segment of a URL for a file under a private root: the token, and the name's extension
+/// when it has one a receiver can read (the receiver probes the type by it), never anything else of
+/// the name. A name with no such extension (`Private Recording`, `a.tar/ep`) gives the token alone,
+/// since whatever follows its last dot is a piece of the name.
+pub(crate) fn private_url_name(token: &str, name: &str) -> String {
+    let ext = name
+        .rsplit_once('.')
+        .filter(|(stem, ext)| !stem.is_empty() && (1..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext {
+        Some(ext) => format!("{token}.{ext}"),
+        None => token.to_string(),
+    }
+}
+
+/// What follows `bytes=` in a `Range` header. The unit's name is case-insensitive (RFC 9110, 14.1):
+/// `Bytes=0-1` is the same two bytes, not a header to ignore.
+pub(crate) fn bytes_spec(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let (unit, spec) = value.split_once('=')?;
+    unit.trim().eq_ignore_ascii_case("bytes").then_some(spec)
+}
+
 /// `Some(Some((start, end_inclusive)))` for a usable range, `Some(None)` for one that is present but
 /// unsatisfiable, `None` for a header we do not understand (which is served as the whole file, per
 /// RFC 9110). Only the single-range `bytes=` form: that is what a receiver sends, and a multipart
 /// response to a media player would be answering a question nobody asked.
 pub(crate) fn parse_range(value: &str, total: u64) -> Option<Option<(u64, u64)>> {
-    let spec = value.trim().strip_prefix("bytes=")?;
+    let spec = bytes_spec(value)?;
     if spec.contains(',') {
         return None;
     }
@@ -81,6 +104,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_private_name_leaves_only_its_extension() {
+        assert_eq!(private_url_name("t", "Film.MKV"), "t.mkv");
+        assert_eq!(private_url_name("t", "Private Recording"), "t");
+        assert_eq!(private_url_name("t", "Season 1/Episode"), "t");
+        assert_eq!(private_url_name("t", "Season 1.5/Episode"), "t");
+        assert_eq!(private_url_name("t", "notes.my secret plans"), "t");
+        assert_eq!(private_url_name("t", ".hidden"), "t");
+    }
+
+    #[test]
     fn ranges() {
         assert_eq!(parse_range("bytes=0-99", 1000), Some(Some((0, 99))));
         assert_eq!(parse_range("bytes=900-", 1000), Some(Some((900, 999))));
@@ -90,6 +123,9 @@ mod tests {
         assert_eq!(parse_range("bytes=5-2", 1000), Some(None));
         assert_eq!(parse_range("bytes=0-1,5-6", 1000), None);
         assert_eq!(parse_range("items=0-1", 1000), None);
+        // The unit's name is case-insensitive.
+        assert_eq!(parse_range("Bytes=0-1", 1000), Some(Some((0, 1))));
+        assert_eq!(parse_range("BYTES=-100", 1000), Some(Some((900, 999))));
     }
 
     #[test]

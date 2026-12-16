@@ -465,6 +465,25 @@ pub(crate) fn video_level(width: u32, height: u32, fps: f64) -> &'static str {
     }
 }
 
+/// The most macroblocks a second level 4.2 decodes (H.264 Table A-1): the highest level asked for,
+/// and Chromecast's own limit (1080p at 60).
+const MAX_MACROBLOCK_RATE: f64 = 522_240.0;
+
+/// How many of the source's frames make one of the output's: 1 while level 4.2 holds the picture
+/// at its own rate, more for a faster one (1080p at 120 keeps every second frame, at 60). Only
+/// whole steps, so the frames kept are the source's own, evenly spaced.
+pub(crate) fn frame_step(width: u32, height: u32, fps: f64) -> u32 {
+    let macroblocks = (width.div_ceil(16) * height.div_ceil(16)) as f64;
+    (macroblocks * fps.max(1.0) / MAX_MACROBLOCK_RATE).ceil().max(1.0) as u32
+}
+
+/// The source's rate as the plan uses it: the probed average, or 25 when there is none or it is
+/// past any real camera's (a broken header). A high-speed source keeps its own rate, so
+/// `frame_step` brings it down to what the level decodes rather than taking it for 25.
+pub(crate) fn source_rate(fps: f64) -> f64 {
+    if fps.is_finite() && fps > 0.0 && fps <= 1000.0 { fps } else { 25.0 }
+}
+
 /// Everything that decides the encode, fixed for the conversion's life.
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
@@ -480,11 +499,17 @@ pub(crate) struct Plan {
     /// The keyframe interval in frames, beside the forced ones: a stream with no frame near a
     /// multiple of 4 s still gets keyframes.
     pub gop: u32,
+    /// One frame of the output for this many of the source's (`frame_step`).
+    pub step: u32,
 }
 
 impl Plan {
     pub(crate) fn new(target: Target, encoder: Encoder, source: &Source, audio_index: usize) -> Plan {
-        let fps = if source.fps > 0.0 && source.fps < 241.0 { source.fps } else { 25.0 };
+        let fps = source_rate(source.fps);
+        // The output's rate: a picture faster than the level allows is brought down to one it
+        // does, and the level and the keyframe interval are the output's.
+        let step = frame_step(source.width, source.height, fps);
+        let fps = fps / step as f64;
         Plan {
             target,
             encoder,
@@ -495,6 +520,7 @@ impl Plan {
             bitrate: video_bitrate(source.width, source.height),
             level: video_level(source.width, source.height, fps),
             gop: (fps * SEGMENT).round().max(1.0) as u32,
+            step,
         }
     }
 
@@ -540,7 +566,8 @@ pub(crate) fn args(src: &str, plan: &Plan, start: f64, segment: usize, length: O
     }
     // An interlaced picture is deinterlaced (`deint=interlaced` leaves a progressive one alone);
     // H.264 4:2:0 wants even sides; and 8-bit 4:2:0 is what the hardware encoders take.
-    a.extend(["-vf".into(), "bwdif=mode=send_frame:deint=interlaced,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12".into()]);
+    let step = if plan.step > 1 { format!("framestep={},", plan.step) } else { String::new() };
+    a.extend(["-vf".into(), format!("bwdif=mode=send_frame:deint=interlaced,{step}scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12")]);
     a.extend(plan.encoder.args(plan.bitrate, plan.level));
     a.extend(["-g".into(), plan.gop.to_string(), "-force_key_frames".into(), format!("expr:gte(t,n_forced*{SEGMENT})")]);
     match &audio {
@@ -582,20 +609,27 @@ pub(crate) fn args(src: &str, plan: &Plan, start: f64, segment: usize, length: O
     a
 }
 
-/// How many segments a film of `duration` seconds is cut into. A remainder shorter than a
-/// frame is not a segment: the encoder would never make it.
-pub(crate) fn segment_count(duration: f64) -> usize {
-    ((duration - 0.05).max(0.0) / SEGMENT).ceil().max(1.0) as usize
+/// How many segments a film of `duration` seconds at `fps` is cut into: one more for every 4 s
+/// boundary a frame begins at or after, since the keyframe forced there begins a segment (measured
+/// with the packaged ffmpeg: 101 frames at 25 make `seg00001.ts` of 0.04 s, 100 make one segment).
+/// A length that only runs past a boundary without a frame beginning there (23.976 drifts off the
+/// grid) is no segment: the encoder never makes it. The length includes the last frame's own.
+pub(crate) fn segment_count(duration: f64, fps: f64) -> usize {
+    let frame = 1.0 / source_rate(fps);
+    let last_frame = (duration - frame).max(0.0);
+    // The tolerance absorbs floating-point error and a probed length's rounding, and nothing more:
+    // 2998 frames at 29.97 end their last frame's start 0.1 ms before a boundary.
+    ((last_frame + 1e-5) / SEGMENT).floor() as usize + 1
 }
 
 /// The playlist the receiver reads: the whole film, before a frame of it is encoded.
-pub(crate) fn playlist(duration: f64) -> String {
-    let n = segment_count(duration);
+pub(crate) fn playlist(duration: f64, fps: f64) -> String {
+    let n = segment_count(duration, fps);
     let mut text = String::from(
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n",
     );
     for i in 0..n {
-        let length = if i + 1 == n { (duration - SEGMENT * i as f64).max(0.1) } else { SEGMENT };
+        let length = if i + 1 == n { (duration - SEGMENT * i as f64).max(0.001) } else { SEGMENT };
         text.push_str(&format!("#EXTINF:{length:.6},\n{}\n", segment_name(i)));
     }
     text.push_str("#EXT-X-ENDLIST\n");
@@ -677,6 +711,9 @@ struct Run {
     /// earlier run made, or the end of the film.
     first: usize,
     limit: usize,
+    /// The first of the run's segments not made yet, as last seen: kept and moved on as segments
+    /// appear, rather than counted again from `first` on every poll of a waiting request.
+    cursor: usize,
     /// The current run's ffmpeg, while it runs. Replaced only under this lock.
     child: Option<std::process::Child>,
     /// Encoders replaced and not yet reaped. Whichever launch takes the hand-over next reaps every
@@ -762,11 +799,19 @@ impl Conversion {
         };
         run.first = segment;
         run.limit = limit;
+        run.cursor = segment;
         run.outcome = None;
         run.moved_at = Some(Instant::now());
         run.encoded = false;
         run.killed_for = None;
-        let length = (self.plan.target == Target::Hls && limit < self.segments).then(|| (limit - segment) as f64 * SEGMENT);
+        // Never past the picture's end, even to the end of the film: the film's length is its
+        // picture's (`probe`), and a sound track that runs on would otherwise run on in the output
+        // — a DLNA stream longer than the length it was announced with.
+        let length = Some(if self.plan.target == Target::Hls && limit < self.segments {
+            (limit - segment) as f64 * SEGMENT
+        } else {
+            (self.info.duration - start).max(0.0)
+        });
         if let Some(child) = run.child.take() {
             run.retired.push(child);
         }
@@ -891,8 +936,13 @@ impl Conversion {
                     break;
                 }
                 if let Some(v) = line.strip_prefix("speed=") {
+                    // Only once this run has put something out (`out_time_us` comes first in each
+                    // block): before that ffmpeg reports `0x` (nothing over the time so far), which is
+                    // not a pace, and would replace the last run's real one with a zero.
                     if let Ok(speed) = v.trim().trim_end_matches('x').parse::<f64>() {
-                        run.speed = speed;
+                        if run.encoded {
+                            run.speed = speed;
+                        }
                     }
                 } else if let Some(v) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
                     // `out_time_ms` is microseconds too (a known quirk).
@@ -1032,8 +1082,12 @@ impl Conversion {
 
     /// Whether a request for `index` moves the encoder: it is behind where the run began, past
     /// what the run will make, far ahead of it, or the run has ended without it.
-    fn should_move(&self, run: &Run, index: usize) -> bool {
-        let cursor = (run.first..run.limit).find(|&i| !self.has_segment(i)).unwrap_or(run.limit);
+    fn should_move(&self, run: &mut Run, index: usize) -> bool {
+        run.cursor = run.cursor.max(run.first);
+        while run.cursor < run.limit && self.has_segment(run.cursor) {
+            run.cursor += 1;
+        }
+        let cursor = run.cursor;
         index < run.first || index >= run.limit || index > cursor + AHEAD || run.outcome.is_some()
     }
 
@@ -1072,11 +1126,11 @@ impl Conversion {
                     return false;
                 }
                 if !may_move {
-                    if self.should_move(&run, index) {
+                    if self.should_move(&mut run, index) {
                         return false;
                     }
                     None
-                } else if !moved && run.generation == *seen.get_or_insert(run.generation) && self.should_move(&run, index) {
+                } else if !moved && run.generation == *seen.get_or_insert(run.generation) && self.should_move(&mut run, index) {
                     moved = true;
                     self.begin(&mut run, index)
                 } else {
@@ -1109,6 +1163,12 @@ pub(crate) struct ConvertSlot {
 
 fn slot(service: &CastService) -> std::sync::MutexGuard<'_, ConvertSlot> {
     service.convert.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The number of the newest attempt: a test's way to know an attempt has taken its own.
+#[cfg(test)]
+pub(crate) fn epoch_for_tests(service: &CastService) -> u64 {
+    slot(service).epoch
 }
 
 /// What the page asks for.
@@ -1205,7 +1265,7 @@ pub async fn start(service: &Arc<CastService>, a: ConvertArgs) -> Result<Convert
         return Err(why.into());
     }
     let duration = probed.duration;
-    let segments = segment_count(duration);
+    let segments = segment_count(duration, probed.fps);
     let position = a.position.clamp(0.0, duration);
     let first = ((position / SEGMENT).floor() as usize).min(segments - 1);
     let start = match a.target {
@@ -1249,7 +1309,7 @@ pub async fn start(service: &Arc<CastService>, a: ConvertArgs) -> Result<Convert
             std::fs::create_dir_all(&dir).map_err(|_| "unreadable".to_string())?;
             let path = match a.target {
                 Target::Hls => {
-                    std::fs::write(dir.join(PLAYLIST), playlist(duration)).map_err(|_| "no_space".to_string())?;
+                    std::fs::write(dir.join(PLAYLIST), playlist(duration, probed.fps)).map_err(|_| "no_space".to_string())?;
                     dir.join(PLAYLIST)
                 }
                 Target::Ts => dir.join(STREAM),
@@ -1291,7 +1351,9 @@ pub async fn start(service: &Arc<CastService>, a: ConvertArgs) -> Result<Convert
 
         // The first of it, or the reason there is none.
         let ready = match a.target {
-            Target::Hls => conversion.wait_segment(first).await,
+            // A run that failed right after its first segment made the conversion end: the receiver
+            // would be given a playlist whose next segments nothing will make.
+            Target::Hls => conversion.wait_segment(first).await && !matches!(conversion.phase(), Phase::Failed),
             Target::Ts => {
                 let until = Instant::now() + HOLD;
                 loop {
@@ -1400,7 +1462,7 @@ pub(crate) fn by_hand_for(service: &Arc<CastService>, target: Target) -> Arc<Con
             audio: "none",
         },
         plan,
-        segments: segment_count(source.duration),
+        segments: segment_count(source.duration, source.fps),
         run: Mutex::new(Run::default()),
         handoff: Mutex::new(()),
     });
@@ -1614,6 +1676,26 @@ mod tests {
         assert_eq!(video_level(1920, 1080, 30.0), "4.1");
         assert_eq!(video_level(1920, 1080, 50.0), "4.2");
         assert_eq!(video_level(1280, 720, 60.0), "4.1");
+        // Faster than level 4.2 decodes: brought down by whole steps, to a rate it does.
+        assert_eq!(frame_step(1920, 1080, 60.0), 1);
+        assert_eq!(frame_step(1920, 1080, 120.0), 2);
+        assert_eq!(frame_step(1920, 1080, 90.0), 2);
+        assert_eq!(frame_step(1920, 1080, 240.0), 4);
+        assert_eq!(frame_step(1280, 720, 120.0), 1);
+        // Above 240 the probed rate still decides: 1080p at 300 keeps every fifth frame, at 60.
+        for (fps, step) in [(241.0, 4), (300.0, 5)] {
+            let plan = Plan::new(Target::Hls, Encoder::VideoToolbox, &Source { fps, ..source(1920, 1080, None) }, 0);
+            assert_eq!((plan.step, plan.level), (step, "4.2"), "{fps}");
+            assert!(fps / step as f64 * 8160.0 <= MAX_MACROBLOCK_RATE, "{fps}");
+        }
+        assert_eq!(Plan::new(Target::Hls, Encoder::VideoToolbox, &Source { fps: 90000.0, ..source(1920, 1080, None) }, 0).step, 1);
+        let fast = Plan::new(Target::Hls, Encoder::VideoToolbox, &Source { fps: 120.0, ..source(1920, 1080, None) }, 0);
+        assert_eq!((fast.step, fast.level, fast.gop), (2, "4.2", 240));
+        let s = args("/m/x.mp4", &fast, 0.0, 0, None, "/c/d").join(" ");
+        assert!(s.contains("deint=interlaced,framestep=2,scale="), "{s}");
+        let film = Plan::new(Target::Hls, Encoder::VideoToolbox, &source(1920, 1080, None), 0);
+        assert_eq!(film.step, 1);
+        assert!(!args("/m/x.mp4", &film, 0.0, 0, None, "/c/d").join(" ").contains("framestep"));
     }
 
     #[test]
@@ -1664,14 +1746,24 @@ mod tests {
 
     #[test]
     fn the_playlist_is_the_whole_film_before_it_is_encoded() {
-        let p = playlist(10.0);
+        let p = playlist(10.0, 24000.0 / 1001.0);
         assert!(p.contains("#EXT-X-PLAYLIST-TYPE:VOD") && p.ends_with("#EXT-X-ENDLIST\n"), "{p}");
         assert_eq!(p.matches("#EXTINF").count(), 3);
         assert!(p.contains("#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n#EXTINF:2.000000,\nseg00002.ts\n"), "{p}");
-        assert_eq!(segment_count(8.0), 2);
-        assert_eq!(segment_count(8.03), 2);
-        assert_eq!(segment_count(8.2), 3);
-        assert_eq!(segment_count(0.0), 1);
+        assert_eq!(segment_count(8.0, 25.0), 2);
+        assert_eq!(segment_count(8.03, 25.0), 2);
+        assert_eq!(segment_count(8.2, 25.0), 3);
+        assert_eq!(segment_count(0.0, 25.0), 1);
+        // A frame that begins on the boundary is a segment of its own, listed at its length.
+        assert_eq!(segment_count(4.0, 25.0), 1);
+        assert_eq!(segment_count(4.04, 25.0), 2);
+        assert!(playlist(4.04, 25.0).ends_with("#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:0.040000,\nseg00001.ts\n#EXT-X-ENDLIST\n"));
+        // 192 frames at 23.976 end 8 ms past a boundary that no frame begins at.
+        assert_eq!(segment_count(192.0 * 1001.0 / 24000.0, 24000.0 / 1001.0), 2);
+        assert_eq!(segment_count(4.0, 0.0), 1);
+        // 2998 frames at 29.97: the last begins at 99.9999 s, before the boundary at 100.
+        assert_eq!(segment_count(2998.0 * 1001.0 / 30000.0, 30000.0 / 1001.0), 25);
+        assert_eq!(segment_count(2999.0 * 1001.0 / 30000.0, 30000.0 / 1001.0), 26);
         assert_eq!(segment_index("seg00012.ts"), Some(12));
         for bad in ["seg12.ts", "seg0001x.ts", "index.m3u8", "seg00012.ts.tmp", "xseg00012.ts"] {
             assert_eq!(segment_index(bad), None, "{bad}");
