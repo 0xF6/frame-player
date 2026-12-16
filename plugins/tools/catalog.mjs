@@ -392,4 +392,4 @@ export function commentFor({ entry, was, problems, notes }) {
 
 // ---- The index ----
 
-export { indexOf } from './index-file.mjs';
+export { indexOf, sequenceOf } from './index-file.mjs';

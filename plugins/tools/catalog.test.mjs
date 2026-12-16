@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
-import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems } from './catalog.mjs';
+import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems, sequenceOf } from './catalog.mjs';
 import { compareVersions, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
@@ -237,4 +237,14 @@ test('the index lists every entry by id and keeps the repository’s own fields 
   assert.deepEqual(index.plugins.map((p) => p.id), ['org.example.archive', 'org.example.shelf']);
   assert.ok(!('listing' in index.plugins[0]) && !('$schema' in index.plugins[0]));
   assert.equal(JSON.parse(indexOf([], 1, 'x')).plugins.length, 0);
+});
+
+test("the index's sequence is its revision's time, not its build's", () => {
+  const now = Date.UTC(2026, 11, 16);
+  assert.equal(sequenceOf('1765843200\n', { ci: true, now }), 1765843200);
+  // An older revision built later keeps its own, lower, sequence.
+  assert.ok(sequenceOf('1765000000', { ci: true, now }) < now / 1000);
+  // Without git: the build's time locally, and an error where the index is signed.
+  assert.equal(sequenceOf(null, { ci: false, now }), now / 1000);
+  for (const told of [null, '', 'fatal: not a git repository']) assert.throws(() => sequenceOf(told, { ci: true, now }), /commit's time/);
 });
