@@ -75,9 +75,27 @@ pub struct Record {
     /// The names of the secrets kept for the plugin: neither system store lists its items, and
     /// removing a plugin has to remove them.
     pub secrets: Vec<String>,
+    /// This installation's own part of the keychain's service name (`secret_store`): a random non-zero
+    /// number given when the record is made ([`Record::fresh`]) and kept by every update, so a plugin
+    /// installed again under the id files its secrets apart from the removed one's, and a cleaner that
+    /// stalled on the removed one can delete nothing of the successor's, in whichever process it runs.
+    /// 0 for a record written before there were vaults: its secrets are under the id alone.
+    pub vault: u64,
+}
+
+/// A random non-zero number, for a removal's generation and an installation's vault. Random rather than
+/// counted: a counter kept in the state starts again where the state was lost, and a stalled cleaner
+/// could then find its own number on somebody else's.
+fn nonzero() -> u64 {
+    std::iter::repeat_with(rand::random::<u64>).find(|g| *g != 0).unwrap_or(1)
 }
 
 impl Record {
+    /// A record made for a plugin with none here: a vault of its own.
+    pub fn fresh() -> Record {
+        Record { vault: nonzero(), ..Record::default() }
+    }
+
     pub fn may(&self, permission: Permission) -> bool {
         self.permissions.contains(&permission)
     }
@@ -122,7 +140,8 @@ pub struct State {
     pub leaving: BTreeMap<String, Leaving>,
 }
 
-/// One removal not finished yet: the names of the secrets it has to delete, and which removal it is.
+/// One removal not finished yet: the names of the secrets it has to delete, the installation's vault
+/// they are filed under ([`Record::vault`]), and which removal it is.
 ///
 /// The `generation` is new for every removal (`Leaving::new`), so a cleaner that stalled (on a keychain
 /// prompt) and finishes after another player completed this removal, installed a plugin under the id
@@ -134,14 +153,12 @@ pub struct State {
 pub struct Leaving {
     pub generation: u64,
     pub secrets: Vec<String>,
+    pub vault: u64,
 }
 
 impl Leaving {
-    pub fn new(secrets: Vec<String>) -> Leaving {
-        // Random rather than counted: a counter kept in the state starts again where the state was
-        // lost, and a stalled cleaner could then find its own number on somebody else's removal.
-        let generation = std::iter::repeat_with(rand::random::<u64>).find(|g| *g != 0).unwrap_or(1);
-        Leaving { generation, secrets }
+    pub fn new(secrets: Vec<String>, vault: u64) -> Leaving {
+        Leaving { generation: nonzero(), secrets, vault }
     }
 }
 
@@ -155,14 +172,16 @@ enum LeavingOnDisk {
         generation: u64,
         #[serde(default)]
         secrets: Vec<String>,
+        #[serde(default)]
+        vault: u64,
     },
 }
 
 impl From<LeavingOnDisk> for Leaving {
     fn from(on_disk: LeavingOnDisk) -> Leaving {
         match on_disk {
-            LeavingOnDisk::Names(secrets) => Leaving { generation: 0, secrets },
-            LeavingOnDisk::Record { generation, secrets } => Leaving { generation, secrets },
+            LeavingOnDisk::Names(secrets) => Leaving { generation: 0, secrets, vault: 0 },
+            LeavingOnDisk::Record { generation, secrets, vault } => Leaving { generation, secrets, vault },
         }
     }
 }
@@ -215,7 +234,7 @@ impl State {
     /// only while the package still says it asks for such addresses, and a yes to an optional
     /// permission while it is still asked for and the sheet did not take it back.
     pub fn approve(&mut self, manifest: &Manifest, hash: &str, choice: &Choice) {
-        let record = self.plugins.entry(manifest.id.clone()).or_default();
+        let record = self.plugins.entry(manifest.id.clone()).or_insert_with(Record::fresh);
         record.approved = hash.to_string();
         record.hosts = manifest.hosts.clone();
         record.user_hosts = manifest.user_hosts;
@@ -413,14 +432,18 @@ mod tests {
         let dir = super::super::package::tests::temp_dir("leaving-state");
         let file = dir.join("state.json");
         let mut state = State::default();
-        let leaving = Leaving::new(vec!["token".into()]);
+        let leaving = Leaving::new(vec!["token".into()], 7);
         assert_ne!(leaving.generation, 0);
-        assert_ne!(Leaving::new(Vec::new()).generation, leaving.generation, "each removal its own");
+        assert_ne!(Leaving::new(Vec::new(), 7).generation, leaving.generation, "each removal its own");
         state.leaving.insert("org.example.shelf".into(), leaving.clone());
         state.save(&file).unwrap();
         assert_eq!(State::load(&file).unwrap().leaving["org.example.shelf"], leaving);
         std::fs::write(&file, r#"{"format":1,"leaving":{"org.example.shelf":["token"]}}"#).unwrap();
-        assert_eq!(State::load(&file).unwrap().leaving["org.example.shelf"], Leaving { generation: 0, secrets: vec!["token".into()] });
+        assert_eq!(State::load(&file).unwrap().leaving["org.example.shelf"], Leaving { generation: 0, secrets: vec!["token".into()], vault: 0 });
+        // A record and a removal of before vaults: their secrets are under the id alone.
+        std::fs::write(&file, r#"{"format":1,"plugins":{"org.example.shelf":{"secrets":["token"]}},"leaving":{"org.example.other":{"generation":5,"secrets":[]}}}"#).unwrap();
+        let old = State::load(&file).unwrap();
+        assert_eq!((old.plugins["org.example.shelf"].vault, old.leaving["org.example.other"].vault), (0, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

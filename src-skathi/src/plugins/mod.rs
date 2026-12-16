@@ -5,7 +5,7 @@
 //! manifest (`manifest.rs`), keeps its package (`package.rs`), keeps what the viewer decided about it
 //! (`state.rs`) and answers, for a plugin that is on, what its code cannot do for itself: two small
 //! stores of its own (`values.rs`, under `plugin-data/<id>/`) and secrets in the system's store
-//! (`credentials.rs`, under `plugin.<id>`). The code runs in a Skathi isolate the page makes: the host
+//! (`credentials.rs`, under `plugin.<id>.<vault>`, one vault per installation). The code runs in a Skathi isolate the page makes: the host
 //! hands it over as text and never executes it. Requests are the isolate's own `fetch`, granted from
 //! [`access::Access::patterns`]; what the player fetches for a plugin, its pictures and its films, goes
 //! through [`gate`].
@@ -384,7 +384,7 @@ impl Store {
                     return Ok(());
                 }
             }
-            crate::credentials::delete(&secret_store(id), key).map_err(failed)?;
+            Self::delete_left(id, &cleaning.leaving, key).map_err(failed)?;
         }
         cleaning.partition.map_err(failed)?;
         self.change(|s| {
@@ -393,6 +393,13 @@ impl Store {
             }
             Ok(())
         })
+    }
+
+    /// One secret of a removal, from the removed installation's own vault: a successor under the id has
+    /// another, so this deletes nothing of its, however long after the check above it runs and in
+    /// whichever process (`secrets_turn` is this process's alone).
+    fn delete_left(id: &str, leaving: &Leaving, key: &str) -> Result<(), String> {
+        crate::credentials::delete(&secret_store(id, leaving.vault), key)
     }
 
     /// Inside the change that puts a plugin here, after it was found to be the one the sheet allowed
@@ -661,12 +668,10 @@ impl Store {
         self.change(|s| {
             nothing_left(s, id)?;
             disk::set_aside(&dir).map_err(|e| format!("removing the plugin: {e}"))?;
-            let mut secrets = s.plugins.remove(id).map(|r| r.secrets).unwrap_or_default();
-            // A removal of its own: a cleaner still on an earlier one acknowledges nothing of this.
-            if let Some(earlier) = s.leaving.remove(id) {
-                secrets.extend(earlier.secrets);
-            }
-            s.leaving.insert(id.to_string(), Leaving::new(secrets));
+            // A removal of its own (`nothing_left` found no earlier one): a cleaner still on an earlier
+            // removal acknowledges nothing of this, and its secrets stay in this installation's vault.
+            let (secrets, vault) = s.plugins.remove(id).map(|r| (r.secrets, r.vault)).unwrap_or_default();
+            s.leaving.insert(id.to_string(), Leaving::new(secrets, vault));
             Ok(())
         })?;
         gate::forget(id);
@@ -823,10 +828,11 @@ impl Store {
     pub fn secret_get(&self, id: &str, key: &str) -> Result<Option<String>, String> {
         check_secret_key(key)?;
         // One the record does not name is not asked for: the keychain is slow, and may prompt.
-        if !self.allowed(id, Permission::Secrets)?.secrets.iter().any(|k| k == key) {
+        let record = self.allowed(id, Permission::Secrets)?;
+        if !record.secrets.iter().any(|k| k == key) {
             return Ok(None);
         }
-        crate::credentials::get(&secret_store(id), key)
+        crate::credentials::get(&secret_store(id, record.vault), key)
     }
 
     pub fn secret_set(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
@@ -837,7 +843,7 @@ impl Store {
         // The name is recorded first: a secret the record does not know would outlive the plugin. A
         // removal from here on waits for its turn and finds the secret under that name.
         let _turn = secrets_turn();
-        let new = self.change(|s| {
+        let (new, vault) = self.change(|s| {
             allowed(s, id, Some(Permission::Secrets))?;
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
             let new = !record.secrets.iter().any(|k| k == key);
@@ -847,11 +853,12 @@ impl Store {
                 }
                 record.secrets.push(key.to_string());
             }
-            Ok(new)
+            Ok((new, record.vault))
         })?;
-        let kept = crate::credentials::set(&secret_store(id), key, value);
+        let store = secret_store(id, vault);
+        let kept = crate::credentials::set(&store, key, value);
         // The name of one that was not kept takes no place, once nothing is known to be under it.
-        if kept.is_err() && new && crate::credentials::delete(&secret_store(id), key).is_ok() {
+        if kept.is_err() && new && crate::credentials::delete(&store, key).is_ok() {
             self.forget_secret(id, key)?;
         }
         kept
@@ -860,8 +867,8 @@ impl Store {
     pub fn secret_remove(&self, id: &str, key: &str) -> Result<(), String> {
         check_secret_key(key)?;
         let _turn = secrets_turn();
-        self.allowed(id, Permission::Secrets)?;
-        crate::credentials::delete(&secret_store(id), key)?;
+        let vault = self.allowed(id, Permission::Secrets)?.vault;
+        crate::credentials::delete(&secret_store(id, vault), key)?;
         self.forget_secret(id, key)
     }
 
@@ -915,9 +922,11 @@ fn check_secret_key(key: &str) -> Result<(), String> {
     valid_secret_key(key).then_some(()).ok_or_else(|| format!("not a secret's name: {key}"))
 }
 
-/// The part of the system's service name a plugin's secrets are filed under (`credentials.rs`).
-fn secret_store(id: &str) -> String {
-    format!("plugin.{id}")
+/// The part of the system's service name a plugin's secrets are filed under (`credentials.rs`): the id
+/// and the installation's vault ([`Record::vault`]), so no two installations under one id share one.
+/// Vault 0 is a record of before vaults, whose secrets are under the id alone.
+fn secret_store(id: &str, vault: u64) -> String {
+    if vault == 0 { format!("plugin.{id}") } else { format!("plugin.{id}.{vault:016x}") }
 }
 
 /// What this build of the player can decode, by FFmpeg's own codec names: what a plugin tells a
@@ -1354,6 +1363,35 @@ mod tests {
     }
 
     #[test]
+    fn a_cleaner_past_its_check_deletes_nothing_of_a_successor_whose_secret_has_the_same_name() {
+        // A cleaner of another player passed its last check (its removal still `leaving`) and waits on
+        // the keychain; meanwhile the removal is finished, a successor installed and its secret kept.
+        let (store, dir) = store("vault");
+        let id = "org.example.vault";
+        let hash = running(&store, &dir, id, false, ALL);
+        let file = dir.join(format!("{id}.fpplugin"));
+        store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
+        store.remove(id).unwrap();
+        let stale = store.begin_cleaning(id).unwrap().unwrap();
+        crate::credentials::set(&secret_store(id, stale.leaving.vault), "token", "first").unwrap();
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
+        store.secret_set(id, "token", "successor").unwrap();
+        let successor = store.state().unwrap().plugins[id].vault;
+        assert_ne!(successor, stale.leaving.vault, "each installation its own vault");
+        assert_ne!(successor, 0);
+        // The keychain answers the stale cleaner's delete now.
+        Store::delete_left(id, &stale.leaving, "token").unwrap();
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("successor"));
+        // An update keeps the vault, so the secrets stay the plugin's.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        assert_eq!(store.state().unwrap().plugins[id].vault, successor);
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("successor"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_stalled_cleaner_finishes_only_the_removal_it_began_on() {
         let (store, dir) = store("generation");
         let id = "org.example.generation";
@@ -1362,7 +1400,8 @@ mod tests {
         // Removed, its secret not deleted yet (the system's store did not let go of it).
         store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
         store.remove(id).unwrap();
-        crate::credentials::set(&secret_store(id), "token", "first").unwrap();
+        let vault = store.state().unwrap().leaving[id].vault;
+        crate::credentials::set(&secret_store(id, vault), "token", "first").unwrap();
         // Two cleaners begin on that removal and stall, as on a keychain prompt; a third finishes it.
         let first = store.begin_cleaning(id).unwrap().unwrap();
         let second = store.begin_cleaning(id).unwrap().unwrap();
@@ -1375,7 +1414,8 @@ mod tests {
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         store.secret_set(id, "token", "successor").unwrap();
         store.finish_cleaning(id, first).unwrap();
-        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap().as_deref(), Some("successor"));
+        let successor = store.state().unwrap().plugins[id].vault;
+        assert_eq!(crate::credentials::get(&secret_store(id, successor), "token").unwrap().as_deref(), Some("successor"));
 
         // The successor removed in its turn, its partition held: the second cleaner, back, leaves that
         // removal's record, and the removal's own cleaning finishes it later.
@@ -1513,13 +1553,14 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         store.secret_set(id, "token", "s3").unwrap();
         assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
+        let vault = store.state().unwrap().plugins[id].vault;
         assert!(store.secret_set(id, "Bad Key", "x").is_err());
         assert!(store.secret_set(id, "long", &"x".repeat(MAX_SECRET + 1)).is_err());
 
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty());
         assert!(!store.data.join(id).exists());
-        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
+        assert_eq!(crate::credentials::get(&secret_store(id, vault), "token").unwrap(), None);
         assert!(store.state().unwrap().plugins.is_empty());
         assert!(store.store_set(id, false, "a", "1".into()).is_err() && !store.data.join(id).exists());
         store.remove(id).unwrap();
@@ -1776,10 +1817,11 @@ mod tests {
         let file = dir.join(format!("{id}.fpplugin"));
         assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
         // The system's store gives way.
-        crate::credentials::set(&secret_store(id), "token", "s3").unwrap();
+        let vault = store.state().unwrap().leaving[id].vault;
+        crate::credentials::set(&secret_store(id, vault), "token", "s3").unwrap();
         store.install_now(&file, &hash, &Choice::default()).unwrap();
         assert!(store.state().unwrap().leaving.is_empty() && !store.data.join(id).exists());
-        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
+        assert_eq!(crate::credentials::get(&secret_store(id, vault), "token").unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
