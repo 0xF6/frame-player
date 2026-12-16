@@ -62,6 +62,13 @@ export interface PluginSource extends FilmId {
   skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
   /** The plugin that opened it was removed: another one under its id hears nothing of it. */
   orphan?: boolean;
+  /**
+   * Where the player itself reads it from, outside mpv, for its opening and credits (`skip-detect.svelte.ts`):
+   * the plugin's own address and headers, through the gate. In memory only, as the rest of this record.
+   */
+  fetch?: { address: string; headers: [string, string][] };
+  /** The season the plugin put around it, by keys (`Film.episodes`): mpv's queue holds their references. */
+  queue?: { films: { key: string; title: string }[]; at: number };
 }
 
 const REF = 'plugin://';
@@ -246,11 +253,80 @@ export function groupOf(path: string | null | undefined): string | null {
   return known(path)?.group ?? null;
 }
 
+// ---- Its season in the queue ----
+
+/**
+ * The names of the films queued by reference (`plugin://…` in mpv's playlist, never an address): mpv has no title
+ * for an entry it has not opened, and a reference's own words are an encoded key. As many as a few queues hold.
+ */
+const QUEUED_TITLES = 1000;
+const queuedTitles = new Map<string, string>();
+
+export function noteQueuedTitle(ref: string, title: string): void {
+  queuedTitles.delete(ref);
+  queuedTitles.set(ref, title);
+  while (queuedTitles.size > QUEUED_TITLES) queuedTitles.delete(queuedTitles.keys().next().value as string);
+}
+
+/** The last season a plugin put in the queue (`queueSeason`), in memory; dropped with the plugin (`noteGone`). */
+interface KeptSeason {
+  plugin: string;
+  source: string;
+  films: { key: string; title: string }[];
+}
+let lastSeason: KeptSeason | null = null;
+
+export function rememberSeason(season: KeptSeason): void {
+  lastSeason = season;
+}
+
+/** The season kept for this plugin and source, if the last one is theirs. */
+export function lastSeasonOf(film: { plugin: string; source: string }): KeptSeason | null {
+  return lastSeason && lastSeason.plugin === film.plugin && lastSeason.source === film.source ? lastSeason : null;
+}
+
+/** What a queued reference is called; null for any other entry. */
+export function queuedTitleOf(path: string): string | null {
+  return isPluginRef(path) ? (queuedTitles.get(path) ?? parsePluginRef(path)?.key ?? null) : null;
+}
+
+// ---- Reading one for its sound ----
+
+/** A plugin's film as the host reads it for its opening and credits: whose, under which reference, from where now. */
+export interface FilmToRead {
+  plugin: string;
+  reference: string;
+  address: string;
+  headers: [string, string][];
+}
+
+/** The film playing at `path`, as the host reads it; null for anything but a plugin's film that says where it is. */
+export function filmPlaying(path: string | null | undefined): FilmToRead | null {
+  const source = pluginSourceOf(path);
+  if (!source?.fetch || source.orphan) return null;
+  return { plugin: source.plugin, reference: pluginRef(source), address: source.fetch.address, headers: source.fetch.headers };
+}
+
+let reader: ((ref: string) => Promise<FilmToRead | null>) | null = null;
+
+/** Who asks a plugin where a queued film is now, to read it: `playback.svelte.ts`, which this leaf cannot import. */
+export function setFilmReader(read: (ref: string) => Promise<FilmToRead | null>): void {
+  reader = read;
+}
+
+/**
+ * Where a queued film (by its reference) is now, asked of its plugin for reading, not for playing: nothing is
+ * opened, and a plugin may answer nothing. Null when it is not running or does not say.
+ */
+export function filmToRead(ref: string): Promise<FilmToRead | null> {
+  return reader ? reader(ref) : Promise.resolve(null);
+}
+
 // ---- Opening one from its card ----
 
 /** How an opening by reference ended: handed to mpv, given way to a newer open, or refused and said on screen. */
 export type RefOpened = 'opened' | 'overtaken' | 'failed';
-type Opener = (ref: string, run?: Attempt) => Promise<RefOpened>;
+type Opener = (ref: string, run?: Attempt, press?: boolean) => Promise<RefOpened>;
 
 let opener: Opener | null = null;
 
@@ -261,10 +337,11 @@ export function setPluginOpener(open: Opener): void {
 
 /**
  * Plays the film a card's reference names, by asking its plugin, which must be on and may refuse. `run`: an
- * open already begun for it (undo's), which the plugin's film then belongs to.
+ * open already begun for it (undo's), which the plugin's film then belongs to. `press`: the viewer pressed for
+ * it (a card); the queue's openings, which its countdown makes too, are not a press and give the plugin none.
  */
-export function openPluginRef(ref: string, run?: Attempt): Promise<RefOpened> {
-  return opener ? opener(ref, run) : Promise.resolve('failed');
+export function openPluginRef(ref: string, run?: Attempt, press = true): Promise<RefOpened> {
+  return opener ? opener(ref, run, press) : Promise.resolve('failed');
 }
 
 // ---- Which plugins are on: asked by the history, which cannot import the list itself ----
@@ -295,6 +372,9 @@ export const pluginsCameLate = (): boolean => late;
 export function noteGone(id: string): void {
   gone.add(id);
   for (const source of sources.values()) if (source.plugin === id) source.orphan = true;
+  // Its season and the names of its queued films go with it: a reinstall starts from what it says itself.
+  if (lastSeason?.plugin === id) lastSeason = null;
+  for (const ref of [...queuedTitles.keys()]) if (parsePluginRef(ref)?.plugin === id) queuedTitles.delete(ref);
 }
 
 /** Whether the plugin of this film was removed in this run. */

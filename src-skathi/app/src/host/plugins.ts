@@ -6,7 +6,7 @@
 // Every call is a task, a moment of the disk, but those that wait on a server (a link's download, the
 // catalog's card): each of those is started, and answered by the module's `done` event, as in
 // `host/catalog.ts`, so that no worker of Skathi's waits on the network. A failure is the host's message.
-import type { Fetched as NativeFetched, Info as NativeInfo, Labels, Level, Permission } from 'native:plugins';
+import type { Fetched as NativeFetched, Info as NativeInfo, Labels, Level, Permission, RemoteFilm } from 'native:plugins';
 
 import { call } from './calls';
 import { plugins } from './native';
@@ -131,3 +131,18 @@ export const blankPluginLog = (values: string[], url: string): Promise<void> => 
 /** Why a picture or a film was refused since the last time, for the plugin's own log. */
 export const pluginRefusals = (id: string): Promise<string[]> => ask('refusals', (h) => h.refusals(id));
 export const pluginCodecs = (): Promise<Codecs> => ask('capabilities', (h) => h.capabilities());
+
+export type PluginRemoteFilm = RemoteFilm;
+
+// A search over a plugin's film waits on the network and on FFmpeg, so it is started and answered with the
+// module's `done` event, through `started` like a link's download.
+
+/**
+ * The opening (`intro`) or the closing credits (`credits`) of a plugin's film, by its sound shared with other
+ * episodes of the same plugin; null for none. Only the minutes each search needs are read, through the plugins'
+ * gate. A host without plugins finds nothing.
+ */
+export function pluginSkipFind(kind: 'intro' | 'credits', film: RemoteFilm, others: RemoteFilm[]): Promise<{ start: number; end: number } | null> {
+  if (!plugins) return Promise.resolve(null);
+  return started('skipFind', (host, job) => host.skipFind(job, kind, film, others));
+}

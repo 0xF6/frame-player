@@ -123,6 +123,10 @@ test('the media server: a film is its server’s, and an episode goes on from it
   const film = await plugin.fpOpen({ key: 's2-1-2', source: 'attic', resume: null });
   assert.deepEqual([film.source, film.group, film.resume.position], ['attic', 's2', 600]);
   assert.match(film.title, /: the series, 2$/);
+  // Its season by keys, for the player's queue, and never an address.
+  assert.deepEqual(film.episodes.map((e) => e.key), Array.from({ length: 10 }, (_, i) => `s2-1-${i + 1}`));
+  assert.ok(!JSON.stringify(film.episodes).includes('http'));
+  assert.equal((await plugin.fpOpen({ key: 'f3', source: 'attic', resume: null })).episodes, undefined);
   assert.equal(await plugin.fpOpen({ key: 's2-1-2', source: 'another', resume: null }), undefined);
 });
 

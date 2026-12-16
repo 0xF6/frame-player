@@ -94,8 +94,13 @@ promises: [types/index.d.ts](types/index.d.ts). `examples/` has two whole plugin
 - **A film** plays from an address the plugin may reach, and so does everything its playlist names. `headers` go with
   each request. A value cannot end in a backslash, nor hold a control character. `subtitles` (files your server keeps
   beside it), `chapters` (for a stream without its own) and `skip` (the opening and the credits) feed the player's
-  subtitle menu, chapter list and Skip button. A film from a server with an accepted certificate gets no cookie marked
-  `Secure`: send a key in `headers` or the address.
+  subtitle menu, chapter list and Skip button. `episodes` (or `previous` and `next`) is the season around it, by keys:
+  the player's queue, Next and Previous and the next episode at the end come from it, and each is asked of `open` just
+  before it plays, so a plugin that gives a season answers `open` for every key in it. While one episode plays,
+  `open` is also asked for the next with `prepare: true`: nothing plays, the player reads a few minutes of its start
+  and end to find its opening and credits (the viewer can switch that off; never on a metered connection). Give
+  `skip` and nothing of your films is read. A film from a server with an
+  accepted certificate gets no cookie marked `Secure`: send a key in `headers` or the address.
 - **What the player plays as it is** (`player.capabilities()`, with `player.open`): video and audio codecs, containers,
   segmented streams, HDR kinds, subtitle formats and the largest picture, by FFmpeg's names, so that a media server
   can send the file itself rather than a transcode. It is the same on every machine (what the player's decoders take,

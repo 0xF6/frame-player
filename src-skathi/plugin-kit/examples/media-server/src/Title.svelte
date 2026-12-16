@@ -9,8 +9,10 @@
   const choices = $derived(Array.from({ length: item.seasons ?? 0 }, (_, i) => ({ value: String(i + 1), label: t('title.season', { number: i + 1 }) })));
   const left = $derived(item.minutes - Math.round(item.position / 60));
 
-  function play({ id, position, watched }: Item | Episode, title: string, group?: string) {
-    return player.open({ key: id, title, group, ...server.film(id), resume: { position, updatedAt: watched } });
+  function play({ id, position, watched }: Item | Episode, title: string, group?: string, season?: Episode[]) {
+    // An episode goes with its season by keys: the queue's other films are asked of `open` when they play.
+    const episodes = season?.map((e) => ({ key: e.id, title: `${e.number}. ${e.title}` }));
+    return player.open({ key: id, title, group, episodes, ...server.film(id), resume: { position, updatedAt: watched } });
   }
 </script>
 
@@ -35,7 +37,7 @@
             text={e.about}
             image={server.picture(e.still)}
             progress={e.position / 60 / e.minutes}
-            onpress={() => play(e, `${item.title}, ${e.number}`, item.id)}
+            onpress={() => play(e, `${item.title}, ${e.number}`, item.id, items)}
           />
         {/each}
       </fp-list>

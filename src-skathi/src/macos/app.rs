@@ -1068,6 +1068,7 @@ pub fn main() {
             crate::subtitles_module::attach(host.handle());
             crate::ytdlp::attach(host.handle());
             crate::torrent_module::attach(host.handle());
+            crate::plugins_module::attach(host.handle());
             // The green button and AppKit's menu item take the page's way in (fullscreen.rs).
             let ui2 = core.clone();
             fullscreen::install(Box::new(move || {

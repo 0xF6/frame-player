@@ -32,7 +32,7 @@ import {
   frameStepNoteRestart,
 } from './frame-step.svelte';
 import { flushPosition, maybeRecordPosition, rememberTitle } from './history.svelte';
-import { pluginFileLoaded, pluginLoadFailed, pluginPropertyChanged } from './plugins/playback.svelte';
+import { pluginFileLoaded, pluginLoadFailed, pluginPropertyChanged, queuedRefFailed } from './plugins/playback.svelte';
 import { t } from './i18n.svelte';
 import {
   cancelLoadFailure,
@@ -160,6 +160,8 @@ export const playerHooks: PlayerHooks = {
   // A demo that could not open with its sound plays without it, and says
   // nothing: the failure is not one of anything the viewer opened.
   loadFailed: () => {
+    // A plugin's episode queued by reference, which mpv moved onto by itself: asked of its plugin, not failed.
+    if (queuedRefFailed()) return;
     // Read before `fileOpenFailed`, which is the end of the attempt. A room
     // is told when what failed was its film — and when it was a file of the
     // viewer's own, the way back to the room's film is run once the failure

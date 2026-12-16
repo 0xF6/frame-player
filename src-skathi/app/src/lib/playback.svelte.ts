@@ -85,7 +85,8 @@ import {
   toggleMute as mpvToggleMute,
   unmute as mpvUnmute,
 } from './player.svelte';
-import { type PlaylistEntry, playEntry } from './playlist.svelte';
+import { neighbour, type PlaylistEntry, playEntry } from './playlist.svelte';
+import { isPluginRef } from './plugins/sources';
 import { relativeLanding, seek, seekExactly, seekPercent, seekRelative } from './seek.svelte';
 import { sourceId } from './source';
 import { stepBy, togglePlayback } from './step-engine.svelte';
@@ -408,6 +409,12 @@ export function advance(dir: 1 | -1) {
   }
   // Dark first, then the command: see curtain.svelte.ts. The poster of the file
   // being left is taken meanwhile (before-close.ts).
+  // A plugin's episode is queued by reference: its plugin is asked for it (`playEntry`), mpv could not open it.
+  const target = neighbour(dir);
+  if (target && isPluginRef(target.path)) {
+    void playEntry(target);
+    return;
+  }
   void Promise.all([raiseCurtain(), beforeClose()]).then(() => command(dir === 1 ? 'playlist-next' : 'playlist-prev', []));
 }
 

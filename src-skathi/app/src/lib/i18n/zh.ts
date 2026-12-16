@@ -1234,6 +1234,8 @@ export const zh = {
   'set.autoadvance_hint': '文件播放结束几秒后，会自动开始播放下一个文件。剧集中识别出的片尾会在按钮上倒计时，并转到下一集。均可取消。',
   'set.autoskip_intro': '自动跳过片头',
   'set.autoskip_intro_hint': '“跳过片头”按钮倒计时几秒后自动跳过片头（以及前情提要）。点击“观看片头”或按 Esc 可保留。',
+  'set.skip_over_network': '通过网络查找插件剧集的片头和片尾',
+  'set.skip_over_network_hint': '播放来自插件的剧集时，会下载本集和下一集开头与结尾的几分钟，凭音乐找出片头和片尾。按流量计费的网络下不会下载。',
   'set.history': '观看历史',
   'set.history_hint': '播放位置、“继续观看”列表以及磁盘上的缩略图。',
   'set.home_layout': '布局',

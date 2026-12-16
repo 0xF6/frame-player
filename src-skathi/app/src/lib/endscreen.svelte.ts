@@ -290,6 +290,9 @@ let secondsTimer: ReturnType<typeof setInterval> | undefined;
 /// one ending — the property event and `resyncState` both write the mirror —
 /// and a second pass would silently restart the countdown from five.
 let endHandled = false;
+/// The end handled last had no next entry: only such an end is handled again when the queue grows (`onFolderGrew`),
+/// not one that had a next entry and was left without a countdown on purpose (auto-advance off at the time).
+let endWithoutNext = false;
 
 /// Take the skip offer — from the button or from Enter, which is why it is a
 /// function and not an inline handler.
@@ -496,6 +499,7 @@ export function onReachedEnd() {
   endHandled = true;
   const next = neighbour(1);
   const prev = neighbour(-1);
+  endWithoutNext = !next;
   // The last file of a folder still being filled (another program downloading
   // the season) may have a next one by now that the folder's periodic look has
   // not seen: look once more, and if it came, this end is handled again.
@@ -642,7 +646,7 @@ export function initEndScreen() {
   // found the playlist unread, or ran before the file arrived): an end still
   // on screen without a next file is handled again, now that it has one.
   onFolderGrew(() => {
-    if (endHandled && !endOfFile.advancing && !endOfFile.dismissed && player.eofReached && neighbour(1)) {
+    if (endHandled && endWithoutNext && !endOfFile.advancing && !endOfFile.dismissed && player.eofReached && neighbour(1)) {
       endHandled = false;
       onReachedEnd();
     }

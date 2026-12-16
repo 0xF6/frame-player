@@ -152,6 +152,16 @@ pub fn attach(ui: skathi::Handle) {
     let _ = UI.set(ui);
 }
 
+/// Work that waits on a network and on FFmpeg, on the network runtime's blocking pool, as a `job`: neither
+/// the page's thread nor one of Skathi's workers is held while a plugin's film is read.
+async fn blocking<T, F>(work: F) -> Result<Value, String>
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    crate::net_runtime::spawn_blocking(work).await.map_err(|e| format!("internal error: {e}"))?.map(value)
+}
+
 /// Runs `work` on the network runtime and answers the page's call `id` with the `done` event; dropped
 /// while no page listens (a reload: the page that asked is gone with its promise).
 fn job<F>(id: f64, work: F)
@@ -358,6 +368,32 @@ impl PluginsModule {
     pub fn refusals(&self, caller: skathi::Caller, id: String) -> Result<Vec<String>, String> {
         page_only(&caller)?;
         Ok(plugins::gate::take_notes(&id))
+    }
+
+    /// The opening (`kind` `intro`) or the closing credits (`credits`) of a plugin's film, by its sound shared
+    /// with another episode of the same plugin (`others`, tried in order for the credits, the first alone for the
+    /// opening): `{start, end}` or null, as the `done` event of `id`. Each film is `{plugin, reference, address,
+    /// headers}`; only the minutes each search needs are read, through the gate, within its budget.
+    pub fn skip_find(&self, caller: skathi::Caller, id: f64, kind: String, film: Value, others: Value) -> Result<(), String> {
+        page_only(&caller)?;
+        let film: plugins::remote::Film = serde_json::from_value(film).map_err(|e| format!("film: {e}"))?;
+        let others: Vec<plugins::remote::Film> = serde_json::from_value(others).map_err(|e| format!("others: {e}"))?;
+        if others.iter().any(|other| other.plugin != film.plugin) {
+            return Err("a film is compared only with another of its own plugin".into());
+        }
+        let prefix = format!("plugin://{}/", film.plugin);
+        if !std::iter::once(&film).chain(&others).all(|f| f.reference.starts_with(&prefix)) {
+            return Err("a film is kept under its own plugin's reference".into());
+        }
+        match kind.as_str() {
+            "intro" => job(id, blocking(move || match others.first() {
+                Some(other) => crate::intro::intro_find_films(&film, other),
+                None => Ok(None),
+            })),
+            "credits" => job(id, blocking(move || crate::credits::credits_find_films(&film, &others))),
+            _ => return Err(format!("no search called {kind}")),
+        }
+        Ok(())
     }
 
     /// What this build decodes: `{video, audio, subtitle}`, FFmpeg's codec names.

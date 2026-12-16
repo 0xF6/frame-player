@@ -1323,6 +1323,9 @@ export const en = {
   'set.autoskip_intro': 'Skip intros automatically',
   'set.autoskip_intro_hint':
     'The "Skip intro" button counts down a few seconds and skips the opening (and a recap) automatically. "Watch intro" or Esc lets it play.',
+  'set.skip_over_network': 'Find openings and credits of plugin episodes over the network',
+  'set.skip_over_network_hint':
+    'While an episode from a plugin plays, a few minutes of its start and end, and of the next episode, are downloaded to find the opening and the credits by their music. Not on a metered connection.',
   'set.history': 'Watch history',
   'set.history_hint': 'Playback position, the “Continue watching” list and thumbnails on disk.',
   'set.home_layout': 'Layout',

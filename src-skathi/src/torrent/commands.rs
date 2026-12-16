@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use super::dirs::{find_folder, folder_for, is_info_hash, meta_path, Dirs};
 use super::session::{Encryption, SessionPrefs};
 use super::storage::{clear_all, file_disk_size};
-use super::{LocalFile, TorrentInfo, TorrentOnDisk, TorrentService, TorrentStatus};
+use super::{FileRef, LocalFile, TorrentInfo, TorrentOnDisk, TorrentService, TorrentStatus};
 
 /// The process's torrent service: built empty on first use, and the session in
 /// it is still lazy (`ensure_session`), so asking for this costs nothing.
@@ -122,6 +122,86 @@ pub async fn torrent_prefetch(
     index: usize,
 ) -> Result<(), String> {
     service().prefetch(&info_hash, index).await
+}
+
+/// How long a search waits for the windows' pieces: a slow swarm gives up rather than holding the turn.
+const WINDOWS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The opening (`kind` "intro") or the ending song ("credits") of a torrent's file still downloading, found
+/// against `others` (other episodes, tried in order) in the windows only (`windows.rs`): those pieces asked of the
+/// swarm first and waited for, then read where they are, never in a hole. `ahead`: `file` is the next episode,
+/// and its credits' window is fetched too, for when it plays — after its opening is matched, so a slow tail never
+/// holds that answer back. For credits the neighbours already present are compared first, and only then is the
+/// first of `others` pulled. `duration`: the episode playing's, which stands for every episode's when their bytes
+/// are told apart. One turn for the whole search (`take_turn`): a newer search ends every pull of this one.
+pub async fn torrent_skip_find(
+    kind: String,
+    file: FileRef,
+    others: Vec<FileRef>,
+    duration: f64,
+    ahead: bool,
+) -> Result<Option<crate::intro::Span>, String> {
+    use super::windows::take_turn;
+    use crate::intro::Part;
+    let deadline = std::time::Instant::now() + WINDOWS_DEADLINE;
+    let service = service();
+    let turn = take_turn();
+    let part = match kind.as_str() {
+        "intro" => Part::Head,
+        "credits" => Part::Tail,
+        _ => return Err(format!("no search {kind}")),
+    };
+    let Some(first) = others.first() else { return Ok(None) };
+    let Some(mine) = service.pull(&file, duration, &[part], deadline, turn).await? else { return Ok(None) };
+    if part == Part::Head {
+        let Some(neighbour) = service.pull(first, duration, &[part], deadline, turn).await? else { return Ok(None) };
+        let span = match_windows(part, mine, vec![neighbour]).await?;
+        if ahead {
+            // The next episode's credits' minutes, for when it plays: fetched under this search's turn, after its
+            // answer, and given up as any pull is.
+            crate::net_runtime::spawn(async move {
+                let _ = service.pull(&file, duration, &[Part::Tail], deadline, turn).await;
+            });
+        }
+        return Ok(span);
+    }
+    // The neighbours whose tails are here already go first: a first one still downloading does not keep them
+    // from being compared.
+    let mut ready = Vec::new();
+    let mut first_ready = false;
+    for (i, other) in others.iter().enumerate() {
+        if let Some(present) = service.present(other, duration, &[part]).await {
+            first_ready |= i == 0;
+            ready.push(present);
+        }
+    }
+    if !ready.is_empty() {
+        if let Some(span) = match_windows(part, mine.clone(), ready).await? {
+            return Ok(Some(span));
+        }
+    }
+    if first_ready {
+        return Ok(None);
+    }
+    let Some(neighbour) = service.pull(first, duration, &[part], deadline, turn).await? else { return Ok(None) };
+    match_windows(part, mine, vec![neighbour]).await
+}
+
+/// The opening (`Part::Head`) or the ending song of `mine` against `neighbours`, read only in their windows.
+async fn match_windows(part: crate::intro::Part, mine: super::Present, neighbours: Vec<super::Present>) -> Result<Option<crate::intro::Span>, String> {
+    use crate::intro::{Part, Source};
+    crate::net_runtime::spawn_blocking(move || {
+        let _qos = crate::thumbs::background_qos_scoped();
+        let me = Source::Pieces(&mine);
+        let them: Vec<_> = neighbours.iter().map(Source::Pieces).collect();
+        if part == Part::Head {
+            crate::intro::intro_find_sources(&me, &them[0])
+        } else {
+            crate::credits::credits_by_song(&me, &them)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub async fn torrent_release(

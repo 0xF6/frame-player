@@ -40,6 +40,7 @@ import {
   wantsHls,
 } from '../airplay-choice';
 import { isPrivatePath } from '../history.svelte';
+import { isPluginRef } from '../plugins/sources';
 import { t } from '../i18n.svelte';
 import { showOsd } from '../osd.svelte';
 import { displayName } from '../format';
@@ -932,6 +933,8 @@ export async function castAdvance(
 export async function castFollow(entry: PlaylistEntry): Promise<boolean> {
   const device = session.currentDevice;
   if (!device || !cast.active) return false;
+  // A plugin's episode, queued by reference: a plugin's film is not handed to a television.
+  if (isPluginRef(entry.path)) return false;
 
   // The file mpv has now, as a load: the same path opened again (repeat-all on one entry) is told
   // apart from the file that just finished only by it.

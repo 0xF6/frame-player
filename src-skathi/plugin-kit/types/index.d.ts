@@ -49,6 +49,21 @@ export interface Film {
   chapters?: { start: number; title?: string }[];
   /** Where the opening and the closing credits are, in seconds: the Skip button offers them over anything else. */
   skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
+  /**
+   * The season around the film, in its order, up to 300, this film among them: the player's queue, its Next and
+   * Previous, and the next episode when this one ends. Keys, never addresses: `open` is asked for each just before
+   * it plays, as for a film from the history. An episode whose answer names none keeps this list.
+   */
+  episodes?: QueuedFilm[];
+  /** The one before and the one after, when there is no list: used only when `episodes` does not hold this film. */
+  previous?: QueuedFilm;
+  next?: QueuedFilm;
+}
+
+/** A film of the queue: the key `open` is given when it plays, and the name the queue shows meanwhile. */
+export interface QueuedFilm {
+  key: string;
+  title?: string;
 }
 
 export interface PlaybackEvent {
@@ -84,6 +99,13 @@ export interface Plugin {
     source?: string;
     /** The player's own record of it. */
     resume: { position: number; updatedAt: number; finished: boolean } | null;
+    /**
+     * `true` when nothing will play: the next episode of the queue, whose first and last minutes the player reads
+     * while this one plays, to find its opening and credits by their music (only those minutes, through the same
+     * addresses and headers). Answer as for playing, or nothing to have it left alone; a server that starts work
+     * for a stream (a transcode) may prefer the file itself here.
+     */
+    prepare?: true;
   }): Film | void | Promise<Film | void>;
   /**
    * A film of this plugin is being watched (the permission `playback`). What it returns is waited for as any call

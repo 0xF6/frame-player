@@ -13,10 +13,11 @@ export default definePlugin({
   async open({ key, source }) {
     // Of a server they have since left.
     if (source !== server.id) return;
-    const item = await server.call<Item>(`/api/items/${key}`);
+    // An episode comes with its season: the player's Next and Previous, and the next one at the end, ask `open` again.
+    const [item, episodes] = await Promise.all([server.call<Item>(`/api/items/${key}`), server.season(key)]);
     // Or left while it answered: `film` would name the new one's address.
     if (source !== server.id) return;
-    return { key, title: item.title, group: item.group, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
+    return { key, title: item.title, group: item.group, episodes, ...server.film(key), resume: { position: item.position, updatedAt: item.watched } };
   },
 
   async playback(event) {

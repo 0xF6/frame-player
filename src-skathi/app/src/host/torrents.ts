@@ -95,6 +95,22 @@ export function torrentPrefetch<R = void>(arg: FileRef): Promise<R> {
   return job('torrents.prefetch', (m, n) => m.torrentPrefetch(n, arg.infoHash, arg.index));
 }
 /**
+ * The opening or the credits of a torrent's file still downloading, found against `others` in the
+ * minutes they lie in only: those pieces are asked of the swarm first, and read once they are all
+ * there (torrent/windows.rs). `ahead`: `file` is the next episode, whose credits' minutes are
+ * fetched now too. `duration` is the episode playing's. Null when nothing was found, the swarm was
+ * too slow, or a newer search took over.
+ */
+export function torrentSkipFind<R = { start: number; end: number } | null>(arg: {
+  kind: 'intro' | 'credits';
+  file: FileRef;
+  others: FileRef[];
+  duration: number;
+  ahead: boolean;
+}): Promise<R> {
+  return job('torrents.skipFind', (m, n) => m.torrentSkipFind(n, arg.kind, arg.file, arg.others, arg.duration, arg.ahead));
+}
+/**
  * The audio and subtitle streams of a torrent file, read through the loopback server from its head
  * (and its tail, for an MP4 indexed at the end): the catalog's "Tracks". `url` is the file's
  * `TorrentFile.url`; the torrent must be held while this runs (`lib/torrent/probe.svelte.ts`).

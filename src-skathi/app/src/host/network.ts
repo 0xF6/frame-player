@@ -33,3 +33,13 @@ export function onConnectionBetter(then: () => void): () => void {
     network.removeEventListener('online', changed);
   };
 }
+
+/** `then` runs whenever the OS says the connection changed (its cost among it). Returns the unsubscribe. */
+export function onConnectionChange(then: () => void): () => void {
+  try {
+    network.addEventListener('change', then);
+  } catch {
+    return () => {};
+  }
+  return () => network.removeEventListener('change', then);
+}

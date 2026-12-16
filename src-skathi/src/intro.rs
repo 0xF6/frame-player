@@ -39,7 +39,6 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 use ffmpeg::format::sample::Type as SampleType;
 use ffmpeg::format::Sample;
@@ -53,12 +52,12 @@ const RATE: u32 = 11025;
 /// How far into an episode an opening is looked for. Cold opens run five to
 /// eight minutes in the series this was measured on; ten covers them and costs
 /// a second.
-const HEAD_SECONDS: f64 = 600.0;
+pub(crate) const HEAD_SECONDS: f64 = 600.0;
 
 /// How far back from the end an ending song is looked for: the song itself and
 /// a scene after it of up to about four minutes. Measured: an episode whose
 /// song began 3:22 before the end.
-const TAIL_SECONDS: f64 = 360.0;
+pub(crate) const TAIL_SECONDS: f64 = 360.0;
 
 /// An episode shorter than this is not searched for one: an opening of 20 s
 /// inside a ten-minute short would be a large share of it, and a short's
@@ -89,6 +88,14 @@ const CACHE_ENTRIES: usize = 8;
 /// (a stream without timestamps, damage), and its fingerprint is not wanted at
 /// that price.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The most a plugin's film may fetch for one window: ten minutes of a stream of about 6 Mb/s with its picture,
+/// which a server that keeps sound and picture together cannot spare us. A stream whose sound is a rendition of
+/// its own fetches only that.
+const FILM_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The most one window of a plugin's film may take, the network included.
+const FILM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The fingerprints kept on disk, together. Eighteen kilobytes each, so this is
 /// about nine hundred episodes; the least recently used go first.
@@ -131,7 +138,7 @@ struct Fingerprint {
     start: f64,
 }
 
-type Key = (String, u64, Option<SystemTime>, Part);
+type Key = (String, u64, u64, Part);
 
 fn cache() -> &'static Mutex<HashMap<Key, Arc<Fingerprint>>> {
     static CACHE: std::sync::OnceLock<Mutex<HashMap<Key, Arc<Fingerprint>>>> = std::sync::OnceLock::new();
@@ -160,11 +167,39 @@ fn shared_find(path: &str, neighbour: &str, part: Part, epoch: u64) -> Result<Op
     if path == neighbour {
         return Ok(None);
     }
+    Ok(shared(&Source::File(path), &Source::File(neighbour), part, epoch)?.map(|(span, _)| span))
+}
+
+/// Where the sound is read from: a file on disk, or a plugin's film over the network, read only in the minutes a
+/// part needs and only through the plugins' gate (`plugins::remote`).
+pub(crate) enum Source<'a> {
+    File(&'a str),
+    Film(&'a crate::plugins::remote::Film),
+    /// A torrent's file still downloading, read only where its pieces are (`torrent::present`).
+    Pieces(&'a crate::torrent::Present),
+}
+
+impl Source<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Source::File(path) => path,
+            Source::Film(film) => &film.reference,
+            Source::Pieces(present) => &present.path,
+        }
+    }
+}
+
+/// What two sources share in `part`, and where the first one's fingerprint ends (for the tail, about the end of
+/// the file).
+fn shared(a: &Source<'_>, b: &Source<'_>, part: Part, epoch: u64) -> Result<Option<(Span, f64)>, String> {
+    if a.name() == b.name() {
+        return Ok(None);
+    }
     crate::thumbs::init();
     let _qos = crate::thumbs::background_qos_scoped();
     let config = Configuration::preset_test2();
-    let a = fingerprint(path, &config, epoch, part)?;
-    let b = fingerprint(neighbour, &config, epoch, part)?;
+    let a = fingerprint(a, &config, epoch, part)?;
+    let b = fingerprint(b, &config, epoch, part)?;
     let Some(a) = a else { return Ok(None) };
     let Some(b) = b else { return Ok(None) };
     let segments = match_fingerprints(&a.items, &b.items, &config).map_err(|e| format!("match: {e:?}"))?;
@@ -176,7 +211,66 @@ fn shared_find(path: &str, neighbour: &str, part: Part, epoch: u64) -> Result<Op
             start2: b.start + f64::from(s.start2(&config)),
         })
         .collect();
-    Ok(intro_from_pieces(&pieces))
+    let ends = a.start + a.items.len() as f64 * f64::from(config.item_duration_in_seconds());
+    Ok(intro_from_pieces(&pieces).map(|span| (span, ends)))
+}
+
+/// The opening of `a`, by its sound shared with `b` in their first `HEAD_SECONDS`.
+pub(crate) fn intro_find_sources(a: &Source<'_>, b: &Source<'_>) -> Result<Option<Span>, String> {
+    Ok(shared(a, b, Part::Head, crate::thumbs::cache_epoch())?.map(|(span, _)| span))
+}
+
+/// The ending song of `a`, shared with `b` in their last `TAIL_SECONDS`, and where `a`'s sound ends.
+pub(crate) fn ending_find_sources(a: &Source<'_>, b: &Source<'_>, epoch: u64) -> Result<Option<(Span, f64)>, String> {
+    shared(a, b, Part::Tail, epoch)
+}
+
+/// The opening of a plugin's film, by its sound shared with `neighbour`, another episode of the same plugin.
+/// Both are read over the network through the gate, the first `HEAD_SECONDS` of each and no more.
+pub(crate) fn intro_find_films(film: &crate::plugins::remote::Film, neighbour: &crate::plugins::remote::Film) -> Result<Option<Span>, String> {
+    intro_find_sources(&Source::Film(film), &Source::Film(neighbour))
+}
+
+/// The fingerprints kept of a plugin's films go with the plugin: in memory and on disk, by their references. A
+/// reading already under way when this runs keeps nothing either (`Retired`): its write is made under the same
+/// lock and checked against this removal first.
+pub(crate) fn forget_references(prefix: &str) {
+    let mut retired = retired().lock().unwrap_or_else(|e| e.into_inner());
+    retired.count += 1;
+    let count = retired.count;
+    retired.prefixes.push_back((count, prefix.to_string()));
+    while retired.prefixes.len() > RETIRED_KEPT {
+        retired.prefixes.pop_front();
+    }
+    if let Ok(mut cache) = cache().lock() {
+        cache.retain(|key, _| !key.0.starts_with(prefix));
+    }
+    disk::forget_where(|source| source.starts_with(prefix));
+}
+
+/// The removals of plugins' fingerprints so far, the last `RETIRED_KEPT` of them by prefix: what a reading begun
+/// before one of them must not keep.
+struct Retired {
+    count: u64,
+    prefixes: std::collections::VecDeque<(u64, String)>,
+}
+
+const RETIRED_KEPT: usize = 64;
+
+impl Retired {
+    /// Whether a removal since `since` covers `reference`. A removal too old to be named any more counts as one.
+    fn covers(&self, since: u64, reference: &str) -> bool {
+        if self.count == since {
+            return false;
+        }
+        let oldest = self.prefixes.front().map_or(self.count + 1, |(n, _)| *n);
+        oldest > since + 1 || self.prefixes.iter().any(|(n, prefix)| *n > since && reference.starts_with(prefix.as_str()))
+    }
+}
+
+fn retired() -> &'static Mutex<Retired> {
+    static RETIRED: std::sync::OnceLock<Mutex<Retired>> = std::sync::OnceLock::new();
+    RETIRED.get_or_init(|| Mutex::new(Retired { count: 0, prefixes: std::collections::VecDeque::new() }))
 }
 
 /// The longest piece, grown by its neighbours at the same alignment — or
@@ -211,28 +305,54 @@ fn intro_from_pieces(pieces: &[Piece]) -> Option<Span> {
     (MIN_INTRO_SECONDS..=MAX_INTRO_SECONDS).contains(&length).then_some(span)
 }
 
-/// The fingerprint of `part` of the file's default audio, from memory or the
-/// disk when the file has not changed. `None` for a file too short or without
+/// The fingerprint of `part` of the source's default audio, from memory or the
+/// disk when the source has not changed. `None` for a source too short or without
 /// sound.
-fn fingerprint(path: &str, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
+fn fingerprint(source: &Source<'_>, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
+    match source {
+        Source::File(path) => fingerprint_file(path, config, epoch, part),
+        Source::Film(film) => fingerprint_film(film, config, epoch, part),
+        Source::Pieces(present) => fingerprint_pieces(present, config, epoch, part),
+    }
+}
+
+fn fingerprint_file(path: &str, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
-    let key = (path.to_string(), meta.len(), meta.modified().ok(), part);
+    let stamp = disk::Stamp::of(path, &meta);
+    let private = crate::thumbs::is_private(path);
+    kept_or_made(stamp, private, epoch, part, None, || decode(path, config, part))
+}
+
+/// From memory, from the disk (unless `private`), or made by `make` and kept in both. `since`: a plugin's film,
+/// read from that count of removals on (`Retired`) — kept in neither store when its plugin was removed meanwhile.
+fn kept_or_made(stamp: disk::Stamp, private: bool, epoch: u64, part: Part, since: Option<u64>, make: impl FnOnce() -> Result<Option<Fingerprint>, String>) -> Result<Option<Arc<Fingerprint>>, String> {
+    let key = (stamp.path.clone(), stamp.len, stamp.mtime_ns, part);
     if let Some(hit) = cache().lock().map_err(|e| e.to_string())?.get(&key) {
         return Ok(Some(hit.clone()));
     }
-    let stamp = disk::Stamp::of(path, &meta);
-    let file = if crate::thumbs::is_private(path) { None } else { disk::dir().map(|dir| disk::file_in(&dir, &stamp, part)) };
+    let file = if private { None } else { disk::dir().map(|dir| disk::file_in(&dir, &stamp, part)) };
     let kept = file.as_deref().and_then(|file| disk::read(file, &stamp));
+    let fresh = kept.is_none();
     let made = match kept {
         Some(kept) => kept,
         None => {
-            let Some(made) = decode(path, config, part)? else { return Ok(None) };
-            if let Some(file) = &file {
-                disk::write(file, &stamp, epoch, &made);
-            }
+            let Some(made) = make()? else { return Ok(None) };
             made
         }
     };
+    // Both stores are written under the removals' lock, after asking it: a removal either comes before and is
+    // seen here, or after and deletes what was written.
+    let retired = since.map(|_| retired().lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(since), Some(retired)) = (since, &retired) {
+        if retired.covers(since, &stamp.path) {
+            return Ok(None);
+        }
+    }
+    if fresh {
+        if let Some(file) = &file {
+            disk::write(file, &stamp, epoch, &made);
+        }
+    }
     let made = Arc::new(made);
     let mut cache = cache().lock().map_err(|e| e.to_string())?;
     if cache.len() >= CACHE_ENTRIES {
@@ -242,6 +362,44 @@ fn fingerprint(path: &str, config: &Configuration, epoch: u64, part: Part) -> Re
     Ok(Some(made))
 }
 
+/// A plugin's film: kept under its reference (`plugin://…`, never its address) with what its server says tells
+/// this content from another (the length, `ETag` or `Last-Modified`), and read only in the window `part` needs,
+/// within `FILM_BUDGET_BYTES` and `FILM_DEADLINE`. One film is read at a time, whoever asks.
+fn fingerprint_film(film: &crate::plugins::remote::Film, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
+    use crate::plugins::{gate, remote};
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let since = retired().lock().unwrap_or_else(|e| e.into_inner()).count;
+    let store = crate::plugins::Store::of_app();
+    let limits = remote::Limits { bytes: FILM_BUDGET_BYTES, deadline: std::time::Instant::now() + FILM_DEADLINE };
+    let reading = remote::Reading::new(gate::film_grants(&store, &film.plugin), gate::OWN_JAR, film, limits);
+    let (mut input, reader) = remote::open(film, reading.clone())?;
+    let stamp = disk::Stamp::of_film(&film.reference, reader.ranged.then_some(reader.total).flatten(), &reader.stamp);
+    let private = crate::thumbs::is_private(&film.reference);
+    let made = kept_or_made(stamp, private, epoch, part, Some(since), || {
+        let made = decode_input(input.get(), config, part, &|| reading.over(), true)?;
+        // A reading that failed or ran out is part of a window: not a fingerprint of it.
+        let failed = reading.failure.lock().map(|f| f.is_some()).unwrap_or(true);
+        Ok(made.filter(|_| !failed && !reading.over()))
+    });
+    eprintln!("[skip] a plugin's film read for its {} in {} KiB", if part == Part::Head { "opening" } else { "ending" }, reading.spent() >> 10);
+    made
+}
+
+/// A torrent's file still downloading, read only inside the windows whose pieces are verified. Kept apart from
+/// the whole file's fingerprint (its name and mtime change as pieces arrive; a torrent's bytes do not): under the
+/// path with a mark, and its length. A read outside the windows (an estimate that fell short) is no fingerprint.
+fn fingerprint_pieces(present: &crate::torrent::Present, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
+    let stamp = disk::Stamp::of_film(&format!("{}#pieces", present.path), Some(present.len), "");
+    let private = crate::thumbs::is_private(&present.path);
+    kept_or_made(stamp, private, epoch, part, None, || {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        let (mut input, refused) = crate::torrent::present::open(present, move || std::time::Instant::now() >= deadline)?;
+        let made = decode_input(input.get(), config, part, &|| std::time::Instant::now() >= deadline, false)?;
+        Ok(made.filter(|_| !refused.any()))
+    })
+}
+
 fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Fingerprint>, String> {
     // Opening and probing count against the deadline too: FFmpeg asks the
     // callback while it reads, so a file it is fighting is abandoned wherever
@@ -249,6 +407,13 @@ fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Finge
     let deadline = std::time::Instant::now() + DEADLINE;
     let mut ictx = ffmpeg::format::input_with_interrupt(path, move || std::time::Instant::now() >= deadline)
         .map_err(|e| format!("open: {e}"))?;
+    decode_input(&mut ictx, config, part, &|| std::time::Instant::now() >= deadline, false)
+}
+
+/// The fingerprint of `part` of an opened input. `over`: the time (or the budget) is spent. `audio_only`: every
+/// other stream is discarded, which lets a segmented stream leave the picture's renditions unread (a file reads
+/// the same bytes either way, measured: see below).
+fn decode_input(ictx: &mut ffmpeg::format::context::Input, config: &Configuration, part: Part, over: &dyn Fn() -> bool, audio_only: bool) -> Result<Option<Fingerprint>, String> {
     let duration = ictx.duration() as f64 / 1_000_000.0;
     if duration < MIN_EPISODE_SECONDS {
         return Ok(None);
@@ -258,8 +423,19 @@ fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Finge
         Part::Head => (0.0, HEAD_SECONDS),
         Part::Tail => ((duration - TAIL_SECONDS).max(0.0), f64::INFINITY),
     };
-    let Some(stream) = ictx.streams().best(ffmpeg::media::Type::Audio) else { return Ok(None) };
-    let index = stream.index();
+    let Some(index) = ictx.streams().best(ffmpeg::media::Type::Audio).map(|stream| stream.index()) else { return Ok(None) };
+    if audio_only {
+        // SAFETY: the streams of the open context, each a plain field set while `ictx` is alive.
+        unsafe {
+            let ctx = ictx.as_mut_ptr();
+            for i in 0..(*ctx).nb_streams as usize {
+                if i != index {
+                    (**(*ctx).streams.add(i)).discard = ffmpeg::ffi::AVDiscard::ALL;
+                }
+            }
+        }
+    }
+    let Some(stream) = ictx.stream(index) else { return Ok(None) };
     // The picture's packets are read too, and that is most of the bytes. Setting
     // the other streams to AVDISCARD_ALL was measured and saves none of them:
     // Matroska reads a cluster whole to find its blocks, and an interleaved MP4
@@ -306,7 +482,7 @@ fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Finge
         // failed or was cut short by the deadline, and a fingerprint of half
         // the opening must not be cached as the whole of it.
         let Ok((s, packet)) = item else { return Ok(None) };
-        if std::time::Instant::now() >= deadline {
+        if over() {
             return Ok(None);
         }
         if s.index() != index || decoder.send_packet(&packet).is_err() {
@@ -334,7 +510,7 @@ fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Finge
     }
     // A demuxer may report a read the deadline cut short as the end of the
     // file, so the clock is asked once more before anything is cached.
-    if std::time::Instant::now() >= deadline {
+    if over() {
         return Ok(None);
     }
     printer.finish();
@@ -392,6 +568,15 @@ pub(crate) mod disk {
                     .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
                     .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
             }
+        }
+    }
+
+    impl Stamp {
+        /// A plugin's film, by its reference: its length when the server said it, and a hash of what tells its
+        /// content from another (`ETag`, `Last-Modified`), 0 for nothing said.
+        pub(super) fn of_film(reference: &str, len: Option<u64>, said: &str) -> Stamp {
+            let hash = said.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+            Stamp { path: reference.to_string(), len: len.unwrap_or(0), mtime_ns: if said.is_empty() { 0 } else { hash } }
         }
     }
 
@@ -584,6 +769,22 @@ pub(crate) mod disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_removed_during_a_reading_keeps_nothing_of_it() {
+        let mut retired = Retired { count: 0, prefixes: std::collections::VecDeque::new() };
+        assert!(!retired.covers(0, "plugin://a/_/k"), "nothing removed since");
+        retired.count = 1;
+        retired.prefixes.push_back((1, "plugin://a/".into()));
+        assert!(retired.covers(0, "plugin://a/_/k"));
+        assert!(!retired.covers(0, "plugin://b/_/k"), "another plugin's film is kept");
+        assert!(!retired.covers(1, "plugin://a/_/k"), "a reading begun after the removal is the reinstall's");
+        // Removals too old to be named: whatever was read across them is not kept.
+        retired.count = 100;
+        retired.prefixes = (37..=100).map(|n| (n, format!("plugin://x{n}/"))).collect();
+        assert!(retired.covers(10, "plugin://b/_/k"));
+        assert!(!retired.covers(100, "plugin://b/_/k"));
+    }
 
     fn piece(start1: f64, end1: f64, start2: f64) -> Piece {
         Piece { start1, end1, start2 }

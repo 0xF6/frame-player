@@ -302,6 +302,11 @@ declare module 'native:torrents' {
   export function torrentFolder(job: Job, infoHash: string): void;
   export function torrentOfflineFile(job: Job, infoHash: string, index: number): void;
   export function torrentPrefetch(job: Job, infoHash: string, index: number): void;
+  /**
+   * The opening (`kind` "intro") or credits ("credits") of a file still downloading, in its windows only
+   * (torrent/windows.rs). `file` and `others` are `{infoHash, index}`. Answers a span or null.
+   */
+  export function torrentSkipFind(job: Job, kind: string, file: unknown, others: unknown, duration: number, ahead: boolean): void;
   /** Answers `Tracks` (torrent/tracks.rs) for the file at `url`, one of the player's own stream URLs. */
   export function torrentProbe(job: Job, url: string): void;
   export function torrentRelease(job: Job, infoHash: string): void;
@@ -526,6 +531,19 @@ declare module 'native:plugins' {
   export function refusals(id: string): Promise<string[]>;
   /** What this build decodes, by FFmpeg's codec names. */
   export function capabilities(): Promise<{ video: string[]; audio: string[]; subtitle: string[] }>;
+  /** A plugin's film over the network: whose, its reference, its address now, the plugin's headers. */
+  interface RemoteFilm {
+    plugin: string;
+    reference: string;
+    address: string;
+    headers: [string, string][];
+  }
+  /**
+   * The opening (`intro`) or the credits (`credits`) of `film` by its sound shared with `others`: returns at once,
+   * the answer (`{start, end}` or null) is the `done` event of `job` (plugins_module.rs).
+   */
+  export function skipFind(job: number, kind: 'intro' | 'credits', film: RemoteFilm, others: RemoteFilm[]): void;
+  export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
 }
 
 declare module 'native:importv1' {
