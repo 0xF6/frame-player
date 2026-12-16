@@ -1825,7 +1825,7 @@ export const en = {
   'plugin.link_catalog': 'A link asks to install the plugin {id} from the {app} catalog.',
   'plugin.link_url': 'A link asks to install a plugin from {host}.',
   'plugin.link_unreviewed': 'It is not from the catalog: nobody at {app} has looked at it. Install only what you trust.',
-  'plugin.link_nothing_yet': 'Nothing has been downloaded yet. Look at it to download the plugin and see what it can do: it is installed only if you agree, and switched off.',
+  'plugin.link_nothing_yet': 'Nothing has been downloaded yet. Look at it to download the plugin and see what it can do: it is installed only if you agree, and a new plugin starts switched off.',
   'plugin.link_look': 'Look at it',
   'plugin.link_fetching_title': 'Downloading the plugin',
   'plugin.link_fetching': 'From {host}…',

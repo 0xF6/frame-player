@@ -74,6 +74,10 @@ class Plugins {
   states = $state<Record<string, State>>({});
   ask = $state<PluginAsk | null>(null);
   busy = $state(false);
+  /** From the system's picker for "Install from a file…" or a developer's folder to the end of what was
+   *  picked: a link or a package file from the system waits, or its question would take the slot the
+   *  picked file's sheet needs, and the file would be taken for declined with nothing said. */
+  picking = $state(false);
   /** What the last installation, switch or removal failed with. */
   error = $state('');
   /** Why the host's list cannot be read, when it cannot: then nothing of any plugin runs (a later version's state). */
@@ -432,32 +436,39 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     // would be asked about as a new plugin (a file opened as the player starts).
     if (!plugins.loaded) await refreshPlugins();
     const offered = await offer(host);
-    const { inspection, downloaded } = offered;
-    const choice = await askConsent({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) });
-    if (!choice) {
-      await offered.drop?.().catch(() => {});
-      ended = 'declined';
-      return;
-    }
-    const id = inspection.manifest.id;
-    const was = pluginById(id);
-    const held = manager.held(id);
-    // The files that ran until now are not the ones that will: the old code is gone before they change.
-    await stopPlugin(id);
-    // The wait has an end, which is not the old code's: one still running keeps its files as they are.
-    if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
+    // A download is the host's to delete unless it was handed to the installation, which takes it
+    // whatever comes of it: a no, and a stop before the installation (an old isolate that does not end).
+    let handed = false;
     try {
-      // By the hash the viewer was shown: a file exchanged in between is another package.
-      let installed = readRecord(await settled(offered.install(inspection.hash) as Promise<unknown>));
-      // The switch is kept by the host, but for a package in the place of a developer's folder.
-      if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash)));
-      // The page has it only with what the sheet gave, so nothing of it starts with less. A step that fails
-      // reads the host's list again (`settled`), which has whatever was done.
-      put(await withChoice(installed, choice));
-      ended = 'installed';
+      const { inspection, downloaded } = offered;
+      const choice = await askConsent({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) });
+      if (!choice) {
+        ended = 'declined';
+        return;
+      }
+      const id = inspection.manifest.id;
+      const was = pluginById(id);
+      const held = manager.held(id);
+      // The files that ran until now are not the ones that will: the old code is gone before they change.
+      await stopPlugin(id);
+      // The wait has an end, which is not the old code's: one still running keeps its files as they are.
+      if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
+      try {
+        // By the hash the viewer was shown: a file exchanged in between is another package.
+        handed = true;
+        let installed = readRecord(await settled(offered.install(inspection.hash) as Promise<unknown>));
+        // The switch is kept by the host, but for a package in the place of a developer's folder.
+        if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash)));
+        // The page has it only with what the sheet gave, so nothing of it starts with less. A step that fails
+        // reads the host's list again (`settled`), which has whatever was done.
+        put(await withChoice(installed, choice));
+        ended = 'installed';
+      } finally {
+        const now = pluginById(id);
+        if (held && now && mayRun(now)) void resume(id);
+      }
     } finally {
-      const now = pluginById(id);
-      if (held && now && mayRun(now)) void resume(id);
+      if (!handed) await offered.drop?.().catch(() => {});
     }
   });
   return ended;
@@ -471,15 +482,28 @@ async function clearedOfRemoved(): Promise<void> {
 }
 
 /** "Install from a file…" */
-export async function installPluginFromFile(): Promise<void> {
-  const path = await openDialog({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }).catch(() => null);
-  if (path) await installPlugin(path);
+export function installPluginFromFile(): Promise<void> {
+  return fromPicker({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }, installPlugin);
 }
 
 /** "Load a developer's folder…": the folder itself, read again at each start of the plugin. */
-export async function loadDevFolder(): Promise<void> {
-  const path = await openDialog({ directory: true }).catch(() => null);
-  if (path) await loadDevPlugin(path);
+export function loadDevFolder(): Promise<void> {
+  return fromPicker({ directory: true }, loadDevPlugin);
+}
+
+/**
+ * The system's picker, then what is done with what was picked, `plugins.picking` held over both: the
+ * hold ends after the picked file's sheet, not when the picker closes, or a link let through in between
+ * would take the sheet's place.
+ */
+async function fromPicker(options: Parameters<typeof openDialog>[0], then: (path: string) => Promise<unknown>): Promise<void> {
+  plugins.picking = true;
+  try {
+    const path = await openDialog(options).catch(() => null);
+    if (path) await then(path);
+  } finally {
+    plugins.picking = false;
+  }
 }
 
 export function loadDevPlugin(path: string): Promise<void> {

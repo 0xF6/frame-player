@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The runtime as far as a link and a package file need it: one question at a time, answered here.
 const state = vi.hoisted(() => ({
-  plugins: { available: true, ask: null as null | object, busy: false, error: null as string | null },
+  plugins: { available: true, ask: null as null | object, busy: false, picking: false, error: null as string | null },
   answer: null as null | ((yes: boolean) => void),
   installed: [] as string[],
 }));
@@ -31,7 +31,8 @@ vi.mock('./runtime.svelte', () => ({
   },
 }));
 
-const { linkInstall, offerPluginLink, takePluginFile } = await import('./link-install.svelte');
+const { linkInstall, offerPluginLink, takePluginFile, takePluginLink } = await import('./link-install.svelte');
+const { invite } = await import('$lib/sync/link.svelte');
 
 describe('a package file and a link', () => {
   beforeEach(() => {
@@ -55,5 +56,23 @@ describe('a package file and a link', () => {
     expect(linkInstall.file).toBeNull();
     await Promise.resolve();
     expect(state.installed).toEqual(['link', '/films/b.fpplugin']);
+  });
+
+  it('a link and a file from the system wait while a file is picked and installed from the settings', async () => {
+    state.plugins.picking = true;
+    const link = { kind: 'url' as const, url: 'https://plugins.example.com/a.fpplugin', hash: `sha256:${'a'.repeat(64)}` };
+    (invite as { plugin: unknown }).plugin = link;
+    takePluginLink();
+    expect(invite.plugin).toBe(link);
+    expect(state.plugins.ask).toBeNull();
+    linkInstall.file = '/films/b.fpplugin';
+    takePluginFile();
+    expect(linkInstall.file).toBe('/films/b.fpplugin');
+    state.plugins.picking = false;
+    takePluginLink();
+    expect(invite.plugin).toBeNull();
+    await Promise.resolve();
+    expect(state.plugins.ask).not.toBeNull();
+    state.answer?.(false);
   });
 });

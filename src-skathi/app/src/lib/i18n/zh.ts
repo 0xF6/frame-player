@@ -1716,7 +1716,7 @@ export const zh = {
   'plugin.link_catalog': '一个链接请求从 {app} 插件库安装插件 {id}。',
   'plugin.link_url': '一个链接请求从 {host} 安装插件。',
   'plugin.link_unreviewed': '它不在插件库中：{app} 没有人审核过它。只安装你信任的插件。',
-  'plugin.link_nothing_yet': '目前还未下载任何内容。点击查看会下载插件并显示它能做什么：只有你同意后才会安装，且安装后处于关闭状态。',
+  'plugin.link_nothing_yet': '目前还未下载任何内容。点击查看会下载插件并显示它能做什么：只有你同意后才会安装；新安装的插件默认处于关闭状态。',
   'plugin.link_look': '查看',
   'plugin.link_fetching_title': '正在下载插件',
   'plugin.link_fetching': '来自 {host}…',

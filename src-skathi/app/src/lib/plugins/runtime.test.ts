@@ -37,6 +37,7 @@ vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('
     still = arrival.still;
   }) }));
 
+import { open as openDialog } from '$host/dialogs';
 import { APP_NAME } from '$lib/app-name';
 import { beforeQuit } from '$lib/before-quit';
 import { catalog } from '$lib/catalog.svelte';
@@ -106,18 +107,28 @@ const host: PluginHost = {
   refusals: async () => [],
   blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
-  fetchLink: async (url) => ({ ticket: 't-link', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
-  fetchCatalog: async () => ({ ticket: 't-catalog', inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: 'https://plugins.example.com/shelf-2.0.0.fpplugin' }),
+  fetchLink: async (url) => ({ ticket: (issued = 't-link'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
+  fetchCatalog: async () => ({ ticket: (issued = 't-catalog'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: 'https://plugins.example.com/shelf-2.0.0.fpplugin' }),
   catalogCard: async (id) => ({
     id, version: '2.0.0', name: 'Shelf', names: { ru: 'Полка' }, description: { en: 'Films from home.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z',
     category: 'own-server', hosts: ['media.example.org'], userHosts: true, avatar: { mime: 'image/webp', data: 'UklGRg==' },
   }),
-  installFetched: (_, hash) => host.install('', hash),
-  forgetFetched: async (ticket) => void forgotten.push(ticket),
+  // As the host's: a ticket is taken by the installation whatever comes of it, and installs once.
+  installFetched: async (ticket, hash) => {
+    if (ticket !== issued) throw new Error('plugin-failure:{"kind":"gone"}');
+    issued = null;
+    return host.install('', hash);
+  },
+  forgetFetched: async (ticket) => {
+    if (ticket === issued) issued = null;
+    forgotten.push(ticket);
+  },
   privateAddresses: async (origin) => addressesOf[origin] ?? [],
   pinOrigin: async (id, origin, fingerprint) => void (find(id).pins = { ...find(id).pins, [origin]: [fingerprint] }),
 };
 const forgotten: string[] = [];
+/** The download the host keeps for its sheet, by its ticket. */
+let issued: string | null = null;
 
 /** `work` while this function of the host's fails. */
 async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin', work: () => Promise<void>): Promise<void> {
@@ -356,6 +367,25 @@ describe('switching a plugin off', () => {
 });
 
 describe('installing', () => {
+  it('holds a link back from the picker to the end of the picked file’s sheet', async () => {
+    let pick: (path: string) => void = () => {};
+    vi.mocked(openDialog).mockImplementationOnce(() => new Promise((resolve) => (pick = resolve)));
+    const work = installPluginFromFile();
+    await settle();
+    expect(plugins.picking).toBe(true);
+    // A link that arrives while the picker is open puts no question, which would take the sheet's place.
+    await offerPluginLink({ kind: 'url', url: 'https://plugins.example.com/a.fpplugin', hash: `sha256:${'ab'.repeat(32)}` });
+    expect(plugins.ask).toBeNull();
+    pick('/packages/shelf.fpplugin');
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    expect(plugins.picking).toBe(true);
+    answerPluginAsk(true);
+    await work;
+    expect(plugins.picking).toBe(false);
+    expect(pluginById(ID)?.hash).toBe('h2');
+  });
+
   it('asks first, and leaves everything as it is on a no', async () => {
     const work = installPluginFromFile();
     await settle();
@@ -528,7 +558,31 @@ describe('a plugin link', () => {
     await work;
     expect(pluginById(ID)).toMatchObject({ hash: 'h2' });
     expect(linkInstall.fetching).toBeNull();
+    // Taken by the installation: nothing is left to forget.
+    expect(issued).toBeNull();
+    expect(forgotten).toEqual([]);
     fetch.mockRestore();
+  });
+
+  it('lets the download go when the installation stops before it is handed over', async () => {
+    openPluginSection(ID, 'home');
+    await settle();
+    const stuck = vi.spyOn(manager, 'stuck').mockReturnValue(true);
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(true);
+    await settle();
+    // The old code did not end: nothing is installed, the viewer is told, and the download goes.
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.end_stuck') });
+    expect(forgotten).toEqual(['t-link']);
+    expect(issued).toBeNull();
+    answerPluginAsk(false);
+    await work;
+    stuck.mockRestore();
+    expect(pluginById(ID)?.hash).toBe('h1');
   });
 
   it('is the catalog’s only by the host’s word, and a no lets the download go', async () => {
