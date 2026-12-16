@@ -16,22 +16,32 @@
   let kept = $state.raw(null);
   let listFailed = $state(false);
   let keeping = $state(false);
+  /** What the server took since the list last came, by film: known even while the list is not. */
+  let confirmed = $state.raw({});
 
-  const isKept = $derived(open && kept?.some((f) => f.id === open.id));
+  const isKept = $derived(open && (Object.hasOwn(confirmed, open.id) ? confirmed[open.id] : kept?.some((f) => f.id === open.id)));
 
   // Each question has a number: an answer, or a failure, that is not the last one's is nobody's.
   let asked = 0;
   let search = $state(0);
+  // The question the films on screen answer, `null` until its first page came: the next page is asked only of it.
+  let shown = null;
+  const question = () => `q=${encodeURIComponent(words.trim())}&genre=${genre}`;
   async function load(from) {
+    const of = question();
+    if (from && of !== shown) return;
     const mine = ++asked;
     loading = true;
     failed = false;
     try {
-      const page = await ask(`/films?q=${encodeURIComponent(words.trim())}&genre=${genre}&from=${from}`);
+      const page = await ask(`/films?${of}&from=${from}`);
       if (mine !== asked) return;
       total = page.total;
       films = from ? [...films, ...page.films] : page.films;
-      if (!from) search = mine;
+      if (!from) {
+        search = mine;
+        shown = of;
+      }
     } catch {
       if (mine === asked) failed = true;
     } finally {
@@ -45,7 +55,10 @@
     listFailed = false;
     try {
       const { films } = await ask('/list');
-      if (mine === lists) kept = films;
+      if (mine === lists) {
+        kept = films;
+        confirmed = {};
+      }
     } catch {
       if (mine === lists) listFailed = true;
     }
@@ -62,9 +75,13 @@
     keeping = true;
     try {
       await ask(`/list/${id}`, on ? 'PUT' : 'DELETE');
+      confirmed = { ...confirmed, [id]: on };
       if (kept) kept = on ? [...kept.filter((f) => f.id !== id), film] : kept.filter((f) => f.id !== id);
-      await list();
       void toast(t(on ? 'kept' : 'let_go', { title }));
+      await list();
+    } catch {
+      // The press did nothing, and the viewer is told so: the button stays as it was.
+      void toast(t('failed'));
     } finally {
       keeping = false;
     }
@@ -73,6 +90,10 @@
   // The words and the genre are read here, so the list is asked for again when either changes.
   $effect(() => {
     void [words, genre];
+    // An answer already on its way is for the words before, and so is the next page of what is on screen.
+    asked++;
+    shown = null;
+    loading = false;
     const timer = setTimeout(() => load(0), 150);
     return () => clearTimeout(timer);
   });

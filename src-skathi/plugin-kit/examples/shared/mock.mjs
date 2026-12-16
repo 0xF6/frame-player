@@ -56,7 +56,10 @@ function send(req, res, file) {
   if (from >= size || to < from) return res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
   res.writeHead(asked ? 206 : 200, { 'accept-ranges': 'bytes', 'content-type': 'video/mp4', 'content-length': to - from + 1, ...(asked ? { 'content-range': `bytes ${from}-${to}/${size}` } : {}) });
   if (req.method === 'HEAD') return res.end();
-  createReadStream(file, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
+  // A player that seeks or stops closes the response early, and `pipe` would leave the file open.
+  const stream = createReadStream(file, { start: from, end: to }).on('error', () => res.destroy());
+  res.once('close', () => stream.destroy());
+  stream.pipe(res);
 }
 
 /** `answer(request)` gives `{ status?, json?, png?, file?, headers? }` or `null` for 404. `delay`: milliseconds before each. */

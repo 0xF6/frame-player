@@ -23,8 +23,9 @@ class Harness {
   errors: { message: string; stack: string; fatal: boolean }[] = [];
   exits: unknown[] = [];
   posted: { at: number; e: string }[] = [];
-  store: Record<'local' | 'synced', Record<string, string>> = { local: {}, synced: {} };
-  kept: Record<string, string> = {};
+  // Without a prototype: a plugin may keep a key named `__proto__` or ask for `toString`.
+  store: Record<'local' | 'synced', Record<string, string>> = { local: Object.create(null), synced: Object.create(null) };
+  kept: Record<string, string> = Object.create(null);
   granted: string[] = [];
   target: HTMLElement | null = null;
 
@@ -35,10 +36,14 @@ class Harness {
   /** Of the manifest. */
   #hosts: string[] = [];
   #start: { from: string; level: keyof typeof LEVELS; target: Target; locale: string } | null = null;
+  /** Of `stop`: a start it overtook goes no further, and what it made is ended. */
+  #generation = 0;
 
   /** Takes a built plugin from `from`, starts it and draws `target`. */
   async run(from: string, level: keyof typeof LEVELS, target: Target, locale = 'en', granted?: string) {
     await this.stop();
+    const mine = this.#generation;
+    const stale = () => mine !== this.#generation;
     this.#start = { from, level, target, locale };
     const times: Record<string, number> = {};
     let at = performance.now();
@@ -47,11 +52,13 @@ class Harness {
       at = performance.now();
     };
     const manifest = (await (await fetch(`${from}/plugin.json`)).json()) as Manifest;
+    if (stale()) return times;
     // The player's native module is not in this host: its stand-in is a namespace of the page's.
     const source = (await (await fetch(`${from}/main.js`)).text()).replaceAll('"native:pluginapi"', '"host:native"');
     const texts = async (lang: string) => (await fetch(`${from}/locales/${lang}.json`)).json().catch(() => ({}));
     const strings = Object.assign({}, await texts('en'), await texts(locale)) as Record<string, string>;
     lap('fetched');
+    if (stale()) return times;
     this.#hosts = manifest.hosts ?? [];
     const hosts = [...this.#hosts, ...this.granted];
     const isolate = await isolator.create({
@@ -63,6 +70,10 @@ class Harness {
       limits: { memory: (level === 'vm' ? 64 : 192) * 1024 * 1024, taskTime: 2000 },
       expose: { player: this.#player(), native: this.#native() },
     });
+    if (stale()) {
+      await isolate.terminate();
+      return times;
+    }
     this.#isolate = isolate;
     isolate.onmessage = (event: MessageEvent) => this.#hear(event.data);
     void isolate.exited.then((exit: unknown) => this.exits.push(exit));
@@ -70,8 +81,10 @@ class Harness {
     await isolate.define('plugin', source);
     this.#plugin = await isolate.import('plugin');
     lap('imported');
+    if (stale()) return times;
     await this.#plugin.call('fpStart', { locale, strings, appVersion: '2.0.0', api: 1, synced: false, capabilities: manifest.permissions.map((p) => p.name), origins: [...this.granted], ...(granted ? { granted } : {}) });
     lap('started');
+    if (stale()) return times;
     await this.mount(target);
     lap('mounted');
     return times;
@@ -93,7 +106,8 @@ class Harness {
         if (this.granted.includes(origin)) return true;
         this.granted = [...this.granted, origin];
         const again = this.#start!;
-        setTimeout(() => void this.run(again.from, again.level, again.target, again.locale, origin), 0);
+        const mine = this.#generation;
+        setTimeout(() => void (mine === this.#generation && this.run(again.from, again.level, again.target, again.locale, origin)), 0);
         return new Promise<boolean>(() => {});
       },
     };
@@ -157,6 +171,7 @@ class Harness {
   }
 
   async stop() {
+    this.#generation++;
     for (const surface of this.#surfaces.values()) surface.destroy();
     this.#surfaces.clear();
     const isolate = this.#isolate;

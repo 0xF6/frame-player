@@ -1,6 +1,6 @@
 // From a plugin's folder to its package's files: `plugin.json`, `main.js` (one ES module with the
 // plugin, Svelte and the kit in it) and `locales/`.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -279,7 +279,15 @@ export async function build(dir, { dev = false, minify = false } = {}) {
 
 /** Writes a build into a folder the player can be pointed at. The map stands beside it and is never packed. */
 export function writeBuild(built, out) {
-  rmSync(join(out, 'locales'), { recursive: true, force: true });
+  // A language the plugin dropped would stay behind in the folder, so the last build's are taken out first —
+  // but only where a build stands (its map, which nobody writes by hand), and only its own `*.json`: `--out`
+  // may name a folder of the author's.
+  const locales = join(out, 'locales');
+  if (existsSync(join(out, 'main.js.map')) && existsSync(locales)) {
+    for (const name of readdirSync(locales)) {
+      if (name.endsWith('.json') && !Object.hasOwn(built.files, `locales/${name}`)) rmSync(join(locales, name), { force: true });
+    }
+  }
   for (const [name, bytes] of Object.entries({ ...built.files, 'main.js.map': built.map })) {
     const file = join(out, name);
     mkdirSync(dirname(file), { recursive: true });
