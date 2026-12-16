@@ -599,7 +599,7 @@ export const SCHEMA = {
      "m",
      "l"
     ],
-    "doc": "`l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said."
+    "doc": "`l`: large rows, a poster 80 px wide (120 high) and larger words, for a list that is the page itself. `m` unless said."
    },
    "numbered": {
     "type": "bool",

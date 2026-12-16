@@ -207,7 +207,7 @@ Cards as rows, the picture at the left: episodes, files. Only the rows in view a
 |---|---|---|
 | `label` * | `string` | What these rows are, for a screen reader. Up to 200 characters. |
 | `shape` | `'poster' \| 'wide' \| 'square'` | The shape of their pictures; `wide` unless said. |
-| `size` | `'m' \| 'l'` | `l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said. |
+| `size` | `'m' \| 'l'` | `l`: large rows, a poster 80 px wide (120 high) and larger words, for a list that is the page itself. `m` unless said. |
 | `numbered` | `boolean` | Each row’s place in the list, from 1, left of its picture. |
 | `busy` | `boolean` | More is on its way: placeholders after the last card. `onend` comes all the same. |
 

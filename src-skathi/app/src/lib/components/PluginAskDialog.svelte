@@ -59,6 +59,13 @@
   const sheet = $derived(sheetLines(asked, switches));
   const quiet = $derived(alsoCan(sheet.quiet));
   let choice = $state<Choice>({});
+  /// The fold of what an update leaves as it was: closed on each sheet. The choice lives here, so a switch
+  /// in it keeps its place while folded.
+  let sameOpen = $state(false);
+  $effect.pre(() => {
+    void ask;
+    sameOpen = false;
+  });
   $effect.pre(() => {
     choice = ask.kind === 'install' ? sheetChoice(manifest, was) : ask.kind === 'enable' ? sheetChoice(manifest, ask.plugin) : {};
   });
@@ -110,10 +117,13 @@
       <ConsentLines of={was} lines={change.removed} gone flat />
     {/if}
     {#if change?.same.length}
-      <details class="ask-more">
-        <summary><span class="ask-chevron"><Glyph name="next" size={12} /></span>{t('plugin.ask_same', { n: change.same.length })}</summary>
-        <ConsentLines of={pack} lines={change.same} flat {switches} bind:choice />
-      </details>
+      <!-- Not `<details>`: Skathi lays out a closed one's content and never opens it (0.13). -->
+      <div class="ask-more">
+        <button class="ask-fold" class:open={sameOpen} aria-expanded={sameOpen} onclick={() => (sameOpen = !sameOpen)}>
+          <span class="ask-chevron"><Glyph name="next" size={12} /></span>{t('plugin.ask_same', { n: change.same.length })}
+        </button>
+        {#if sameOpen}<ConsentLines of={pack} lines={change.same} flat {switches} bind:choice />{/if}
+      </div>
     {/if}
     {#if ask.kind === 'install' && !ask.inspection.installed}
       <div class="ask-body ask-last">{t('plugin.ask_installed_off')}</div>
@@ -182,13 +192,15 @@
     font-size: 12.5px;
   }
 
-  /* A fold of the player's own: its chevron, turned down while open, and no marker of the engine's (a
-     flex box has none). */
-  .ask-more summary {
+  /* A fold of the player's own: its chevron, turned down while open. A button, not a summary. */
+  .ask-fold {
     display: flex;
     align-items: center;
     gap: 6px;
     margin-bottom: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
     color: var(--fg2);
     font-size: 13px;
     cursor: default;
@@ -203,7 +215,7 @@
     transition: transform 0.15s ease;
   }
 
-  .ask-more[open] .ask-chevron {
+  .ask-fold.open .ask-chevron {
     transform: rotate(90deg);
   }
 

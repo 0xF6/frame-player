@@ -224,7 +224,7 @@ export interface FpElements {
     label: string;
     /** The shape of their pictures; `wide` unless said. */
     shape?: 'poster' | 'wide' | 'square' | null;
-    /** `l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said. */
+    /** `l`: large rows, a poster 80 px wide (120 high) and larger words, for a list that is the page itself. `m` unless said. */
     size?: 'm' | 'l' | null;
     /** Each row’s place in the list, from 1, left of its picture. */
     numbered?: boolean | null;

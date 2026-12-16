@@ -291,7 +291,7 @@ export const SCHEMA = {
     props: {
       label: { ...label, required: true, doc: 'What these rows are, for a screen reader.' },
       shape: { type: 'enum', of: SHAPES, doc: 'The shape of their pictures; `wide` unless said.' },
-      size: { type: 'enum', of: ['m', 'l'], doc: '`l`: large rows, a poster 104 px wide and larger words, for a list that is the page itself. `m` unless said.' },
+      size: { type: 'enum', of: ['m', 'l'], doc: '`l`: large rows, a poster 80 px wide (120 high) and larger words, for a list that is the page itself. `m` unless said.' },
       numbered: { type: 'bool', doc: 'Each row’s place in the list, from 1, left of its picture.' },
       busy,
     },
