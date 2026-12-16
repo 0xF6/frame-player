@@ -30,6 +30,7 @@ use rand::Rng as _;
 use reqwest::Url;
 use serde::Serialize;
 
+use super::failure::{Failure, Kind};
 use super::gate::public_address;
 use super::package::{Package, MAX_ARCHIVE};
 use super::state::Source;
@@ -54,21 +55,37 @@ pub fn parse_hash(text: &str) -> Option<String> {
 
 /// What a download may be fetched from: `https:`, a host, no user name or password, and digits only
 /// when they are a public address. Checked for the first address and for every redirect.
-pub fn checked_address(url: &Url) -> Result<(), String> {
+pub fn checked_address(url: &Url) -> Result<(), Failure> {
     if url.scheme() != "https" {
-        return Err("a plugin is downloaded over HTTPS only".into());
+        return Err(Failure::new(Kind::NotHttps, format!("{} is not HTTPS: a plugin is downloaded over HTTPS only", url.scheme())));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("an address with a name or a password in it is not downloaded from".into());
+        return Err(Failure::new(Kind::Credentials, "an address with a name or a password in it is not downloaded from"));
     }
-    let host = url.host_str().filter(|h| !h.is_empty()).ok_or("an address without a host")?;
+    let host = url.host_str().filter(|h| !h.is_empty()).ok_or_else(|| Failure::new(Kind::BadAddress, "an address without a host"))?;
     if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
         if !public_address(ip) {
-            return Err(format!("{host} is an address of a private network, which a plugin is never downloaded from"));
+            return Err(Failure::new(
+                Kind::PrivateAddress { host: host.to_string() },
+                format!("{host} is an address of a private network, which a plugin is never downloaded from"),
+            ));
         }
     }
     Ok(())
 }
+
+/// What [`PublicNames`] says of a name that leads only into a private network, found again in the
+/// failed request's causes.
+#[derive(Debug)]
+struct PrivateName(String);
+
+impl std::fmt::Display for PrivateName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} leads to a private network, which a plugin is never downloaded from", self.0)
+    }
+}
+
+impl std::error::Error for PrivateName {}
 
 /// Resolves a name to its public addresses and nothing else: reqwest dials what this gives.
 struct PublicNames;
@@ -80,7 +97,7 @@ impl reqwest::dns::Resolve for PublicNames {
             let found = tokio::net::lookup_host((host.as_str(), 0)).await.map_err(|_| format!("{host} was not found"))?;
             let good: Vec<SocketAddr> = found.filter(|a| public_address(a.ip())).collect();
             if good.is_empty() {
-                return Err(format!("{host} leads to a private network, which a plugin is never downloaded from").into());
+                return Err(Box::new(PrivateName(host)) as Box<dyn std::error::Error + Send + Sync>);
             }
             Ok(Box::new(good.into_iter()) as reqwest::dns::Addrs)
         })
@@ -107,47 +124,73 @@ fn client() -> Result<&'static reqwest::Client, String> {
 }
 
 /// The bytes at `url`, at most `cap` of them, every hop held to [`checked_address`].
-pub async fn get(url: &Url, cap: u64) -> Result<Vec<u8>, String> {
-    tokio::time::timeout(TIME, follow(client()?, url.clone(), cap, checked_address))
+pub async fn get(url: &Url, cap: u64) -> Result<Vec<u8>, Failure> {
+    let host = host_of(url);
+    let client = client().map_err(|e| Failure::new(Kind::Unreachable { host: host.clone() }, e))?;
+    tokio::time::timeout(TIME, follow(client, url.clone(), cap, checked_address))
         .await
-        .map_err(|_| format!("{} took too long", url.host_str().unwrap_or_default()))?
+        .map_err(|_| Failure::new(Kind::Slow { host: host.clone() }, format!("{host} took too long")))?
 }
 
-async fn follow(client: &reqwest::Client, mut url: Url, cap: u64, check: fn(&Url) -> Result<(), String>) -> Result<Vec<u8>, String> {
-    let host = |url: &Url| url.host_str().unwrap_or_default().to_string();
+fn host_of(url: &Url) -> String {
+    url.host_str().unwrap_or_default().to_string()
+}
+
+async fn follow(client: &reqwest::Client, mut url: Url, cap: u64, check: fn(&Url) -> Result<(), Failure>) -> Result<Vec<u8>, Failure> {
     for _ in 0..=MAX_HOPS {
         check(&url)?;
-        let mut answer = client.get(url.clone()).send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
+        let host = host_of(&url);
+        let mut answer = client.get(url.clone()).send().await.map_err(|e| failed_request(&host, &e))?;
         if answer.status().is_redirection() {
             let next = answer.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|v| url.join(v).ok());
-            url = next.ok_or_else(|| format!("{} leads nowhere", host(&url)))?;
+            url = next.ok_or_else(|| Failure::new(Kind::BadRedirect { host: host.clone() }, format!("{host} leads nowhere")))?;
             continue;
         }
+        let status = answer.status().as_u16();
         if !answer.status().is_success() {
-            return Err(format!("{} answered {}", host(&url), answer.status().as_u16()));
+            return Err(Failure::new(Kind::Refused { host: host.clone(), status }, format!("{host} answered {status}")));
         }
+        let large = || {
+            let mib = cap.div_ceil(1 << 20);
+            Failure::new(Kind::TooLarge { host: host.clone(), mib }, format!("the file at {host} is larger than {mib} MiB"))
+        };
         if answer.content_length().is_some_and(|n| n > cap) {
-            return Err(format!("the file at {} is larger than {} MiB", host(&url), cap.div_ceil(1 << 20)));
+            return Err(large());
         }
         let mut bytes = Vec::new();
-        while let Some(part) = answer.chunk().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))? {
+        while let Some(part) = answer.chunk().await.map_err(|e| failed_request(&host, &e))? {
             if (bytes.len() + part.len()) as u64 > cap {
-                return Err(format!("the file at {} is larger than {} MiB", host(&url), cap.div_ceil(1 << 20)));
+                return Err(large());
             }
             bytes.extend_from_slice(&part);
         }
         return Ok(bytes);
     }
-    Err(format!("{} leads on and on", host(&url)))
+    let host = host_of(&url);
+    Err(Failure::new(Kind::BadRedirect { host: host.clone() }, format!("{host} leads on and on")))
 }
 
-/// The innermost reason of a failed request, which names no address.
-fn cause(e: &reqwest::Error) -> String {
+/// A request that failed before an answer, or in the middle of one: a name of a private network, the
+/// time run out, or the server not reached.
+fn failed_request(host: &str, e: &reqwest::Error) -> Failure {
     let mut at: &dyn std::error::Error = e;
-    while let Some(next) = at.source() {
-        at = next;
+    loop {
+        if let Some(private) = at.downcast_ref::<PrivateName>() {
+            return Failure::new(Kind::PrivateAddress { host: private.0.clone() }, private.to_string());
+        }
+        match at.source() {
+            Some(next) => at = next,
+            None => break,
+        }
     }
-    at.to_string()
+    // The innermost reason, which names no address.
+    let detail = format!("{host}: {at}");
+    let host = host.to_string();
+    if e.is_timeout() {
+        Failure::new(Kind::Slow { host }, detail)
+    } else {
+        Failure::new(Kind::Unreachable { host }, detail)
+    }
 }
 
 // ---- A download waiting for the viewer's answer ----
@@ -197,7 +240,7 @@ fn folder() -> PathBuf {
 /// consent sheet. Refused while another download is on its way.
 pub fn fetch(store: &Store, ask: Ask) -> Result<Fetched, String> {
     if BUSY.swap(true, Ordering::AcqRel) {
-        return Err("another plugin is being downloaded".into());
+        return Err(Failure::new(Kind::Busy, "another plugin is being downloaded").into());
     }
     struct Done;
     impl Drop for Done {
@@ -214,17 +257,17 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     // One deadline for all of it, the viewer waiting on a sheet they cannot close: the index, the
     // download, and the index again for a link's attribution, which gets only what time is left.
     let deadline = tokio::time::Instant::now() + TIME;
-    let late = || "the plugin took too long to download".to_string();
+    let late = || Failure::new(Kind::Slow { host: String::new() }, "the plugin took too long to download");
     let (url, hash, size, catalog_id, bytes) = tokio::time::timeout_at(deadline, download(&ask)).await.map_err(|_| late())??;
     if size.is_some_and(|size| size != bytes.len() as u64) {
-        return Err("the file is not the one the catalog lists: its size is another".into());
+        return Err(Failure::new(Kind::CatalogMismatch, "the file is not the one the catalog lists: its size is another").into());
     }
     let package = Package::read_zip(&bytes)?;
     if package.hash() != hash {
-        return Err("the file is not the one the link promised: its hash is another".into());
+        return Err(Failure::new(Kind::Mismatch, "the file is not the one the link promised: its hash is another").into());
     }
     if catalog_id.as_ref().is_some_and(|id| *id != package.manifest.id) {
-        return Err("the file is not the one the catalog lists: it is another plugin".into());
+        return Err(Failure::new(Kind::CatalogMismatch, "the file is not the one the catalog lists: it is another plugin").into());
     }
     // A link's package is the catalog's when the signed index names these very files for its id.
     // Not said where the index does not answer in the time left: the install itself does not need it.
@@ -251,7 +294,8 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     };
     if inspection.installed.as_ref().is_some_and(|i| matches!(i.source, Some(Source::Dev { .. }))) {
         let _ = std::fs::remove_file(&file);
-        return Err(format!("the plugin {} runs from a developer's folder: a link does not replace it", package.manifest.id));
+        let id = package.manifest.id.clone();
+        return Err(Failure::new(Kind::DevFolder { id: id.clone() }, format!("the plugin {id} runs from a developer's folder: a link does not replace it")).into());
     }
     let source = if catalog { Source::Catalog { url: url.clone() } } else { Source::Link { url: url.clone() } };
     *waiting() = Some(Waiting { ticket: ticket.clone(), file, source });
@@ -259,23 +303,26 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
 }
 
 /// What `ask` names, and its bytes: the address, the hash and, from the catalog, the size and the id.
-async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<String>, Vec<u8>), String> {
+async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<String>, Vec<u8>), Failure> {
     let (url, hash, size, catalog_id) = match ask {
-        Ask::Link { url, hash } => (url.clone(), parse_hash(hash).ok_or("the link carries no hash of the plugin, or not one this player reads")?, None, None),
+        Ask::Link { url, hash } => {
+            let hash = parse_hash(hash).ok_or_else(|| Failure::new(Kind::NoHash, "the link carries no hash of the plugin, or not one this player reads"))?;
+            (url.clone(), hash, None, None)
+        }
         Ask::Catalog { id } => {
-            let entry = index::entry(id).await?.ok_or_else(|| format!("the plugin catalog does not list {id}"))?;
-            let hash = parse_hash(&entry.hash).ok_or("the catalog's entry has no hash this player reads")?;
+            let entry = index::entry(id).await?.ok_or_else(|| index::not_listed(id))?;
+            let hash = parse_hash(&entry.hash).ok_or_else(|| Failure::new(Kind::CatalogUnverified, format!("the catalog's entry for {id} has no hash this player reads")))?;
             (entry.package.clone(), hash, Some(entry.size), Some(entry.id.clone()))
         }
     };
-    let address = Url::parse(&url).map_err(|e| format!("not an address: {e}"))?;
+    let address = Url::parse(&url).map_err(|e| Failure::new(Kind::BadAddress, format!("not an address: {e}")))?;
     let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await?;
     Ok((url, hash, size, catalog_id, bytes))
 }
 
 /// Installs the download `ticket` names, if it is still the package of the sheet (`hash`).
 pub fn install(store: &Store, ticket: &str, hash: &str) -> Result<Info, String> {
-    let Some(found) = waiting().take_if(|w| w.ticket == ticket) else { return Err("the download is gone: open the link again".into()) };
+    let Some(found) = waiting().take_if(|w| w.ticket == ticket) else { return Err(Failure::new(Kind::Gone, "the download is gone: open the link again").into()) };
     let done = store.install_fetched(&found.file, hash, found.source);
     let _ = std::fs::remove_file(&found.file);
     done
@@ -367,7 +414,7 @@ mod tests {
     }
 
     /// The loopback server's rule for the tests: plain HTTP to 127.0.0.1, and the hop checks otherwise.
-    fn local(url: &Url) -> Result<(), String> {
+    fn local(url: &Url) -> Result<(), Failure> {
         if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
             Ok(())
         } else {
@@ -392,12 +439,23 @@ mod tests {
                 let url = Url::parse(&format!("{at}{path}")).unwrap();
                 async move { follow(&plain(), url, cap, local).await }
             };
+            let host = "127.0.0.1".to_string();
             assert_eq!(get("/one", 1024).await.unwrap(), b"package");
-            assert!(get("/away", 1024).await.unwrap_err().contains("HTTPS"));
-            assert!(get("/home", 1024).await.unwrap_err().contains("private network"));
-            assert!(get("/loop", 1024).await.unwrap_err().contains("on and on"));
-            assert!(get("/big", 1024).await.unwrap_err().contains("larger"));
-            assert!(get("/none", 1024).await.unwrap_err().contains("404"));
+            assert_eq!(get("/away", 1024).await.unwrap_err().kind, Kind::NotHttps);
+            assert_eq!(get("/home", 1024).await.unwrap_err().kind, Kind::PrivateAddress { host: "192.168.0.10".into() });
+            assert_eq!(get("/loop", 1024).await.unwrap_err().kind, Kind::BadRedirect { host: host.clone() });
+            assert_eq!(get("/big", 1024).await.unwrap_err().kind, Kind::TooLarge { host: host.clone(), mib: 1 });
+            let none = get("/none", 1024).await.unwrap_err();
+            assert_eq!(none.kind, Kind::Refused { host, status: 404 });
+            assert!(none.detail.contains("404"), "the log keeps the detail");
+        });
+    }
+
+    #[test]
+    fn a_name_of_a_private_network_is_said_to_be_one() {
+        crate::net_runtime::block_on(async {
+            let failure = get(&Url::parse("https://localhost/a.fpplugin").unwrap(), 1024).await.unwrap_err();
+            assert_eq!(failure.kind, Kind::PrivateAddress { host: "localhost".into() }, "{}", failure.detail);
         });
     }
 
@@ -405,16 +463,16 @@ mod tests {
     fn a_link_without_a_hash_is_refused_before_anything_is_fetched() {
         let (store, _dir) = super::super::tests::store("fetch-nohash");
         let error = fetch(&store, Ask::Link { url: "https://plugins.example.com/a.fpplugin".into(), hash: "".into() }).unwrap_err();
-        assert!(error.contains("no hash"), "{error}");
+        assert_eq!(error, Failure::new(Kind::NoHash, "").wire());
         let error = fetch(&store, Ask::Link { url: "http://plugins.example.com/a.fpplugin".into(), hash: format!("sha256:{}", "0".repeat(64)) }).unwrap_err();
-        assert!(error.contains("HTTPS"), "{error}");
+        assert_eq!(error, Failure::new(Kind::NotHttps, "").wire());
         assert!(tickets().is_empty());
     }
 
     #[test]
     fn a_ticket_installs_once() {
         let (store, _dir) = super::super::tests::store("fetch-ticket");
-        assert!(install(&store, "nothing", "0").unwrap_err().contains("gone"));
+        assert_eq!(install(&store, "nothing", "0").unwrap_err(), Failure::new(Kind::Gone, "").wire());
         forget("nothing");
     }
 }

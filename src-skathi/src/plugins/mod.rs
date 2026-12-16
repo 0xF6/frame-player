@@ -25,6 +25,7 @@
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
+pub mod failure;
 pub mod fetch;
 pub mod gate;
 pub mod index;

@@ -37,9 +37,11 @@ vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('
     still = arrival.still;
   }) }));
 
+import { APP_NAME } from '$lib/app-name';
 import { beforeQuit } from '$lib/before-quit';
 import { catalog } from '$lib/catalog.svelte';
 import { ownRecordOf, persistPosition } from '$lib/history.svelte';
+import { t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
 import { closeTopmost, overlays } from '$lib/overlays.svelte';
 import { beginOpen, player } from '$lib/player.svelte';
@@ -565,10 +567,10 @@ describe('a plugin link', () => {
   });
 
   it('says why when the catalog cannot be read, and asks nothing', async () => {
-    const card = vi.spyOn(host, 'catalogCard').mockRejectedValueOnce(new Error('the plugin catalog cannot be read: frameplayer.app answered 404'));
+    const card = vi.spyOn(host, 'catalogCard').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"catalogUnavailable"}'));
     const work = offerPluginLink({ kind: 'catalog', id: ID });
     await settle();
-    expect(plugins.ask).toEqual({ kind: 'notice', message: 'the plugin catalog cannot be read: frameplayer.app answered 404' });
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.fail_catalog_unavailable', { app: APP_NAME }) });
     answerPluginAsk(false);
     await work;
     expect(linkInstall.reading).toBe(false);
@@ -576,12 +578,13 @@ describe('a plugin link', () => {
   });
 
   it('says why when the host refused the download', async () => {
-    const fetch = vi.spyOn(host, 'fetchLink').mockRejectedValueOnce(new Error('the file is not the one the link promised: its hash is another'));
+    const fetch = vi.spyOn(host, 'fetchLink').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"refused","host":"plugins.example.com","status":404}'));
     const work = offerPluginLink({ kind: 'url', url, hash });
     await settle();
     answerPluginAsk(true);
     await settle();
-    expect(plugins.ask).toEqual({ kind: 'notice', message: 'the file is not the one the link promised: its hash is another' });
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.fail_refused', { host: 'plugins.example.com', status: 404 }) });
+    expect(plugins.error).toBe(t('plugin.fail_refused', { host: 'plugins.example.com', status: 404 }));
     answerPluginAsk(false);
     await work;
     expect(pluginById(ID)?.hash).toBe('h1');

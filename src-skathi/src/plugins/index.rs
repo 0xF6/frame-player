@@ -23,6 +23,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::failure::{Failure, Kind};
 use crate::update::parse_keys;
 
 /// Where the player reads the index. `FPUI_PLUGIN_INDEX_URL` replaces it (a test of a signed index of
@@ -114,25 +115,46 @@ fn signed(bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> bool {
 }
 
 /// The index in `bytes`, if one of `keys` signed it (`sig`) and it is not older than `seen`.
-pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Index, String> {
+pub fn read(bytes: &[u8], sig: &str, keys: &[[u8; 32]], seen: u64) -> Result<Index, Failure> {
+    let unverified = |detail: String| Failure::new(Kind::CatalogUnverified, detail);
     if !signed(bytes, sig, keys) {
-        return Err("the catalog's index is not signed by a key this player trusts".into());
+        return Err(unverified("the catalog's index is not signed by a key this player trusts".into()));
     }
-    let index: Index = serde_json::from_slice(bytes).map_err(|e| format!("the catalog's index cannot be read: {e}"))?;
+    let index: Index = serde_json::from_slice(bytes).map_err(|e| unverified(format!("the catalog's index cannot be read: {e}")))?;
     if index.format != 1 {
-        return Err(format!("the catalog's index is of format {}, which this player cannot read: update the player", index.format));
+        return Err(Failure::new(
+            Kind::CatalogOutdated,
+            format!("the catalog's index is of format {}, which this player cannot read: update the player", index.format),
+        ));
     }
     if index.sequence < seen {
-        return Err("the catalog's index is older than one this player has seen".into());
+        return Err(unverified("the catalog's index is older than one this player has seen".into()));
     }
     Ok(index)
 }
 
-fn keys() -> Result<Vec<[u8; 32]>, String> {
+fn keys() -> Result<Vec<[u8; 32]>, Failure> {
     match std::env::var("FPUI_PLUGIN_INDEX_KEY") {
         Ok(k) if !k.trim().is_empty() => parse_keys(&k),
         _ => parse_keys(KEYS),
     }
+    .map_err(|e| Failure::new(Kind::CatalogUnverified, format!("the catalog's keys: {e}")))
+}
+
+/// What a failed download of the index (`sig`: of its signature) is to the viewer. Not there, not
+/// reached, not answering, too slow: the catalog is not available now. A signature missing beside an
+/// index that is there, or a file larger than an index is: there is an index, and it cannot be believed.
+fn catalog_kind(failure: &Failure, sig: bool) -> Kind {
+    match failure.kind {
+        Kind::TooLarge { .. } => Kind::CatalogUnverified,
+        Kind::Refused { status: 404 | 410, .. } if sig => Kind::CatalogUnverified,
+        _ => Kind::CatalogUnavailable,
+    }
+}
+
+/// The catalog does not list `id`.
+pub fn not_listed(id: &str) -> Failure {
+    Failure::new(Kind::NotListed { id: id.to_string() }, format!("the plugin catalog does not list {id}"))
 }
 
 fn index_url() -> String {
@@ -146,8 +168,8 @@ fn seen_file() -> PathBuf {
 /// The highest sequence this copy has taken, from `file`: 0 where nothing was ever written down, and an
 /// error where something was and cannot be read now or is not a number. Taken for 0, a file another
 /// program holds would let an index the player already left behind count again.
-fn seen_at(file: &Path) -> Result<u64, String> {
-    let unread = |e: String| format!("the plugin catalog's last sequence cannot be read: {e}");
+fn seen_at(file: &Path) -> Result<u64, Failure> {
+    let unread = |e: String| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's last sequence cannot be read: {e}"));
     match super::disk::read(file).map_err(|e| unread(e.to_string()))? {
         None => Ok(0),
         Some(bytes) => String::from_utf8_lossy(&bytes).trim().parse().map_err(|e: std::num::ParseIntError| unread(e.to_string())),
@@ -155,8 +177,9 @@ fn seen_at(file: &Path) -> Result<u64, String> {
 }
 
 /// Writes `sequence` down whole (beside the file, then moved over it), before any index of it is used.
-fn keep_seen(file: &Path, sequence: u64) -> Result<(), String> {
-    super::disk::write(file, sequence.to_string().as_bytes()).map_err(|e| format!("the plugin catalog's sequence cannot be written down: {e}"))
+fn keep_seen(file: &Path, sequence: u64) -> Result<(), Failure> {
+    super::disk::write(file, sequence.to_string().as_bytes())
+        .map_err(|e| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's sequence cannot be written down: {e}")))
 }
 
 fn cached() -> MutexGuard<'static, Option<(Instant, Index)>> {
@@ -165,17 +188,25 @@ fn cached() -> MutexGuard<'static, Option<(Instant, Index)>> {
 }
 
 /// The index, verified: the one read in the last minutes, or a new one.
-pub async fn current() -> Result<Index, String> {
+pub async fn current() -> Result<Index, Failure> {
     if let Some((at, index)) = cached().as_ref() {
         if at.elapsed() < FRESH {
             return Ok(index.clone());
         }
     }
-    let url = Url::parse(&index_url()).map_err(|e| format!("the catalog's address: {e}"))?;
-    let sig_url = Url::parse(&format!("{url}.sig")).map_err(|e| format!("the catalog's address: {e}"))?;
-    let unread = |e: String| format!("the plugin catalog cannot be read: {e}");
-    let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread)?;
-    let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread)?;
+    fn address(e: impl std::fmt::Display) -> Failure {
+        Failure::new(Kind::CatalogUnavailable, format!("the catalog's address: {e}"))
+    }
+    let url = Url::parse(&index_url()).map_err(address)?;
+    let sig_url = Url::parse(&format!("{url}.sig")).map_err(address)?;
+    let unread = |sig: bool| {
+        move |f: Failure| {
+            let kind = catalog_kind(&f, sig);
+            f.with_kind(kind).within("the plugin catalog cannot be read")
+        }
+    };
+    let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread(false))?;
+    let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread(true))?;
     let file = seen_file();
     let seen = seen_at(&file)?;
     let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen)?;
@@ -189,16 +220,16 @@ pub async fn current() -> Result<Index, String> {
 }
 
 /// The listed version of the plugin `id`; None for one the catalog does not list.
-pub async fn entry(id: &str) -> Result<Option<Entry>, String> {
+pub async fn entry(id: &str) -> Result<Option<Entry>, Failure> {
     Ok(current().await?.plugins.into_iter().find(|e| e.id == id))
 }
 
 /// The first question of a `?catalog=<id>` link: what the signed index says of the plugin, and its
 /// author's picture from beside the index when it has the index's hash. Nothing is asked of the
 /// plugin's author or of anybody but the site before the viewer presses.
-pub async fn card(id: &str) -> Result<Value, String> {
+pub async fn card(id: &str) -> Result<Value, Failure> {
     let Some(entry) = entry(id).await? else {
-        return Err(format!("the plugin catalog does not list {id}"));
+        return Err(not_listed(id));
     };
     let avatar = match &entry.avatar {
         Some(a) => avatar(a).await.ok(),
@@ -224,7 +255,7 @@ pub async fn card(id: &str) -> Result<Value, String> {
 async fn avatar(a: &Avatar) -> Result<Value, String> {
     let index = Url::parse(&index_url()).map_err(|e| e.to_string())?;
     let url = beside(&index, &a.path)?;
-    let bytes = super::fetch::get(&url, MAX_AVATAR).await?;
+    let bytes = super::fetch::get(&url, MAX_AVATAR).await.map_err(|f| f.detail)?;
     avatar_of(&bytes, &a.hash)
 }
 
@@ -334,7 +365,9 @@ mod tests {
         let key = test_key();
         let sig = sign(&key, INDEX.as_bytes());
         assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 5).is_ok());
-        assert!(read(INDEX.as_bytes(), &sig, &[public(&key)], 6).unwrap_err().contains("older"));
+        let older = read(INDEX.as_bytes(), &sig, &[public(&key)], 6).unwrap_err();
+        assert_eq!(older.kind, Kind::CatalogUnverified);
+        assert!(older.detail.contains("older"), "{}", older.detail);
     }
 
     #[test]
@@ -354,7 +387,28 @@ mod tests {
         let key = test_key();
         let text = INDEX.replace("\"format\":1", "\"format\":2");
         let error = read(text.as_bytes(), &sign(&key, text.as_bytes()), &[public(&key)], 0).unwrap_err();
-        assert!(error.contains("update the player"), "{error}");
+        assert_eq!(error.kind, Kind::CatalogOutdated);
+        assert!(error.detail.contains("update the player"), "{}", error.detail);
+    }
+
+    #[test]
+    fn an_index_that_is_not_there_is_unavailable_and_one_that_is_wrong_unverified() {
+        let failed = |kind: Kind| Failure::new(kind, "");
+        let host = || "plugins.example.com".to_string();
+        for status in [404, 410, 500, 503] {
+            assert_eq!(catalog_kind(&failed(Kind::Refused { host: host(), status }), false), Kind::CatalogUnavailable, "{status}");
+        }
+        assert_eq!(catalog_kind(&failed(Kind::Unreachable { host: host() }), false), Kind::CatalogUnavailable);
+        assert_eq!(catalog_kind(&failed(Kind::Slow { host: host() }), true), Kind::CatalogUnavailable);
+        assert_eq!(catalog_kind(&failed(Kind::Refused { host: host(), status: 503 }), true), Kind::CatalogUnavailable);
+        // An index that is there with no signature beside it, and a file too large to be one.
+        assert_eq!(catalog_kind(&failed(Kind::Refused { host: host(), status: 404 }), true), Kind::CatalogUnverified);
+        assert_eq!(catalog_kind(&failed(Kind::TooLarge { host: host(), mib: 1 }), false), Kind::CatalogUnverified);
+        // A signature that fails, and contents that are not an index.
+        let key = test_key();
+        assert_eq!(read(INDEX.as_bytes(), &"0".repeat(128), &[public(&key)], 0).unwrap_err().kind, Kind::CatalogUnverified);
+        let junk = b"not an index";
+        assert_eq!(read(junk, &sign(&key, junk), &[public(&key)], 0).unwrap_err().kind, Kind::CatalogUnverified);
     }
 
     #[test]

@@ -186,7 +186,7 @@ impl PluginsModule {
     #[task]
     pub fn catalog_card(&self, caller: skathi::Caller, id: String) -> Result<Value, String> {
         page_only(&caller)?;
-        crate::net_runtime::block_on(plugins::index::card(&id))
+        crate::net_runtime::block_on(plugins::index::card(&id)).map_err(String::from)
     }
 
     /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new.

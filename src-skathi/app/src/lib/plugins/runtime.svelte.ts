@@ -26,6 +26,7 @@ import { backToStart } from '$lib/start-screen.svelte';
 import type { PluginLink } from '$lib/sync/link.svelte';
 
 import { cardOfIndex, type PluginCard } from './card';
+import { sayFailure, sayPluginError } from './failure';
 import { cleanLine } from './film';
 import { accessOf, choiceChanges, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
@@ -281,8 +282,14 @@ export const askAboutLink = (link: PluginLink, card: PluginCard | null = null): 
 export async function catalogCardOf(id: string): Promise<PluginCard> {
   const host = seam.host;
   if (!host) throw new Error('plugins are not available');
-  const card = cardOfIndex(await host.catalogCard(id), locale());
-  if (!card || card.id !== id) throw new Error(`the plugin catalog does not list ${id}`);
+  let answer: unknown;
+  try {
+    answer = await host.catalogCard(id);
+  } catch (e) {
+    throw new Error(sayPluginError(e instanceof Error ? e.message : String(e)));
+  }
+  const card = cardOfIndex(answer, locale());
+  if (!card || card.id !== id) throw new Error(sayFailure({ kind: 'notListed', id }));
   return card;
 }
 
@@ -327,7 +334,8 @@ export function keepPress(id: string): void {
 
 // ---- Installing, switching, removing ----
 
-const explain = (e: unknown): string => cleanLine(e instanceof Error ? e.message : String(e), 300);
+/** A host's failure in the viewer's words (`failure.ts`); anything else as it came. */
+const explain = (e: unknown): string => cleanLine(sayPluginError(e instanceof Error ? e.message : String(e)), 300);
 
 async function guarded(work: () => Promise<void>): Promise<void> {
   plugins.error = '';
