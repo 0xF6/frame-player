@@ -4,7 +4,7 @@ import { deflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
-import { zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
+import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems } from './catalog.mjs';
 import { compareVersions, listingOf } from './check.mjs';
 
@@ -40,26 +40,30 @@ const entry = () => ({
   permissions: ['net', 'storage'],
 });
 
-/** A zip made by hand, folders and all, deflated: `[name, bytes, { extra, attributes }?]` in order. */
+/** A zip made by hand, folders and all, deflated: `[name, bytes, { extra, attributes, flags, crc }?]` in order. */
 function handZip(entries) {
   const local = [];
   const central = [];
   let offset = 0;
-  for (const [name, data, { extra = Buffer.alloc(0), attributes = 0 } = {}] of entries) {
+  for (const [name, data, { extra = Buffer.alloc(0), attributes = 0, flags = 0, crc = crc32(data) } = {}] of entries) {
     // A name is a string, or the bytes themselves for one that is not UTF-8.
     const n = Buffer.from(name);
     const folder = n.at(-1) === 0x2f;
     const packed = folder ? data : deflateRawSync(data);
     const head = Buffer.alloc(30);
     head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(flags, 6);
     head.writeUInt16LE(folder ? 0 : 8, 8);
+    head.writeUInt32LE(crc, 14);
     head.writeUInt32LE(packed.length, 18);
     head.writeUInt32LE(data.length, 22);
     head.writeUInt16LE(n.length, 26);
     local.push(head, n, packed);
     const dir = Buffer.alloc(46);
     dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(flags, 8);
     dir.writeUInt16LE(folder ? 0 : 8, 10);
+    dir.writeUInt32LE(crc, 16);
     dir.writeUInt32LE(packed.length, 20);
     dir.writeUInt32LE(data.length, 24);
     dir.writeUInt16LE(n.length, 28);
@@ -119,6 +123,12 @@ test('a package is refused for what the player refuses in its list of files, and
   assert.throws(() => readPackage(handZip([...all, [Buffer.from([0x6e, 0xff, 0x2e, 0x74]), Buffer.from('hi')]])), /not UTF-8/);
   for (const name of ['\u007fnotes.txt', 'notes\u0085.txt', 'notes\u0009.txt']) assert.throws(() => readPackage(handZip([...all, [name, Buffer.from('hi')]])), /unsafe name/, JSON.stringify(name));
   assert.doesNotThrow(() => readPackage(handZip([...all, ['notes – ü.txt', Buffer.from('hi')]])));
+  // A file the player reads that is encrypted, or whose checksum is wrong: the zip crate refuses both.
+  // One it never reads is not looked at.
+  const only = (opts) => all.map(([n, b]) => (n === 'main.js' ? [n, b, opts] : [n, b]));
+  assert.throws(() => readPackage(handZip(only({ flags: 1 }))), /main\.js is encrypted/);
+  assert.throws(() => readPackage(handZip(only({ crc: 0 }))), /main\.js does not match its checksum/);
+  assert.doesNotThrow(() => readPackage(handZip([...all, ['notes.txt', Buffer.from('hi'), { flags: 1, crc: 0 }]])));
 });
 
 test('an entry is held to its schema', () => {

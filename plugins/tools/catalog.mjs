@@ -81,6 +81,16 @@ export function entryProblems(entry, fileName) {
 const u16 = (b, at) => b.readUInt16LE(at);
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const u32 = (b, at) => b.readUInt32LE(at);
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
 
 /**
  * The files of a zip by name, stored or deflated, as the player's reader takes them: each a
@@ -105,7 +115,9 @@ export function unzip(bytes) {
   const seen = new Set();
   for (let i = 0; i < count; i++) {
     if (u32(buf, at) !== 0x02014b50) throw new Error("the package's list of files is broken");
+    const flags = u16(buf, at + 8);
     const method = u16(buf, at + 10);
+    const crc = u32(buf, at + 16);
     const packed = u32(buf, at + 20);
     const size = u32(buf, at + 24);
     const nameLen = u16(buf, at + 28);
@@ -139,6 +151,8 @@ export function unzip(bytes) {
     files.set(path, (limit) => {
       // The zip crate's `is_file`: a Unix mode in the high half that says symbolic link.
       if (((attributes >>> 16) & 0o120000) === 0o120000) throw new Error(`${path} is not a plain file`);
+      // The zip crate asks for a password the player never gives (`package.rs` `by_name`).
+      if (flags & 1) throw new Error(`${path} is encrypted`);
       if (method !== 0 && method !== 8) throw new Error(`${path} is packed in a way the player does not read`);
       let content;
       try {
@@ -149,6 +163,8 @@ export function unzip(bytes) {
       }
       if (content.length > limit) throw new Error(`${path} is larger than ${limit / 1024} KiB`);
       if (content.length !== size) throw new Error(`${path} is not the size the package says`);
+      // Checked by the zip crate at the file's end, so a wrong one fails the installation ("Invalid checksum").
+      if (crc32(content) !== crc) throw new Error(`${path} does not match its checksum`);
       return content;
     });
   }
