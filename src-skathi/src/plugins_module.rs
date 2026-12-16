@@ -6,16 +6,20 @@
 //! whole, so a mistake in one list there would otherwise hand every plugin the switches of all.
 //!
 //! **Who is asking comes from Skathi, never from an argument.** The page names an isolate after its
-//! plugin's id (`host/isolator.ts`), [`skathi::Caller`] carries that name, and the record of that
-//! plugin (`plugins::Store`) is asked on every call: a plugin switched off a moment ago has nothing
-//! left here even while its isolate still runs.
+//! plugin's id and the hash of the files it runs (`<id>#<hash>`, `instanceName` in `grants.ts`),
+//! [`skathi::Caller`] carries that name, and the record of that plugin (`plugins::Store`) is asked on
+//! every call ([`plugins::Who`]): a plugin switched off a moment ago has nothing left here even while its
+//! isolate still runs, and neither has old code whose files an update in another player replaced.
 //!
-//! Everything touches the disk or the system's secret store, so everything is a `#[task]`. A keychain
-//! that prompts (a development build) holds one of Skathi's four workers until it is answered: a Rust
-//! function cannot hand back a promise to settle from a thread of its own.
+//! Everything else touches the disk or the system's secret store, so it is a `#[task]`. A keychain
+//! that prompts (a development build) holds one of Skathi's four workers until it is answered. What waits
+//! on a server (a link's download, the catalog's card) is started instead: the function takes a number,
+//! runs on the network runtime and is answered by the module's `done` event, `{id, ok, value | error}`,
+//! as `native:catalog` answers (`host/plugins.ts` turns the pair into a promise).
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Once;
+use std::future::Future;
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use reqwest::Url;
@@ -35,6 +39,7 @@ fn page_only(caller: &skathi::Caller) -> Result<Store, String> {
     }
 }
 
+/// The store, and the isolate's name: `<id>#<hash of the files it runs>`, read by [`plugins::Who::instance`].
 fn plugin(caller: skathi::Caller) -> Result<(Store, String), String> {
     match caller {
         skathi::Caller::Isolate { name, .. } => Ok((Store::of_app(), name)),
@@ -140,10 +145,39 @@ fn strays(domain: &str, secure: bool, to: &Url) -> bool {
     (secure && to.scheme() == "http") || !(before.is_empty() || before.ends_with('.'))
 }
 
+static UI: OnceLock<skathi::Handle> = OnceLock::new();
+
+/// The running app's handle, from `setup` on both platforms: what `done` is sent with.
+pub fn attach(ui: skathi::Handle) {
+    let _ = UI.set(ui);
+}
+
+/// Runs `work` on the network runtime and answers the page's call `id` with the `done` event; dropped
+/// while no page listens (a reload: the page that asked is gone with its promise).
+fn job<F>(id: f64, work: F)
+where
+    F: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    crate::net_runtime::spawn(async move {
+        // A task of its own, so that a panic is an answer rather than a promise waited on forever.
+        let result = crate::net_runtime::spawn(work).await.unwrap_or_else(|e| {
+            eprintln!("[plugins] a call panicked: {e}");
+            Err(format!("internal error: {e}"))
+        });
+        let answer = match result {
+            Ok(value) => serde_json::json!({ "id": id, "ok": true, "value": value }),
+            Err(error) => serde_json::json!({ "id": id, "ok": false, "error": error }),
+        };
+        if let Some(ui) = UI.get() {
+            let _ = ui.emit_to("plugins", "done", &answer);
+        }
+    });
+}
+
 #[derive(Default)]
 pub struct PluginsModule;
 
-#[skathi::module]
+#[skathi::module(events(done = Value))]
 impl PluginsModule {
     /// Every plugin, as `plugins::Info`; an error while the state cannot be read.
     #[task]
@@ -159,17 +193,63 @@ impl PluginsModule {
     }
 
     /// The package at `path` (a `.fpplugin` file or a folder), looked at and not installed:
-    /// `{plugin, installed}`.
+    /// `{plugin, installed, incumbent}`.
     #[task]
     pub fn inspect(&self, caller: skathi::Caller, path: String) -> Result<Value, String> {
         page_only(&caller)?.inspect(Path::new(&path)).map(value)
     }
 
-    /// Installs the package at `path` if it is still the one inspected (`hash`), with the sheet's
-    /// switches of optional permissions: those it `give`s and those it `refuse`s.
+    /// Installs the package at `path` if it is still the one inspected (`hash`) and the plugin it replaces
+    /// is still as the inspection showed it (`incumbent`), with the sheet's switches of optional
+    /// permissions: those it `give`s and those it `refuse`s.
     #[task]
-    pub fn install(&self, caller: skathi::Caller, path: String, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
-        page_only(&caller)?.install(Path::new(&path), &hash, &choice(give, refuse)?).map(value)
+    pub fn install(&self, caller: skathi::Caller, path: String, hash: String, incumbent: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
+        page_only(&caller)?.install(Path::new(&path), &hash, &incumbent, &choice(give, refuse)?).map(value)
+    }
+
+    /// Downloads the package a link named, after the viewer's press: HTTPS to public addresses only, at
+    /// most 16 MiB, refused unless its files have `hash` (`sha256:<hex>`). `{ticket, plugin, installed,
+    /// catalog, url}`, for the consent sheet; nothing is installed (`plugins::fetch`). Answered as `done`
+    /// for `job`.
+    pub fn fetch_link(&self, caller: skathi::Caller, job_id: f64, url: String, hash: String) -> Result<(), String> {
+        let store = page_only(&caller)?;
+        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Link { url, hash }).await.map(value) });
+        Ok(())
+    }
+
+    /// The same for `?catalog=<id>`: the address, the size and the hash are the signed index's, and still
+    /// those of the release the first question showed (`hash`, `package`, from `catalog_card`); a later
+    /// index's other release is refused before anything is downloaded (`catalogChanged`).
+    pub fn fetch_catalog(&self, caller: skathi::Caller, job_id: f64, id: String, hash: String, package: String) -> Result<(), String> {
+        let store = page_only(&caller)?;
+        let shown = plugins::fetch::Shown { hash, package };
+        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id, shown }).await.map(value) });
+        Ok(())
+    }
+
+    /// What the signed index says of the plugin `id`, and its author's picture from beside the index: the
+    /// first question of a `?catalog=<id>` link. Nothing but the site is asked (`plugins::index::card`).
+    pub fn catalog_card(&self, caller: skathi::Caller, job_id: f64, id: String) -> Result<(), String> {
+        page_only(&caller)?;
+        job(job_id, async move { plugins::index::card(&id).await.map_err(String::from) });
+        Ok(())
+    }
+
+    /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new, with the
+    /// sheet's switches of optional permissions: those it `give`s and those it `refuse`s.
+    #[task]
+    pub fn install_fetched(&self, caller: skathi::Caller, ticket: String, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
+        let store = page_only(&caller)?;
+        let choice = choice(give, refuse)?;
+        plugins::fetch::install(&store, &ticket, &hash, &choice).map(value)
+    }
+
+    /// The viewer said no: the download is deleted.
+    #[task]
+    pub fn forget_fetched(&self, caller: skathi::Caller, ticket: String) -> Result<(), String> {
+        page_only(&caller)?;
+        plugins::fetch::forget(&ticket);
+        Ok(())
     }
 
     /// Runs a plugin from its author's folder (developer mode).
@@ -296,44 +376,44 @@ impl PluginApiModule {
     /// The text kept under `key`; null for none. `synced`: the store meant for every device.
     #[task]
     pub fn store_get(&self, caller: skathi::Caller, synced: bool, key: String) -> Result<Option<String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.store_get(&id, synced, &key)
+        let (store, name) = plugin(caller)?;
+        store.store_get(plugins::Who::instance(&name)?, synced, &key)
     }
 
     #[task]
     pub fn store_set(&self, caller: skathi::Caller, synced: bool, key: String, value: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.store_set(&id, synced, &key, value)
+        let (store, name) = plugin(caller)?;
+        store.store_set(plugins::Who::instance(&name)?, synced, &key, value)
     }
 
     #[task]
     pub fn store_remove(&self, caller: skathi::Caller, synced: bool, key: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.store_remove(&id, synced, &key)
+        let (store, name) = plugin(caller)?;
+        store.store_remove(plugins::Who::instance(&name)?, synced, &key)
     }
 
     #[task]
     pub fn store_all(&self, caller: skathi::Caller, synced: bool) -> Result<BTreeMap<String, String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.store_all(&id, synced)
+        let (store, name) = plugin(caller)?;
+        store.store_all(plugins::Who::instance(&name)?, synced)
     }
 
     #[task]
     pub fn secret_get(&self, caller: skathi::Caller, key: String) -> Result<Option<String>, String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_get(&id, &key)
+        let (store, name) = plugin(caller)?;
+        store.secret_get(plugins::Who::instance(&name)?, &key)
     }
 
     #[task]
     pub fn secret_set(&self, caller: skathi::Caller, key: String, value: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_set(&id, &key, &value)
+        let (store, name) = plugin(caller)?;
+        store.secret_set(plugins::Who::instance(&name)?, &key, &value)
     }
 
     #[task]
     pub fn secret_remove(&self, caller: skathi::Caller, key: String) -> Result<(), String> {
-        let (store, id) = plugin(caller)?;
-        store.secret_remove(&id, &key)
+        let (store, name) = plugin(caller)?;
+        store.secret_remove(plugins::Who::instance(&name)?, &key)
     }
 }
 

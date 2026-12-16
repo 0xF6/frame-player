@@ -23,28 +23,46 @@ import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { player, watchOpens } from '$lib/player.svelte';
 import { backToStart } from '$lib/start-screen.svelte';
+import type { PluginLink } from '$lib/sync/link.svelte';
 
+import { cardOfIndex, type PluginCard } from './card';
+import { failureOf, sayFailure, sayPluginError } from './failure';
 import { cleanLine } from './film';
 import { accessOf, grantsOf, may, originPattern, type Choice, type PlayerCall } from './grants';
 import { logLine } from './log';
 import { PluginManager, type State } from './manager';
 import { PLUGIN_API, readManifest } from './manifest';
 import { mayReach, originOf } from './origin';
-import { seam, type HostFunctions, type NetworkEvent } from './seam';
+import { seam, type FetchedPackage, type HostFunctions, type NetworkEvent, type PluginHost } from './seam';
 import type { Launch, Session } from './session';
 import { noteGone, parsePluginRef, pluginsCameLate, refOf, setActivePlugins } from './sources';
 import { PERMISSIONS, type Level, type Locales, type Manifest, type Permission, type PluginInspection, type PluginRecord } from './types';
 import { stringsOf } from './words';
 
+/**
+ * Where a package being installed was downloaded from, for the sheet's badge: the catalog only when the
+ * host found its files in the signed index (`catalog`), never on a link's word.
+ */
+export interface Downloaded {
+  catalog: boolean;
+  url: string;
+  /** The catalog's category and picture, from the card of the first question; only when `catalog`. */
+  from?: Pick<PluginCard, 'category' | 'avatar'>;
+}
+
 /** A question to the viewer that an installation, a switch or a plugin's request waits on. */
 export type PluginAsk =
-  | { kind: 'install'; inspection: PluginInspection }
+  | { kind: 'install'; inspection: PluginInspection; downloaded?: Downloaded }
   /** Files the viewer has not agreed to: put there by hand, changed, or a developer's. */
   | { kind: 'enable'; plugin: PluginRecord }
   /** `addresses`: for a name, the addresses of the viewer's network it leads to, in digits; they are agreed to with it. */
   | { kind: 'origin'; plugin: PluginRecord; origin: string; addresses: string[] }
   /** A granted server's certificate the system does not trust; `changed` when another one was accepted before. */
-  | { kind: 'certificate'; plugin: PluginRecord; origin: string; fingerprint: string; changed: boolean };
+  | { kind: 'certificate'; plugin: PluginRecord; origin: string; fingerprint: string; changed: boolean }
+  /** A link asks to install a plugin: nothing is downloaded until the viewer says yes. */
+  | { kind: 'link'; link: PluginLink; card: PluginCard | null }
+  /** What became of a link the viewer said yes to, when it did not end in the sheet. One button. */
+  | { kind: 'notice'; message: string };
 
 class Plugins {
   list = $state<PluginRecord[]>([]);
@@ -56,6 +74,10 @@ class Plugins {
   states = $state<Record<string, State>>({});
   ask = $state<PluginAsk | null>(null);
   busy = $state(false);
+  /** From the system's picker for "Install from a file…" or a developer's folder to the end of what was
+   *  picked: a link or a package file from the system waits, or its question would take the slot the
+   *  picked file's sheet needs, and the file would be taken for declined with nothing said. */
+  picking = $state(false);
   /** What the last installation, switch or removal failed with. */
   error = $state('');
   /** Why the host's list cannot be read, when it cannot: then nothing of any plugin runs (a later version's state). */
@@ -127,8 +149,11 @@ function readInspection(raw: unknown): PluginInspection {
     locales: asLocales(r?.locales),
     hash: typeof r?.hash === 'string' ? r.hash : '',
     ...(typeof r?.from === 'string' && r.from ? { from: r.from } : {}),
-    // The list's own copy, not the package's word about what is installed.
-    installed: pluginById(manifest.id) ?? null,
+    // The host's record from the same reading as `incumbent`, which the installation is held to: the sheet
+    // shows exactly what a yes carries over. The list's own copy where the host sent none, never the
+    // package's word about what is installed.
+    installed: r && 'installed' in r ? (r.installed ?? null) : (pluginById(manifest.id) ?? null),
+    ...(typeof r?.incumbent === 'string' ? { incumbent: r.incumbent } : {}),
   };
 }
 
@@ -257,6 +282,45 @@ function askConsent(ask: PluginAsk): Promise<Choice | null> {
 
 const askViewer = async (ask: PluginAsk): Promise<boolean> => (await askConsent(ask)) !== null;
 
+let installing = 0;
+
+/**
+ * Holds the questions a plugin's own work puts (a certificate, an address it asks for) from an
+ * installation's start to its end: a link's first question, its download, a picked file's look. One put
+ * meanwhile would take the slot the installation's sheet needs, and the installation would end as a silent
+ * no. A held question is not lost: a certificate's is put at the plugin's next press, and an address is
+ * refused for now, which the plugin asks for again. Returns the release, which counts once.
+ */
+export function holdQuestions(): () => void {
+  installing += 1;
+  let held = true;
+  return () => {
+    if (held) installing -= 1;
+    held = false;
+  };
+}
+
+/** "A link asks to install a plugin": the first of a link's two questions, before anything is fetched. */
+export const askAboutLink = (link: PluginLink, card: PluginCard | null = null): Promise<boolean> => askViewer({ kind: 'link', link, card });
+
+/** What the signed catalog index says of `id`, for the first question of its link. Throws what the host said. */
+export async function catalogCardOf(id: string): Promise<PluginCard> {
+  const host = seam.host;
+  if (!host) throw new Error('plugins are not available');
+  let answer: unknown;
+  try {
+    answer = await host.catalogCard(id);
+  } catch (e) {
+    throw new Error(sayPluginError(e instanceof Error ? e.message : String(e)));
+  }
+  const card = cardOfIndex(answer, locale());
+  if (!card || card.id !== id) throw new Error(sayFailure({ kind: 'notListed', id }));
+  return card;
+}
+
+/** What became of a link, in one sentence and one button. */
+export const tellAboutLink = (message: string): Promise<boolean> => askViewer({ kind: 'notice', message });
+
 /** The viewer's answer (the dialog's buttons; Escape is "no"), with the switches of the sheet. */
 export function answerPluginAsk(yes: boolean, choice: Choice = {}): void {
   const answer = answerAsk;
@@ -295,7 +359,8 @@ export function keepPress(id: string): void {
 
 // ---- Installing, switching, removing ----
 
-const explain = (e: unknown): string => cleanLine(e instanceof Error ? e.message : String(e), 300);
+/** A host's failure in the viewer's words (`failure.ts`); anything else as it came. */
+const explain = (e: unknown): string => cleanLine(sayPluginError(e instanceof Error ? e.message : String(e)), 300);
 
 async function guarded(work: () => Promise<void>): Promise<void> {
   plugins.error = '';
@@ -335,34 +400,146 @@ async function resume(id: string): Promise<void> {
   if (manager.held(id)) await manager.ensure(id).catch(() => {});
 }
 
+/** A package to be installed: looked at, perhaps downloaded, and how to install or let go of it. */
+interface Offered {
+  inspection: PluginInspection;
+  downloaded?: Downloaded;
+  /** By the hash shown, with the sheet's switches (`choice`) saved in the same change as the approval. */
+  install(hash: string, choice: Choice): Promise<unknown>;
+  /** The viewer said no. */
+  drop?(): Promise<void>;
+}
+
 /** The package looked at, the viewer asked, then installed. One that was on stays on, with its new files. */
-export function installPlugin(path: string): Promise<void> {
-  return guarded(async () => {
+export function installPlugin(path: string): Promise<Installed> {
+  return installOffered(async (host) => {
+    const inspection = readInspection(await host.inspect(path));
+    // Over the record the sheet shows: another player on the same data folder may change it meanwhile.
+    return { inspection, install: (hash, choice) => host.install(path, hash, choice, inspection.incumbent ?? '') };
+  });
+}
+
+/** How an installation the viewer was asked about ended. */
+export type Installed = 'installed' | 'declined' | 'failed';
+
+/**
+ * What a link's installation came to: `relisted` when the signed index lists another release of a catalog
+ * plugin than the card the viewer pressed on showed — nothing was downloaded, and the link's question is
+ * asked again with the new card (`plugins.error` says so, should it not be).
+ */
+export type LinkInstalled = Installed | 'relisted';
+
+/** Whether the index's `sha256:<hex>` names the files whose hash the host read (bare hex). */
+const releaseIs = (listed: string, files: string): boolean => listed.trim().toLowerCase() === `sha256:${files.toLowerCase()}`;
+
+/**
+ * What a plugin link asks for, after the viewer said yes to looking at it: the host downloads it and
+ * checks it is the package the link (or the signed index) names; then the same sheet as for a file, with
+ * where it came from, and the same installation by the hash shown. `failed` says nothing of whether the
+ * sheet was shown: `plugins.error` says what went wrong.
+ */
+export async function installFromLink(link: PluginLink, card: PluginCard | null = null): Promise<LinkInstalled> {
+  let relisted = false;
+  const ended = await installOffered(async (host) => {
+    let fetched: FetchedPackage;
+    if (link.kind === 'catalog') {
+      // The press was on the card's release; without one there is nothing it agreed to download.
+      const release = card?.id === link.id ? card.release : null;
+      if (!release) throw new Error(sayFailure({ kind: 'catalogChanged', id: link.id }));
+      try {
+        fetched = await host.fetchCatalog(link.id, release);
+      } catch (e) {
+        relisted = failureOf(e instanceof Error ? e.message : String(e))?.kind === 'catalogChanged';
+        throw e;
+      }
+    } else fetched = await host.fetchLink(link.url, link.hash);
+    let inspection: PluginInspection;
+    try {
+      inspection = readInspection(fetched.inspection);
+    } catch (e) {
+      await host.forgetFetched(fetched.ticket).catch(() => {});
+      throw e;
+    }
+    return {
+      inspection,
+      downloaded: {
+        catalog: fetched.catalog === true,
+        url: fetched.url,
+        // The index's picture and category belong on the sheet only of the very files its card showed.
+        ...(card?.release && fetched.catalog === true && card.id === inspection.manifest.id && releaseIs(card.release.hash, inspection.hash)
+          ? { from: { category: card.category, avatar: card.avatar } }
+          : {}),
+      },
+      install: (hash, choice) => host.installFetched(fetched.ticket, hash, choice),
+      drop: () => host.forgetFetched(fetched.ticket),
+    };
+  });
+  return relisted && ended === 'failed' ? 'relisted' : ended;
+}
+
+async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Promise<Installed> {
+  let ended: Installed = 'failed';
+  const release = holdQuestions();
+  await guarded(async () => {
     const host = seam.host;
     if (!host) return;
     await clearedOfRemoved();
-    const inspection = readInspection(await host.inspect(path));
-    const choice = await askConsent({ kind: 'install', inspection });
-    if (!choice) return;
-    const id = inspection.manifest.id;
-    const was = pluginById(id);
-    const held = manager.held(id);
-    // The files that ran until now are not the ones that will: the old code is gone before they change.
-    await stopPlugin(id);
-    // The wait has an end, which is not the old code's: one still running keeps its files as they are.
-    if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
+    // What is installed is known before the package is looked at: read against an empty list, an update
+    // would be asked about as a new plugin (a file opened as the player starts). A list that could not be
+    // read is not one: `loaded` says only that it was tried, so it is read again, and not asked about
+    // without it.
+    if (!everRead) await refreshPlugins();
+    if (!everRead && plugins.unreadable) throw new Error(plugins.unreadable);
+    const offered = await offer(host);
+    // A download is the host's to delete unless it was handed to the installation, which takes it
+    // whatever comes of it: a no, and a stop before the installation (an old isolate that does not end).
+    let handed = false;
     try {
-      // By the hash the viewer was shown: a file exchanged in between is another package. The sheet's switches
-      // are saved with the approval, in the same change: the new files never hold what the sheet withheld.
-      let installed = readRecord(await settled(host.install(path, inspection.hash, choice)));
-      // The switch is kept by the host, but for a package in the place of a developer's folder.
-      if (was?.on && !installed.on) installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
-      put(installed);
+      const { inspection, downloaded } = offered;
+      const choice = await askConsent({ kind: 'install', inspection, ...(downloaded ? { downloaded } : {}) });
+      if (!choice) {
+        ended = 'declined';
+        return;
+      }
+      const id = inspection.manifest.id;
+      // The record the sheet showed as replaced, from the host's reading the installation is held to
+      // (`incumbent`) — never the list's copy, which another player may have changed since: none is a
+      // new plugin, which stays off.
+      const was = inspection.installed;
+      const held = manager.held(id);
+      // The files that ran until now are not the ones that will: the old code is gone before they change.
+      await stopPlugin(id);
+      // The wait has an end, which is not the old code's: one still running keeps its files as they are.
+      if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
+      try {
+        // By the hash the viewer was shown: a file exchanged in between is another package.
+        handed = true;
+        // The sheet's switches are saved with the approval, in the same change, whichever way the package
+        // came: the new files never hold what the sheet withheld.
+        let installed = readRecord(await settled(offered.install(inspection.hash, choice)));
+        // The switch is kept by the host, but for a file in the place of a developer's folder that was on,
+        // which the sheet said it replaces: no other disagreement is a yes to switching anything on.
+        if (was?.on && was.dev && !downloaded && !installed.on) {
+          try {
+            installed = readRecord(await settled(host.setEnabled(id, true, inspection.hash, {})));
+          } catch {
+            // The installation stands, off: the switch's own failure ("nothing was changed") would say
+            // otherwise. The list was read again by `settled`.
+            ended = 'installed';
+            throw new Error(t('plugin.installed_left_off', { id }));
+          }
+        }
+        put(installed);
+        ended = 'installed';
+      } finally {
+        const now = pluginById(id);
+        if (held && now && mayRun(now)) void resume(id);
+      }
     } finally {
-      const now = pluginById(id);
-      if (held && now && mayRun(now)) void resume(id);
+      if (!handed) await offered.drop?.().catch(() => {});
     }
-  });
+  }).finally(release);
+  return ended;
 }
 
 /** Nothing comes in under an id whose last plugin has left cards and places behind: they would be its own. */
@@ -373,15 +550,28 @@ async function clearedOfRemoved(): Promise<void> {
 }
 
 /** "Install from a file…" */
-export async function installPluginFromFile(): Promise<void> {
-  const path = await openDialog({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }).catch(() => null);
-  if (path) await installPlugin(path);
+export function installPluginFromFile(): Promise<void> {
+  return fromPicker({ filters: [{ name: 'Frame Player', extensions: ['fpplugin'] }] }, installPlugin);
 }
 
 /** "Load a developer's folder…": the folder itself, read again at each start of the plugin. */
-export async function loadDevFolder(): Promise<void> {
-  const path = await openDialog({ directory: true }).catch(() => null);
-  if (path) await loadDevPlugin(path);
+export function loadDevFolder(): Promise<void> {
+  return fromPicker({ directory: true }, loadDevPlugin);
+}
+
+/**
+ * The system's picker, then what is done with what was picked, `plugins.picking` held over both: the
+ * hold ends after the picked file's sheet, not when the picker closes, or a link let through in between
+ * would take the sheet's place.
+ */
+async function fromPicker(options: Parameters<typeof openDialog>[0], then: (path: string) => Promise<unknown>): Promise<void> {
+  plugins.picking = true;
+  try {
+    const path = await openDialog(options).catch(() => null);
+    if (typeof path === 'string' && path) await then(path);
+  } finally {
+    plugins.picking = false;
+  }
 }
 
 export function loadDevPlugin(path: string): Promise<void> {
@@ -606,6 +796,9 @@ setCall('requestOrigin', async (plugin, address) => {
   if (mayReach(accessOf(plugin), origin) && !fresh.length) return true;
   const id = plugin.manifest.id;
   if (!pressedLately(id)) return false;
+  // Not while an installation holds the questions (`holdQuestions`): this one would take the slot its sheet
+  // needs. Nothing is granted, and the plugin asks again at the viewer's next press.
+  if (installing > 0 || plugins.picking) return false;
   if (!(await askViewer({ kind: 'origin', plugin, origin, addresses }))) return false;
   const origins = (await seam.host?.grantOrigin(id, origin, addresses)) ?? [];
   const now = pluginById(id);
@@ -662,7 +855,7 @@ function heardNetwork(id: string, event: NetworkEvent): void {
 
 async function askCertificate(id: string): Promise<void> {
   const asked = certificates.get(id);
-  if (!asked || !pressedLately(id) || plugins.ask) return;
+  if (!asked || !pressedLately(id) || plugins.ask || installing > 0 || plugins.picking) return;
   certificates.delete(id);
   const record = pluginById(id);
   if (!record || !mayRun(record)) return;

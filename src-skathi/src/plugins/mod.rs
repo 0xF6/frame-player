@@ -5,7 +5,7 @@
 //! manifest (`manifest.rs`), keeps its package (`package.rs`), keeps what the viewer decided about it
 //! (`state.rs`) and answers, for a plugin that is on, what its code cannot do for itself: two small
 //! stores of its own (`values.rs`, under `plugin-data/<id>/`) and secrets in the system's store
-//! (`credentials.rs`, under `plugin.<id>`). The code runs in a Skathi isolate the page makes: the host
+//! (`credentials.rs`, under `plugin.<id>.<vault>`, one vault per installation). The code runs in a Skathi isolate the page makes: the host
 //! hands it over as text and never executes it. Requests are the isolate's own `fetch`, granted from
 //! [`access::Access::patterns`]; what the player fetches for a plugin, its pictures and its films, goes
 //! through [`gate`].
@@ -25,7 +25,10 @@
 //! files the approved ones whatever they are, with plain HTTP and this machine among the hosts its
 //! manifest may name. Choosing the folder is the consent.
 pub mod access;
+pub mod failure;
+pub mod fetch;
 pub mod gate;
+pub mod index;
 mod disk;
 pub mod manifest;
 pub mod package;
@@ -36,13 +39,14 @@ pub mod values;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 
 use manifest::{valid_id, Ask, Manifest, Permission, Section};
 use package::{Package, Texts};
 pub use state::Choice;
-use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
+use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Leaving, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
 use values::Values;
 
 const MAX_SECRET: usize = 2 * 1024;
@@ -120,6 +124,22 @@ pub struct Labels {
 pub struct Inspection {
     pub plugin: Info,
     pub installed: Option<Info>,
+    /// What the sheet shows of the plugin it would replace, as one value ([`incumbent_of`]): handed
+    /// back with the viewer's yes, and the installation refused if the record is another by then.
+    pub incumbent: String,
+}
+
+/// The record under a package's id as the consent sheet showed it, as one value: what an update carries
+/// over (the switch, the level, the optional permissions said yes to, the granted addresses and their
+/// certificates) and which files it was given to. Another player on the same data folder can change
+/// the record while the sheet is up, and an installation against the changed one would carry over
+/// grants the viewer was never shown. The secrets' names are left out: they are no grant, and a running
+/// plugin may keep a new one meanwhile.
+fn incumbent_of(record: Option<&Record>) -> String {
+    let Some(record) = record else { return "none".into() };
+    let shown = Record { secrets: Vec::new(), ..record.clone() };
+    let bytes = serde_json::to_vec(&shown).unwrap_or_default();
+    ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The code of a plugin that is on, for the page to run.
@@ -185,6 +205,26 @@ fn locked() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How long a change waits for another player on the same data folder (a second copy opened with
+/// `open -n`, a development build sharing the folder) to finish its own: a read and a write of the
+/// state, a package written, a partition dropped. One held longer is a process stopped while it holds
+/// it, and the change is refused (`Kind::Locked`) instead of waited for with nothing able to end the wait.
+const STATE_WAIT: Duration = Duration::from_secs(5);
+
+/// A change's turn: this process's [`LOCK`], then the lock between processes on `.state.lock` beside
+/// the state, both held until it is dropped. [`LOCK`] comes first, so a thread of this process never
+/// waits on the file for another of its own.
+struct Turn {
+    _across: std::fs::File,
+    _held: MutexGuard<'static, ()>,
+}
+
+/// A cleaning begun ([`Store::begin_cleaning`]): the removal it is of, and how dropping the partition went.
+struct Cleaning {
+    leaving: Leaving,
+    partition: Result<(), String>,
+}
+
 /// One writer of plugins' secrets at a time, so that what a removal deletes is all there is and is not
 /// a later plugin's. Taken before [`LOCK`], never while it is held.
 fn secrets_turn() -> MutexGuard<'static, ()> {
@@ -200,6 +240,24 @@ impl Store {
 
     fn state_file(&self) -> PathBuf {
         self.root.join("state.json")
+    }
+
+    /// The turn to read the state and write it back ([`Turn`]): without the lock between processes,
+    /// another player's save between this one's read and its write would be lost to it (a revoked
+    /// address back, a plugin switched off on again), and its half-done change taken for one to undo.
+    fn turn(&self) -> Result<Turn, String> {
+        let held = locked();
+        let path = self.root.join(".state.lock");
+        // Only a wait that ran out is another player's doing; a folder or a lock file that cannot be made,
+        // opened or locked is the disk's, which trying again does not change.
+        let unlocked = |e: std::io::Error| -> String {
+            let kind = if e.kind() == std::io::ErrorKind::WouldBlock { failure::Kind::Locked } else { failure::Kind::Unwritable };
+            failure::Failure::new(kind, format!("the plugins' state cannot be locked: {e}")).into()
+        };
+        std::fs::create_dir_all(&self.root).map_err(unlocked)?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(unlocked)?;
+        disk::lock_within(&file, STATE_WAIT).map_err(unlocked)?;
+        Ok(Turn { _across: file, _held: held })
     }
 
     /// An error where it cannot be read now: nobody may act, and nobody is taken for removed.
@@ -228,7 +286,7 @@ impl Store {
     /// The one way the state and the folders change. Saving the state is what makes a change; one that
     /// failed at any step before leaves both as they were.
     fn change<R>(&self, f: impl FnOnce(&mut State) -> Result<R, String>) -> Result<R, String> {
-        let _held = locked();
+        let _turn = self.turn()?;
         let before = State::load(&self.state_file())?;
         self.settle(&before);
         let mut state = before.clone();
@@ -269,7 +327,8 @@ impl Store {
     /// system's prompt, so it has a thread of its own.
     pub fn tidy(&self) {
         let state = {
-            let _held = locked();
+            // Never another player's change half done: what it set aside would be put back.
+            let Ok(_turn) = self.turn() else { return };
             let Ok(state) = State::load(&self.state_file()) else { return };
             self.settle(&state);
             state
@@ -284,35 +343,72 @@ impl Store {
     /// Deletes what a removed plugin kept. Nothing to do for an id nobody was removed under.
     fn clean(&self, id: &str) -> Result<(), String> {
         let _turn = secrets_turn();
-        let Some(secrets) = self.state()?.leaving.remove(id) else { return Ok(()) };
+        match self.begin_cleaning(id)? {
+            Some(cleaning) => self.finish_cleaning(id, cleaning),
+            None => Ok(()),
+        }
+    }
+
+    /// The part of a cleaning that goes by the id, inside one turn: the removal the state names now
+    /// (its generation is the cleaner's from here on), its partition, its package, its data. No plugin
+    /// is installed under an id that is `leaving`, so nothing deleted here is a later one's, whichever
+    /// player cleans and however late (another may have finished this removal already).
+    fn begin_cleaning(&self, id: &str) -> Result<Option<Cleaning>, String> {
         let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
+        let _turn = self.turn()?;
+        let Some(leaving) = State::load(&self.state_file())?.leaving.remove(id) else { return Ok(None) };
         let partition = (self.drop_partition)(id);
-        {
-            // The package as well, where it could not be deleted at once: without the id in
-            // `leaving` it would be one to put back.
-            let _held = locked();
-            for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
-                std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
-            }
+        // The package as well, where it could not be deleted at once: without the id in
+        // `leaving` it would be one to put back.
+        for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
+            std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
         }
         disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
         disk::sweep(&self.data);
-        for key in secrets {
-            crate::credentials::delete(&secret_store(id), &key).map_err(failed)?;
+        Ok(Some(Cleaning { leaving, partition }))
+    }
+
+    /// The keychain's part, outside the turn (it can wait on the system's prompt), and the record. Each
+    /// secret is deleted only while the state, read in a turn just before, still names the very removal
+    /// the cleaning began on, and the record goes only if it still does: a cleaner that stalled and
+    /// comes back after another player finished this removal, installed under the id and removed that
+    /// plugin too, leaves the later removal's record, and its secrets, to the later removal's cleaner.
+    fn finish_cleaning(&self, id: &str, cleaning: Cleaning) -> Result<(), String> {
+        let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
+        let generation = cleaning.leaving.generation;
+        let ours = |state: &State| state.leaving.get(id).is_some_and(|l| l.generation == generation);
+        for key in &cleaning.leaving.secrets {
+            {
+                let _turn = self.turn()?;
+                if !ours(&State::load(&self.state_file())?) {
+                    return Ok(());
+                }
+            }
+            Self::delete_left(id, &cleaning.leaving, key).map_err(failed)?;
         }
-        partition.map_err(failed)?;
+        cleaning.partition.map_err(failed)?;
         self.change(|s| {
-            s.leaving.remove(id);
+            if ours(s) {
+                s.leaving.remove(id);
+            }
             Ok(())
         })
     }
 
-    /// Before a plugin is put here: nothing one removed under its id kept is left, and a new one finds
-    /// neither stores nor a partition, also where the state that knew of the old one was lost.
-    fn make_room(&self, id: &str) -> Result<(), String> {
-        self.clean(id)?;
-        // A record owns what is kept under the id; a folder without one owns nothing of it.
-        if self.state()?.plugins.contains_key(id) {
+    /// One secret of a removal, from the removed installation's own vault: a successor under the id has
+    /// another, so this deletes nothing of its, however long after the check above it runs and in
+    /// whichever process (`secrets_turn` is this process's alone).
+    fn delete_left(id: &str, leaving: &Leaving, key: &str) -> Result<(), String> {
+        crate::credentials::delete(&secret_store(id, leaving.vault), key)
+    }
+
+    /// Inside the change that puts a plugin here, after it was found to be the one the sheet allowed
+    /// (`state` is read in the same turn): a new one finds neither stores nor a partition, also where
+    /// the state that knew of an old one was lost. A record owns what is kept under the id; a folder
+    /// without one owns nothing of it. Read in the same turn as the write, no other player can have
+    /// installed the id in between, so nothing deleted here is a successor's.
+    fn make_room(&self, id: &str, state: &State) -> Result<(), String> {
+        if state.plugins.contains_key(id) {
             return Ok(());
         }
         disk::set_aside(&self.data.join(id)).map_err(|e| format!("what an earlier plugin {id} kept is not deleted yet: {e}"))?;
@@ -384,41 +480,86 @@ impl Store {
         if info.approved { Ok(Some(info)) } else { Err(format!("the files of the installed {id} are gone or changed: remove it first")) }
     }
 
-    /// A package at `path` (a `.fpplugin` file or a folder), read and not installed.
+    /// A package at `path` (a `.fpplugin` file or a folder), read and not installed. One older than the
+    /// plugin installed under its id is refused here already, before the viewer is asked.
     pub fn inspect(&self, path: &Path) -> Result<Inspection, String> {
         let package = Package::read(path)?;
         let id = &package.manifest.id;
-        let installed = self.installed(id, &self.state()?)?;
+        let state = self.state()?;
+        let installed = self.installed(id, &state)?;
+        not_older(installed.as_ref(), &package)?;
         // What is asked about is this package: whether the one installed was approved says nothing of it.
-        Ok(Inspection { plugin: info_of(&package, None), installed })
+        Ok(Inspection { plugin: info_of(&package, None), installed, incumbent: incumbent_of(state.plugins.get(id)) })
     }
 
     /// Installs the package at `path`, which must still be the one the viewer was shown (`hash`,
-    /// from [`Store::inspect`]). Installing is approving: the sheet they confirmed named its hosts
+    /// from [`Store::inspect`]), over the record the sheet showed (`incumbent`, from the same
+    /// inspection: [`failure::Kind::Changed`] if it is another now). Installing is approving: the sheet they confirmed named its hosts
     /// and its permissions. A new plugin is installed switched off; an update keeps the switch, the
     /// level, the store and the granted addresses; the sheet's switches of optional permissions
     /// (`choice`) are saved with the approval. It takes the place of one in developer mode.
-    pub fn install(&self, path: &Path, hash: &str, choice: &Choice) -> Result<Info, String> {
+    pub fn install(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice) -> Result<Info, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        self.put(path, hash, incumbent, choice, Source::File { name }, true)
+    }
+
+    /// Installs a package the player downloaded for a link or from the catalog ([`fetch`]), as
+    /// [`Store::install`] does, with where it came from and the sheet's switches (`choice`) in the same
+    /// change. Never over a plugin in developer mode: a link any web page can aim at does not replace
+    /// the folder somebody is writing a plugin in.
+    pub fn install_fetched(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice, source: Source) -> Result<Info, String> {
+        self.put(path, hash, incumbent, choice, source, false)
+    }
+
+    fn put(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice, source: Source, over_dev: bool) -> Result<Info, String> {
         let package = Package::read(path)?;
         if package.hash() != hash {
             return Err("the package changed since it was looked at".into());
         }
         speaks(&package.manifest)?;
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let id = &package.manifest.id;
         let dir = self.dir_of(id)?;
-        self.make_room(id)?;
+        // Nothing one removed under its id kept is left.
+        self.clean(id)?;
         let record = self.change(|s| {
             nothing_left(s, id)?;
-            self.installed(id, s)?;
+            if !over_dev && s.plugins.get(id).and_then(Record::dev).is_some() {
+                return Err(format!("the plugin {id} runs from a developer's folder: a link does not replace it"));
+            }
+            // The sheet's yes was to replacing the record it showed, with what that record carried over.
+            if incumbent_of(s.plugins.get(id)) != incumbent {
+                let detail = format!("the installed {id} changed while its sheet was up: the viewer is asked again");
+                return Err(failure::Failure::new(failure::Kind::Changed { id: id.clone() }, detail).into());
+            }
+            not_older(self.installed(id, s)?.as_ref(), &package)?;
+            self.make_room(id, s)?;
             package.write_to(&dir)?;
             s.approve(&package.manifest, hash, choice);
             let record = s.plugins.entry(id.clone()).or_default();
             record.enabled &= record.dev().is_none();
-            record.source = Some(Source::File { name });
+            record.source = Some(source);
             Ok(record.clone())
         })?;
         Ok(info_of(&package, Some(&record)))
+    }
+
+    /// The sheet's record for a test that is not about it: the one under the package's id now.
+    #[cfg(test)]
+    pub(crate) fn incumbent_now(&self, path: &Path) -> String {
+        let id = Package::read(path).map(|p| p.manifest.id).unwrap_or_default();
+        self.state().map(|s| incumbent_of(s.plugins.get(&id))).unwrap_or_default()
+    }
+
+    /// [`Store::install`] over the record as it is now, for a test that is not about the sheet's record.
+    #[cfg(test)]
+    pub(crate) fn install_now(&self, path: &Path, hash: &str, choice: &Choice) -> Result<Info, String> {
+        self.install(path, hash, &self.incumbent_now(path), choice)
+    }
+
+    /// [`Store::install_fetched`] the same way.
+    #[cfg(test)]
+    pub(crate) fn install_fetched_now(&self, path: &Path, hash: &str, choice: &Choice, source: Source) -> Result<Info, String> {
+        self.install_fetched(path, hash, &self.incumbent_now(path), choice, source)
     }
 
     /// Runs a plugin from its author's folder, switched on. Called again for the same folder it
@@ -430,7 +571,7 @@ impl Store {
         speaks(&package.manifest)?;
         let id = package.manifest.id.clone();
         let dir = self.dir_of(&id)?;
-        self.make_room(&id)?;
+        self.clean(&id)?;
         let record = self.change(|s| {
             nothing_left(s, &id)?;
             if dir.exists() || s.plugins.get(&id).is_some_and(|r| r.dev().is_none()) {
@@ -439,6 +580,7 @@ impl Store {
             if s.plugins.get(&id).and_then(Record::dev).is_some_and(|from| from != path) {
                 return Err(format!("the plugin {id} runs from another folder: remove it to run it from this one"));
             }
+            self.make_room(&id, s)?;
             s.approve(&package.manifest, &package.hash(), &Choice::default());
             let record = s.plugins.entry(id).or_default();
             record.enabled = true;
@@ -526,8 +668,10 @@ impl Store {
         self.change(|s| {
             nothing_left(s, id)?;
             disk::set_aside(&dir).map_err(|e| format!("removing the plugin: {e}"))?;
-            let secrets = s.plugins.remove(id).map(|r| r.secrets).unwrap_or_default();
-            s.leaving.entry(id.to_string()).or_default().extend(secrets);
+            // A removal of its own (`nothing_left` found no earlier one): a cleaner still on an earlier
+            // removal acknowledges nothing of this, and its secrets stay in this installation's vault.
+            let (secrets, vault) = s.plugins.remove(id).map(|r| (r.secrets, r.vault)).unwrap_or_default();
+            s.leaving.insert(id.to_string(), Leaving::new(secrets, vault));
             Ok(())
         })?;
         gate::forget(id);
@@ -648,9 +792,10 @@ impl Store {
 
     /// Reads or changes one of the plugin's stores, the record asked under the same lock: a plugin
     /// removed meanwhile does not get its folder back.
-    fn values<R>(&self, id: &str, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
+    fn values<R>(&self, who: Who, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
         let _held = locked();
-        allowed(&State::load(&self.state_file())?, id, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
+        let id = who.id;
+        who.allowed(&State::load(&self.state_file())?, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
         self.dir_of(id)?;
         let dir = self.data.join(id);
         let mut values = Values::load(&dir, synced)?;
@@ -661,36 +806,41 @@ impl Store {
         Ok(out)
     }
 
-    pub fn store_get(&self, id: &str, synced: bool, key: &str) -> Result<Option<String>, String> {
-        self.values(id, synced, false, |v| Ok(v.get(key).map(str::to_string)))
+    pub fn store_get<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str) -> Result<Option<String>, String> {
+        self.values(who.into(), synced, false, |v| Ok(v.get(key).map(str::to_string)))
     }
 
-    pub fn store_set(&self, id: &str, synced: bool, key: &str, value: String) -> Result<(), String> {
-        self.values(id, synced, true, |v| v.set(key, value))
+    pub fn store_set<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str, value: String) -> Result<(), String> {
+        self.values(who.into(), synced, true, |v| v.set(key, value))
     }
 
-    pub fn store_remove(&self, id: &str, synced: bool, key: &str) -> Result<(), String> {
-        self.values(id, synced, true, |v| {
+    pub fn store_remove<'a>(&self, who: impl Into<Who<'a>>, synced: bool, key: &str) -> Result<(), String> {
+        self.values(who.into(), synced, true, |v| {
             v.remove(key);
             Ok(())
         })
     }
 
-    pub fn store_all(&self, id: &str, synced: bool) -> Result<BTreeMap<String, String>, String> {
-        self.values(id, synced, false, |v| Ok(v.all().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+    pub fn store_all<'a>(&self, who: impl Into<Who<'a>>, synced: bool) -> Result<BTreeMap<String, String>, String> {
+        self.values(who.into(), synced, false, |v| Ok(v.all().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
     }
 
     /// A secret of the plugin's, from the system's store. May block (a keychain prompt).
-    pub fn secret_get(&self, id: &str, key: &str) -> Result<Option<String>, String> {
+    pub fn secret_get<'a>(&self, who: impl Into<Who<'a>>, key: &str) -> Result<Option<String>, String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         // One the record does not name is not asked for: the keychain is slow, and may prompt.
-        if !self.allowed(id, Permission::Secrets)?.secrets.iter().any(|k| k == key) {
+        let record = who.allowed(&self.state()?, Some(Permission::Secrets))?;
+        if !record.secrets.iter().any(|k| k == key) {
             return Ok(None);
         }
-        crate::credentials::get(&secret_store(id), key)
+        crate::credentials::get(&secret_store(id, record.vault), key)
     }
 
-    pub fn secret_set(&self, id: &str, key: &str, value: &str) -> Result<(), String> {
+    pub fn secret_set<'a>(&self, who: impl Into<Who<'a>>, key: &str, value: &str) -> Result<(), String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         if value.len() > MAX_SECRET {
             return Err(format!("a secret holds {} KiB", MAX_SECRET / 1024));
@@ -698,8 +848,8 @@ impl Store {
         // The name is recorded first: a secret the record does not know would outlive the plugin. A
         // removal from here on waits for its turn and finds the secret under that name.
         let _turn = secrets_turn();
-        let new = self.change(|s| {
-            allowed(s, id, Some(Permission::Secrets))?;
+        let (new, vault) = self.change(|s| {
+            who.allowed(s, Some(Permission::Secrets))?;
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
             let new = !record.secrets.iter().any(|k| k == key);
             if new {
@@ -708,21 +858,24 @@ impl Store {
                 }
                 record.secrets.push(key.to_string());
             }
-            Ok(new)
+            Ok((new, record.vault))
         })?;
-        let kept = crate::credentials::set(&secret_store(id), key, value);
+        let store = secret_store(id, vault);
+        let kept = crate::credentials::set(&store, key, value);
         // The name of one that was not kept takes no place, once nothing is known to be under it.
-        if kept.is_err() && new && crate::credentials::delete(&secret_store(id), key).is_ok() {
+        if kept.is_err() && new && crate::credentials::delete(&store, key).is_ok() {
             self.forget_secret(id, key)?;
         }
         kept
     }
 
-    pub fn secret_remove(&self, id: &str, key: &str) -> Result<(), String> {
+    pub fn secret_remove<'a>(&self, who: impl Into<Who<'a>>, key: &str) -> Result<(), String> {
+        let who = who.into();
+        let id = who.id;
         check_secret_key(key)?;
         let _turn = secrets_turn();
-        self.allowed(id, Permission::Secrets)?;
-        crate::credentials::delete(&secret_store(id), key)?;
+        let vault = who.allowed(&self.state()?, Some(Permission::Secrets))?.vault;
+        crate::credentials::delete(&secret_store(id, vault), key)?;
         self.forget_secret(id, key)
     }
 
@@ -736,6 +889,46 @@ impl Store {
     }
 }
 
+/// Who a plugin's native call comes from: the plugin, and the files its isolate was started with.
+///
+/// The page names an isolate `<id>#<hash>` (`instanceName`, `grants.ts`), the hash being the approved
+/// files it runs, and Skathi hands that name to every call. An update can replace the files while another
+/// player on the same data folder still runs the old ones: its isolate's calls name the old hash, and are
+/// refused by the successor's record ([`Who::allowed`], in the same reading as the call's own check), so
+/// the old code never acts under a record — a permission, a secret — approved for other files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Who<'a> {
+    pub id: &'a str,
+    /// None only in a test that is not about it; a caller from an isolate always has it.
+    files: Option<&'a str>,
+}
+
+impl<'a> Who<'a> {
+    /// The isolate's name as the page gives it; one without the files' hash is refused.
+    pub fn instance(name: &'a str) -> Result<Who<'a>, String> {
+        match name.rsplit_once('#') {
+            Some((id, files)) if !id.is_empty() && !files.is_empty() => Ok(Who { id, files: Some(files) }),
+            _ => Err(format!("the isolate {name} does not say which files it runs")),
+        }
+    }
+
+    /// The record, as [`allowed`] gives it, and only while it approves the files this isolate runs.
+    fn allowed(&self, state: &State, permission: Option<Permission>) -> Result<Record, String> {
+        let record = allowed(state, self.id, permission)?;
+        match self.files {
+            Some(files) if files != record.approved => Err(format!("the plugin {} was replaced while this copy of it ran: its calls are refused", self.id)),
+            _ => Ok(record),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> From<&'a str> for Who<'a> {
+    fn from(id: &'a str) -> Who<'a> {
+        Who { id, files: None }
+    }
+}
+
 /// The record of a plugin that is on and approved and, with `permission`, has it.
 fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Record, String> {
     let record = state.active(id).ok_or_else(|| format!("the plugin {id} is not on"))?;
@@ -743,6 +936,24 @@ fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Re
         Some(p) if !record.may(p) => Err(format!("the plugin {id} has no permission {}", serde_json::to_string(&p).unwrap_or_default())),
         _ => Ok(record.clone()),
     }
+}
+
+/// A package is never installed over a later version of its plugin, by any way in: an older one may
+/// have a hole the later one closed, and a link or a file that puts it back would reopen it. Going back
+/// is removing the plugin and installing the older one, which the viewer does on purpose. Refused as a
+/// kind of its own ([`failure::Kind::Older`]) by every way in, a file included: the viewer is owed which
+/// versions, and what to do, in their language.
+fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> {
+    let Some(installed) = installed else { return Ok(()) };
+    let (Ok(have), Ok(new)) = (semver::Version::parse(&installed.version), semver::Version::parse(&package.manifest.version)) else { return Ok(()) };
+    // By precedence: build metadata says nothing of which is later (`1.0.0+a` is not older than `1.0.0+z`).
+    if new.cmp_precedence(&have).is_lt() {
+        let manifest = &package.manifest;
+        let kind = failure::Kind::Older { id: manifest.id.clone(), version: manifest.version.clone(), installed: installed.version.clone() };
+        let detail = format!("{} {} is older than the {} installed: remove the plugin first to go back to it", manifest.id, manifest.version, installed.version);
+        return Err(failure::Failure::new(kind, detail).into());
+    }
+    Ok(())
 }
 
 /// Nothing a removed plugin of this id kept is still here, for the next one to find.
@@ -758,9 +969,11 @@ fn check_secret_key(key: &str) -> Result<(), String> {
     valid_secret_key(key).then_some(()).ok_or_else(|| format!("not a secret's name: {key}"))
 }
 
-/// The part of the system's service name a plugin's secrets are filed under (`credentials.rs`).
-fn secret_store(id: &str) -> String {
-    format!("plugin.{id}")
+/// The part of the system's service name a plugin's secrets are filed under (`credentials.rs`): the id
+/// and the installation's vault ([`Record::vault`]), so no two installations under one id share one.
+/// Vault 0 is a record of before vaults, whose secrets are under the id alone.
+fn secret_store(id: &str, vault: u64) -> String {
+    if vault == 0 { format!("plugin.{id}") } else { format!("plugin.{id}.{vault:016x}") }
 }
 
 /// What this build of the player can decode, by FFmpeg's own codec names: what a plugin tells a
@@ -808,7 +1021,7 @@ mod tests {
 
     const ALL: &str = r#"[{"name":"net"},{"name":"storage","reason":"why.storage"},{"name":"storage.synced"},{"name":"secrets"}]"#;
 
-    fn manifest(id: &str, hosts: &str, user_hosts: bool, permissions: &str) -> String {
+    pub(super) fn manifest(id: &str, hosts: &str, user_hosts: bool, permissions: &str) -> String {
         format!(
             r#"{{"id":"{id}","name":"Shelf","version":"1.0.0","api":1,"hosts":{hosts},"userHosts":{user_hosts},"permissions":{permissions},"sections":[{{"id":"library","title":"Library"}}]}}"#
         )
@@ -819,7 +1032,7 @@ mod tests {
         (Store { root: dir.join("plugins"), data: dir.join("plugin-data"), drop_partition: |_| Ok(()) }, dir)
     }
 
-    fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
+    pub(super) fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
         let file = dir.join(name);
         let texts = br#"{"manifest.name":"Polka","section.library":"Biblioteka","why.storage":"Dlya polki"}"#;
         std::fs::write(&file, zip_of(&[("plugin.json", manifest.as_bytes()), ("main.js", script.as_bytes()), ("locales/ru.json", texts)])).unwrap();
@@ -831,7 +1044,7 @@ mod tests {
         let hosts = if permissions.contains("\"net\"") { r#"["api.example.com"]"# } else { "[]" };
         let file = package_file(dir, &format!("{id}.fpplugin"), &manifest(id, hosts, user_hosts, permissions), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         hash
     }
@@ -891,8 +1104,8 @@ mod tests {
         let ru = &seen.plugin.labels["ru"];
         assert_eq!((ru.name.as_deref(), ru.sections["library"].as_str(), ru.reasons["why.storage"].as_str()), (Some("Polka"), "Biblioteka", "Dlya polki"));
 
-        assert!(store.install(&file, "not the hash", &Choice::default()).is_err());
-        let info = store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap();
+        assert!(store.install_now(&file, "not the hash", &Choice::default()).is_err());
+        let info = store.install_now(&file, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.approved && !info.enabled);
         assert_eq!(info.source, Some(Source::File { name: "a.fpplugin".into() }));
         assert_eq!(info.fetch, ["https://api.example.com/*"]);
@@ -911,6 +1124,21 @@ mod tests {
         let off = store.set_enabled(id, false, "", &Choice::default()).unwrap();
         assert!(!off.enabled && off.approved);
         assert!(store.source(id).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_is_older_by_precedence_and_build_metadata_is_not_a_version() {
+        let (store, dir) = store("older");
+        let id = "org.example.older";
+        let at = |name: &str, version: &str| package_file(&dir, name, &manifest(id, "[]", false, "[]").replace("1.0.0", version), "1");
+        let first = at("a.fpplugin", "1.0.0-beta.10+z");
+        store.install_now(&first, &store.inspect(&first).unwrap().plugin.hash, &Choice::default()).unwrap();
+        assert!(store.inspect(&at("b.fpplugin", "1.0.0-beta.9")).is_err(), "beta.9 comes before beta.10");
+        let same = at("c.fpplugin", "1.0.0-beta.10+a");
+        let hash = store.inspect(&same).expect("the same precedence is not older").plugin.hash;
+        store.install_now(&same, &hash, &Choice::default()).unwrap();
+        assert!(store.inspect(&at("d.fpplugin", "1.0.0")).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -977,9 +1205,9 @@ mod tests {
         // An update's sheet likewise, in the one call that approves it.
         let v2 = package_file(&dir, "v2.fpplugin", &manifest(id, "[]", false, permissions), "3");
         let seen = store.inspect(&v2).unwrap().plugin.hash;
-        let info = store.install(&v2, &seen, &Choice { give: vec![Permission::Secrets], refuse: vec![] }).unwrap();
+        let info = store.install_now(&v2, &seen, &Choice { give: vec![Permission::Secrets], refuse: vec![] }).unwrap();
         assert!(info.permissions.iter().all(|p| p.granted));
-        let info = store.install(&v2, &seen, &refuse).unwrap();
+        let info = store.install_now(&v2, &seen, &refuse).unwrap();
         assert!(info.enabled && !info.permissions.iter().all(|p| p.granted));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1045,13 +1273,292 @@ mod tests {
         let seen = store.inspect(&v2).unwrap();
         assert_eq!(seen.installed.as_ref().unwrap().hash, h1);
         assert_eq!(seen.plugin.hosts.len(), 2);
-        let info = store.install(&v2, &seen.plugin.hash, &Choice::default()).unwrap();
+        let info = store.install_now(&v2, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.enabled && info.approved);
         assert_eq!(info.level, Level::Process);
         assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8420/*"]);
         assert_eq!(store.store_get(id, false, "a").unwrap().as_deref(), Some("1"));
         assert_eq!(store.store_all(id, true).unwrap()["a"], "2");
         assert_eq!(store.source(id).unwrap().main, "2");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_update_carries_over_only_the_record_its_sheet_showed() {
+        let (store, dir) = store("incumbent");
+        let id = "org.example.incumbent";
+        running(&store, &dir, id, true, ALL);
+        let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
+        let seen = store.inspect(&v2).unwrap();
+        assert!(seen.installed.as_ref().unwrap().origins.is_empty(), "the sheet shows no granted address");
+        // Another player on the same data folder grants an address while this player's sheet is up.
+        let other = store.clone();
+        other.grant_origin(id, "http://192.168.1.20:8420/", &[]).unwrap();
+        let changed = store.install(&v2, &seen.plugin.hash, &seen.incumbent, &Choice::default()).unwrap_err();
+        assert_eq!(changed, failure::Failure::new(failure::Kind::Changed { id: id.into() }, "").wire());
+        assert_eq!(store.source(id).unwrap().main, "1", "nothing installed");
+        // Asked again, the sheet shows the grant, and the yes to it installs.
+        let again = store.inspect(&v2).unwrap();
+        assert_eq!(again.installed.as_ref().unwrap().origins, ["http://192.168.1.20:8420"]);
+        let info = store.install(&v2, &again.plugin.hash, &again.incumbent, &Choice::default()).unwrap();
+        assert_eq!(info.origins, ["http://192.168.1.20:8420"]);
+
+        // A plugin new to the sheet that another player installs meanwhile is an update the sheet never showed.
+        let fresh = "org.example.incumbent.fresh";
+        let mine = package_file(&dir, "fresh-2.fpplugin", &manifest(fresh, r#"["api.example.com"]"#, false, ALL), "2");
+        let seen = store.inspect(&mine).unwrap();
+        assert!(seen.installed.is_none());
+        running(&other, &dir, fresh, false, ALL);
+        let source = Source::Catalog { url: "https://plugins.example.com/fresh.fpplugin".into() };
+        let changed = store.install_fetched(&mine, &seen.plugin.hash, &seen.incumbent, &Choice::default(), source).unwrap_err();
+        assert_eq!(changed, failure::Failure::new(failure::Kind::Changed { id: fresh.into() }, "").wire());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The lock a second player on the same data folder takes: another handle on the same file, as
+    /// another process would have.
+    fn other_players_lock(store: &Store, wait: Duration) -> Option<std::fs::File> {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(store.root.join(".state.lock")).unwrap();
+        disk::lock_within(&file, wait).ok().map(|()| file)
+    }
+
+    #[test]
+    fn a_change_waits_for_another_player_on_the_folder_and_reads_what_it_saved() {
+        let (store, dir) = store("across");
+        let id = "org.example.across";
+        running(&store, &dir, id, true, ALL);
+        store.grant_origin(id, "http://192.168.1.20:8420/", &[]).unwrap();
+        let other = store.clone();
+        // Another player holds the state, and its change is not saved yet: this one waits for it.
+        let held = other_players_lock(&store, Duration::ZERO).expect("nobody holds it");
+        let (done, answer) = std::sync::mpsc::channel();
+        let mine = store.clone();
+        let waiting = std::thread::spawn(move || done.send(mine.set_level(id, Level::Process)).unwrap());
+        assert!(answer.recv_timeout(Duration::from_millis(300)).is_err(), "the change waits for the other player");
+        // What the other player saves meanwhile (the address revoked) is what this change starts from.
+        let mut theirs = State::load(&other.state_file()).unwrap();
+        theirs.plugins.get_mut(id).unwrap().origins.clear();
+        theirs.save(&other.state_file()).unwrap();
+        drop(held);
+        answer.recv_timeout(STATE_WAIT).unwrap().unwrap();
+        waiting.join().unwrap();
+        let now = &store.state().unwrap().plugins[id];
+        assert_eq!(now.level, Level::Process);
+        assert!(now.origins.is_empty(), "the revoked address does not come back");
+
+        // One that holds it past the wait refuses the change, which writes nothing.
+        let held = other_players_lock(&store, Duration::ZERO).unwrap();
+        let refused = store.set_level(id, Level::Vm).unwrap_err();
+        assert_eq!(refused, failure::Failure::new(failure::Kind::Locked, "").wire());
+        drop(held);
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Process);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_is_the_disk_not_another_player() {
+        let (store, dir) = store("unwritable");
+        let id = "org.example.unwritable";
+        running(&store, &dir, id, true, ALL);
+        // Something that is not a file where the lock goes: no other player holds anything.
+        let lock = store.root.join(".state.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Vm);
+        let refused = store.set_level(id, Level::Process).unwrap_err();
+        assert_eq!(refused, failure::Failure::new(failure::Kind::Unwritable, "").wire());
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Vm, "nothing was changed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_late_cleaner_deletes_nothing_of_a_plugin_installed_under_the_id_since() {
+        // Another player, at the moment this one drops the removed plugin's partition: it finishes the
+        // removal and installs a successor under the id, with something kept, if the state lets it.
+        static ROOT: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+        static SUCCEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn other_player(id: &str) -> Result<(), String> {
+            let Some((root, data)) = ROOT.lock().unwrap().take() else { return Ok(()) };
+            let probe = Store { root, data, drop_partition: |_| Ok(()) };
+            if let Some(_held) = other_players_lock(&probe, Duration::from_millis(100)) {
+                let mut state = State::load(&probe.state_file()).unwrap();
+                state.leaving.remove(id);
+                state.plugins.insert(id.to_string(), Record { approved: "successor".into(), ..Record::default() });
+                state.save(&probe.state_file()).unwrap();
+                std::fs::create_dir_all(probe.data.join(id)).unwrap();
+                std::fs::write(probe.data.join(id).join("kept"), "successor").unwrap();
+                SUCCEEDED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        let (store, dir) = store("late-cleaner");
+        let store = Store { drop_partition: other_player, ..store };
+        let id = "org.example.late";
+        let file = package_file(&dir, "late.fpplugin", &manifest(id, "[]", false, "[]"), "1");
+        let seen = store.inspect(&file).unwrap();
+        // Removed earlier, what it kept not deleted yet.
+        let mut state = State::load(&store.state_file()).unwrap();
+        state.leaving.insert(id.to_string(), Leaving::default());
+        state.save(&store.state_file()).unwrap();
+        std::fs::create_dir_all(store.data.join(id)).unwrap();
+        *ROOT.lock().unwrap() = Some((store.root.clone(), store.data.clone()));
+        let _ = store.install(&file, &seen.plugin.hash, &seen.incumbent, &Choice::default());
+        // The cleaning held the state while it deleted by the id: the other player could not install.
+        assert!(!SUCCEEDED.load(std::sync::atomic::Ordering::SeqCst), "the other player installed while the id was being cleaned");
+        assert!(store.state().unwrap().leaving.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_still_running_replaced_files_acts_under_nothing_approved_for_the_new_ones() {
+        let (store, dir) = store("instance");
+        let id = "org.example.instance";
+        let old = running(&store, &dir, id, false, r#"[{"name":"storage"}]"#);
+        let old_name = format!("{id}#{old}");
+        let before = Who::instance(&old_name).unwrap();
+        store.store_set(before, false, "a", "1".into()).unwrap();
+        // Another player updates it to files that also keep secrets; this one's isolate still runs the old.
+        let file = package_file(&dir, "next.fpplugin", &manifest(id, "[]", false, r#"[{"name":"storage"},{"name":"secrets"}]"#), "2");
+        let new = store.inspect(&file).unwrap().plugin.hash;
+        store.install_now(&file, &new, &Choice::default()).unwrap();
+        assert!(store.state().unwrap().plugins[id].enabled, "an update keeps its switch");
+        // The old code's calls name the old files: refused, the secret the update granted included.
+        assert!(store.store_get(before, false, "a").unwrap_err().contains("replaced"));
+        assert!(store.secret_set(before, "token", "x").unwrap_err().contains("replaced"));
+        assert!(store.state().unwrap().plugins[id].secrets.is_empty());
+        // The new files' isolate has what was kept and what was granted.
+        let new_name = format!("{id}#{new}");
+        let after = Who::instance(&new_name).unwrap();
+        assert_eq!(store.store_get(after, false, "a").unwrap().as_deref(), Some("1"));
+        store.secret_set(after, "token", "x").unwrap();
+        // A name that does not say which files it runs is refused before anything is read.
+        assert!(Who::instance(id).is_err() && Who::instance(&format!("{id}#")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cleaner_past_its_check_deletes_nothing_of_a_successor_whose_secret_has_the_same_name() {
+        // A cleaner of another player passed its last check (its removal still `leaving`) and waits on
+        // the keychain; meanwhile the removal is finished, a successor installed and its secret kept.
+        let (store, dir) = store("vault");
+        let id = "org.example.vault";
+        let hash = running(&store, &dir, id, false, ALL);
+        let file = dir.join(format!("{id}.fpplugin"));
+        store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
+        store.remove(id).unwrap();
+        let stale = store.begin_cleaning(id).unwrap().unwrap();
+        crate::credentials::set(&secret_store(id, stale.leaving.vault), "token", "first").unwrap();
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
+        store.secret_set(id, "token", "successor").unwrap();
+        let successor = store.state().unwrap().plugins[id].vault;
+        assert_ne!(successor, stale.leaving.vault, "each installation its own vault");
+        assert_ne!(successor, 0);
+        // The keychain answers the stale cleaner's delete now.
+        Store::delete_left(id, &stale.leaving, "token").unwrap();
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("successor"));
+        // An update keeps the vault, so the secrets stay the plugin's.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        assert_eq!(store.state().unwrap().plugins[id].vault, successor);
+        assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("successor"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stalled_cleaner_finishes_only_the_removal_it_began_on() {
+        let (store, dir) = store("generation");
+        let id = "org.example.generation";
+        let hash = running(&store, &dir, id, false, ALL);
+        let file = dir.join(format!("{id}.fpplugin"));
+        // Removed, its secret not deleted yet (the system's store did not let go of it).
+        store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
+        store.remove(id).unwrap();
+        let vault = store.state().unwrap().leaving[id].vault;
+        crate::credentials::set(&secret_store(id, vault), "token", "first").unwrap();
+        // Two cleaners begin on that removal and stall, as on a keychain prompt; a third finishes it.
+        let first = store.begin_cleaning(id).unwrap().unwrap();
+        let second = store.begin_cleaning(id).unwrap().unwrap();
+        let generation = first.leaving.generation;
+        store.clean(id).unwrap();
+        assert!(store.state().unwrap().leaving.is_empty());
+
+        // A successor under the id keeps a secret of the same name: the first cleaner, back, leaves it.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
+        store.secret_set(id, "token", "successor").unwrap();
+        store.finish_cleaning(id, first).unwrap();
+        let successor = store.state().unwrap().plugins[id].vault;
+        assert_eq!(crate::credentials::get(&secret_store(id, successor), "token").unwrap().as_deref(), Some("successor"));
+
+        // The successor removed in its turn, its partition held: the second cleaner, back, leaves that
+        // removal's record, and the removal's own cleaning finishes it later.
+        let held = Store { drop_partition: |_| Err("held".into()), ..store.clone() };
+        held.remove(id).unwrap();
+        let later = store.state().unwrap().leaving[id].clone();
+        assert_ne!(later.generation, generation);
+        store.finish_cleaning(id, second).unwrap();
+        assert_eq!(store.state().unwrap().leaving.get(id), Some(&later), "the later removal is still to be finished");
+        store.clean(id).unwrap();
+        assert!(store.state().unwrap().leaving.is_empty());
+
+        // With no secret to delete, the acknowledgement alone tells the removals apart.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        held.remove(id).unwrap();
+        let stalled = store.begin_cleaning(id).unwrap().unwrap();
+        assert!(stalled.leaving.secrets.is_empty());
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        held.remove(id).unwrap();
+        let later = store.state().unwrap().leaving[id].clone();
+        store.finish_cleaning(id, stalled).unwrap();
+        assert_eq!(store.state().unwrap().leaving.get(id), Some(&later));
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_older_version_is_installed_over_a_later_one_by_no_way_in() {
+        let (store, dir) = store("older");
+        let id = "org.example.older";
+        let at = |version: &str, script: &str| package_file(&dir, &format!("{version}.fpplugin"), &manifest(id, "[]", false, "[]").replace("1.0.0", version), script);
+        let v2 = at("2.0.0", "2");
+        store.install_now(&v2, &store.inspect(&v2).unwrap().plugin.hash, &Choice::default()).unwrap();
+        let v1 = at("1.9.9", "1");
+        let hash = Package::read(&v1).unwrap().hash();
+        assert!(store.inspect(&v1).unwrap_err().contains("older"), "refused before the viewer is asked");
+        assert!(store.install_now(&v1, &hash, &Choice::default()).unwrap_err().contains("older"));
+        let link = Source::Link { url: "https://plugins.example.com/a.fpplugin".into() };
+        assert!(store.install_fetched_now(&v1, &hash, &Choice::default(), link.clone()).unwrap_err().contains("older"));
+        assert_eq!(store.source(id).map(|c| c.main).ok(), None, "off, and still 2.0.0's files");
+        assert_eq!(store.list().unwrap()[0].version, "2.0.0");
+        // The same version again, and a later one, are not going back.
+        let same = at("2.0.0", "2b");
+        store.install_now(&same, &Package::read(&same).unwrap().hash(), &Choice::default()).unwrap();
+        let v3 = at("2.1.0", "3");
+        let info = store.install_fetched_now(&v3, &Package::read(&v3).unwrap().hash(), &Choice::default(), link.clone()).unwrap();
+        assert_eq!(info.source, Some(link));
+        // Removed first, the older one goes in.
+        store.remove(id).unwrap();
+        store.install_now(&v1, &hash, &Choice::default()).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_link_never_replaces_a_developers_folder() {
+        let (store, dir) = store("link-dev");
+        let id = "org.example.linkdev";
+        let folder = dir.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("plugin.json"), manifest(id, "[]", false, "[]")).unwrap();
+        std::fs::write(folder.join("main.js"), "1").unwrap();
+        store.dev_folder(&folder).unwrap();
+        let file = package_file(&dir, "a.fpplugin", &manifest(id, "[]", false, "[]"), "2");
+        let hash = Package::read(&file).unwrap().hash();
+        let error = store.install_fetched_now(&file, &hash, &Choice::default(), Source::Catalog { url: "https://plugins.example.com/a.fpplugin".into() }).unwrap_err();
+        assert!(error.contains("developer"), "{error}");
+        assert!(store.state().unwrap().plugins[id].dev().is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1120,13 +1627,14 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         store.secret_set(id, "token", "s3").unwrap();
         assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
+        let vault = store.state().unwrap().plugins[id].vault;
         assert!(store.secret_set(id, "Bad Key", "x").is_err());
         assert!(store.secret_set(id, "long", &"x".repeat(MAX_SECRET + 1)).is_err());
 
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty());
         assert!(!store.data.join(id).exists());
-        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
+        assert_eq!(crate::credentials::get(&secret_store(id, vault), "token").unwrap(), None);
         assert!(store.state().unwrap().plugins.is_empty());
         assert!(store.store_set(id, false, "a", "1".into()).is_err() && !store.data.join(id).exists());
         store.remove(id).unwrap();
@@ -1156,7 +1664,7 @@ mod tests {
 
         saves_fail(&store, true);
         let before = store.list().unwrap();
-        assert!(store.install(&v2, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&v2, &hash, &Choice::default()).is_err());
         assert_eq!((store.list().unwrap(), store.source(id).unwrap().main.as_str(), asides(&store)), (before.clone(), "1", 0));
         assert!(store.remove(id).is_err());
         assert_eq!((store.list().unwrap(), asides(&store)), (before, 0));
@@ -1164,7 +1672,7 @@ mod tests {
         assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
 
         saves_fail(&store, false);
-        store.install(&v2, &hash, &Choice::default()).unwrap();
+        store.install_now(&v2, &hash, &Choice::default()).unwrap();
         assert_eq!((store.source(id).unwrap().main.as_str(), asides(&store)), ("2", 0));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1220,7 +1728,7 @@ mod tests {
         saves_fail(&store, true);
         assert!(store.remove(id).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
-        assert!(store.install(&file, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
         saves_fail(&store, false);
         // Ended in a removal, and in an installation over it.
@@ -1245,14 +1753,14 @@ mod tests {
         let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
         saves_fail(&store, true);
-        assert!(store.install(&file, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).is_err());
         assert!(!place.exists() && asides(&store) == 0);
         saves_fail(&store, false);
         // Ended before the state was saved.
         Package::read(&file).unwrap().write_to(&place).unwrap();
         store.tidy();
         assert!(store.list().unwrap().is_empty() && !place.exists() && asides(&store) == 0);
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         assert!(store.list().unwrap()[0].approved && asides(&store) == 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1285,20 +1793,20 @@ mod tests {
         let drops = store.drop_partition;
         store.drop_partition = |_| Err("held".into());
         // One that is here keeps its own.
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty() && store.state().unwrap().leaving.contains_key(id));
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         by_hand(&store, id, "1");
         assert!(store.set_enabled(id, true, &store.list().unwrap()[0].hash, &Choice::default()).unwrap_err().contains("held"));
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         // Nor where nothing says whose the partition was.
         std::fs::remove_file(store.state_file()).unwrap();
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         assert!(store.list().unwrap().is_empty());
 
         store.drop_partition = drops;
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1332,7 +1840,7 @@ mod tests {
         // A developer's: its files are elsewhere, and only its values are left here.
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         std::fs::remove_file(store.state_file()).unwrap();
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.install_now(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -1346,7 +1854,7 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         std::fs::write(store.state_file(), "{ not json").unwrap();
         assert!(store.root.join(id).exists());
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.install_now(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -1361,11 +1869,11 @@ mod tests {
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
         let hash = store.inspect(&v2).unwrap().plugin.hash;
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
-        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install(&v2, &hash, &Choice::default()).is_err());
+        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install_now(&v2, &hash, &Choice::default()).is_err());
         assert!(store.list().unwrap()[0].error.is_some(), "listed, to be removed");
         store.remove(id).unwrap();
         assert!(store.inspect(&v2).unwrap().installed.is_none());
-        let info = store.install(&v2, &hash, &Choice::default()).unwrap();
+        let info = store.install_now(&v2, &hash, &Choice::default()).unwrap();
         assert!(!info.enabled && info.origins.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1379,14 +1887,15 @@ mod tests {
         store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty());
-        assert_eq!(store.state().unwrap().leaving[id], ["token"]);
+        assert_eq!(store.state().unwrap().leaving[id].secrets, ["token"]);
         let file = dir.join(format!("{id}.fpplugin"));
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
         // The system's store gives way.
-        crate::credentials::set(&secret_store(id), "token", "s3").unwrap();
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        let vault = store.state().unwrap().leaving[id].vault;
+        crate::credentials::set(&secret_store(id, vault), "token", "s3").unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         assert!(store.state().unwrap().leaving.is_empty() && !store.data.join(id).exists());
-        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
+        assert_eq!(crate::credentials::get(&secret_store(id, vault), "token").unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1480,7 +1989,7 @@ mod tests {
         let file = package_file(&dir, "a.fpplugin", &text, "1");
         let seen = store.inspect(&file).unwrap();
         assert_eq!(seen.plugin.api, 2);
-        assert!(store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap_err().contains("API 2"));
+        assert!(store.install_now(&file, &seen.plugin.hash, &Choice::default()).unwrap_err().contains("API 2"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

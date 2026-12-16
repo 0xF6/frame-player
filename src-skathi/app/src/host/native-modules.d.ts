@@ -410,6 +410,35 @@ declare module 'native:plugins' {
     /** By the key a permission's `reason` names. */
     reasons: Record<string, string>;
   }
+  /** Where a plugin was installed from (`plugins::state::Source`). */
+  type Source =
+    | { kind: 'file'; name: string }
+    | { kind: 'dev'; path: string }
+    | { kind: 'link'; url: string }
+    | { kind: 'catalog'; url: string };
+  /** An entry of the signed catalog index as the first question of a link shows it (`plugins/index.rs` `card`). */
+  interface CatalogCard {
+    id: string;
+    version: string;
+    name: string;
+    names: Record<string, string>;
+    description: Record<string, string>;
+    author: string | null;
+    glyph: string | null;
+    category: string | null;
+    hosts: string[];
+    userHosts: boolean;
+    avatar: { mime: string; data: string } | null;
+  }
+  /** A package downloaded for a plugin link and looked at, not installed (`plugins::fetch::Fetched`). */
+  interface Fetched {
+    ticket: string;
+    plugin: Info;
+    installed: Info | null;
+    /** Its files are the ones the signed catalog index names for its id. */
+    catalog: boolean;
+    url: string;
+  }
   /** A plugin: its manifest and the viewer's decisions (`plugins::Info`). */
   interface Info {
     id: string;
@@ -439,7 +468,7 @@ declare module 'native:plugins' {
     pins: Record<string, string[]>;
     level: Level;
     /** Where it was installed from; null for a folder put there by hand and for a package not installed. */
-    source: { kind: 'file'; name: string } | { kind: 'dev'; path: string } | null;
+    source: Source | null;
     /** What its isolate's `fetch` is granted, as URLPatterns: the hosts and the origins. */
     fetch: string[];
     /** Why the folder is not a plugin that can run. */
@@ -447,10 +476,24 @@ declare module 'native:plugins' {
   }
   export function list(): Promise<Info[]>;
   /** The package at `path` (a `.fpplugin` file or a folder), looked at and not installed. */
-  export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
-  /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. `give` and
+  export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null; incumbent: string }>;
+  /** Installs the package at `path` if it is still the one inspected (`hash`) over the record the
+   *  inspection showed (`incumbent`: refused as `changed` if it is another now); off when new. `give` and
    *  `refuse`: the consent sheet's switches of optional permissions, saved with the approval. */
-  export function install(path: string, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
+  export function install(path: string, hash: string, incumbent: string, give: Permission[], refuse: Permission[]): Promise<Info>;
+  /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). Started: the `Fetched` comes as `done` for `job`. */
+  export function fetchLink(job: number, url: string, hash: string): void;
+  /** The same for an entry of the signed catalog index, still the release the card showed (`hash`, `package`), or `catalogChanged` before anything is downloaded. */
+  export function fetchCatalog(job: number, id: string, hash: string, package_: string): void;
+  /** What the signed catalog index says of `id`, and its author's picture from beside the index (`{mime, data}`, base64): the first question of a catalog link. Nothing but the site is asked. Started: the `CatalogCard` comes as `done` for `job`. */
+  export function catalogCard(job: number, id: string): void;
+  /** The answer to a started call (`fetchLink`, `fetchCatalog`, `catalogCard`). */
+  export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
+  /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. `give` and `refuse`: the
+   *  sheet's switches of optional permissions, saved with the approval. */
+  export function installFetched(ticket: string, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
+  /** The viewer said no: the download is deleted. */
+  export function forgetFetched(ticket: string): Promise<void>;
   /** Runs a plugin from its author's folder, switched on (developer mode). */
   export function devFolder(path: string): Promise<Info>;
   /** Switches a plugin on, approving the files `hash` names with the sheet's switches (`give`, `refuse`), or off. */

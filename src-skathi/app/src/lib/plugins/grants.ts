@@ -138,6 +138,13 @@ function playerCalls(manifest: Manifest): PlayerCall[] {
   return calls;
 }
 
+/**
+ * The isolate's name: the plugin and the files it runs (`<id>#<hash>`). Skathi hands it to every native
+ * call, and the host refuses one whose files the record no longer approves (`plugins::Who`): an update
+ * another player made while this one's isolate runs the old code grants that code nothing.
+ */
+export const instanceName = (id: string, hash: string): string => `${id}#${hash}`;
+
 export function grantsOf(record: PluginRecord): Grants {
   const manifest = asGranted(record);
   const level: Level = record.level === 'process' ? 'process' : 'vm';
@@ -153,7 +160,7 @@ export function grantsOf(record: PluginRecord): Grants {
   const pins = fetch.length ? pinsOf(record) : {};
   return {
     level,
-    name: manifest.id,
+    name: instanceName(manifest.id, record.hash),
     partition: manifest.id,
     modules,
     ...(fetch.length ? { net: { fetch, cookies: 'own' as const, cache: true as const, ...(Object.keys(pins).length ? { pins } : {}) } } : {}),

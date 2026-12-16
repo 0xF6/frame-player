@@ -24,7 +24,8 @@ const browsed: string[] = [];
 vi.mock('$host/app', async (orig) => ({ ...(await orig<typeof import('$host/app')>()), openUrl: vi.fn(async (url: string) => void browsed.push(url)) }));
 vi.mock('$host/dialogs', async (orig) => ({ ...(await orig<typeof import('$host/dialogs')>()), open: vi.fn(async () => '/packages/shelf.fpplugin') }));
 // It imports a component of Skathi's, which Node does not have.
-vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null }));
+vi.mock('$lib/overlays.svelte', async (orig) => ({ ...(await orig<typeof import('$lib/overlays.svelte')>()), openSettingsAt: vi.fn() }));
+vi.mock('$host/settings-window', () => ({ canHostWindow: () => false, forcedSettingsPlace: () => null, windowFrame: () => null, playerMinimized: () => false, restorePlayer: () => {} }));
 const commands: string[] = [];
 vi.mock('$host/mpv', async (orig) => ({ ...(await orig<typeof import('$host/mpv')>()), command: vi.fn(async (name: string) => void commands.push(name)) }));
 const raised: { title: string }[] = [];
@@ -36,9 +37,12 @@ vi.mock('$lib/catalog.svelte', async (orig) => ({ ...(await orig<typeof import('
     still = arrival.still;
   }) }));
 
+import { open as openDialog } from '$host/dialogs';
+import { APP_NAME } from '$lib/app-name';
 import { beforeQuit } from '$lib/before-quit';
 import { catalog } from '$lib/catalog.svelte';
 import { ownRecordOf, persistPosition } from '$lib/history.svelte';
+import { t } from '$lib/i18n.svelte';
 import { opening } from '$lib/open.svelte';
 import { closeTopmost, overlays } from '$lib/overlays.svelte';
 import { beginOpen, player } from '$lib/player.svelte';
@@ -52,6 +56,7 @@ import { closePluginSection, initPluginSection, openPluginSection, parkPluginSec
 import { noteGone, openPluginRef, optionsFor, pluginSourceOf, pluginTrackPicked, refOf } from './sources';
 import { initPluginSurfaces } from './surfaces.svelte';
 import type { Choice } from './grants';
+import { linkInstall, offerPluginLink } from './link-install.svelte';
 import type { Manifest, Permission, PluginRecord } from './types';
 
 const ID = 'org.example.shelf';
@@ -104,9 +109,34 @@ const host: PluginHost = {
   refusals: async () => [],
   blankLog: async (values, url) => void blanked.push([values, url]),
   devFolder: async () => structuredClone(next),
+  fetchLink: async (url) => ({ ticket: (issued = 't-link'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash, from: url }, catalog: false, url }),
+  // As the host's: the index's entry now must still be the release the card showed, or nothing is downloaded.
+  fetchCatalog: async (_id, shown) => {
+    if (shown.hash !== listed.hash || shown.package !== listed.package) throw new Error(`plugin-failure:{"kind":"catalogChanged","id":"${_id}"}`);
+    return { ticket: (issued = 't-catalog'), inspection: { manifest: next.manifest, locales: next.locales, hash: next.hash }, catalog: true, url: listed.package };
+  },
+  catalogCard: async (id) => ({
+    id, version: listed.version, package: listed.package, hash: listed.hash, name: 'Shelf', names: { ru: 'Полка' }, description: { en: 'Films from home.' }, author: 'Example Author', glyph: 'M4 4h16v16H4z',
+    category: 'own-server', hosts: ['media.example.org'], userHosts: true, avatar: { mime: 'image/webp', data: 'UklGRg==' },
+  }),
+  // As the host's: a ticket is taken by the installation whatever comes of it, and installs once.
+  installFetched: async (ticket, hash, choice) => {
+    if (ticket !== issued) throw new Error('plugin-failure:{"kind":"gone"}');
+    issued = null;
+    return host.install('', hash, choice, '');
+  },
+  forgetFetched: async (ticket) => {
+    if (ticket === issued) issued = null;
+    forgotten.push(ticket);
+  },
   privateAddresses: async (origin) => addressesOf[origin] ?? [],
   pinOrigin: async (id, origin, fingerprint) => void (find(id).pins = { ...find(id).pins, [origin]: [fingerprint] }),
 };
+const forgotten: string[] = [];
+/** The release the signed index lists now. */
+let listed = { version: '2.0.0', package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' };
+/** The download the host keeps for its sheet, by its ticket. */
+let issued: string | null = null;
 
 /** The record with a consent sheet's switches in it, as the host saves them with an approval. */
 function withSheet(record: PluginRecord, choice: Choice): PluginRecord {
@@ -116,7 +146,7 @@ function withSheet(record: PluginRecord, choice: Choice): PluginRecord {
 }
 
 /** `work` while this function of the host's fails. */
-async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin' | 'install' | 'setEnabled', work: () => Promise<void>): Promise<void> {
+async function failing(name: 'list' | 'remove' | 'setPermission' | 'revokeOrigin' | 'install' | 'installFetched' | 'setEnabled', work: () => Promise<void>): Promise<void> {
   const spy = vi.spyOn(host, name).mockRejectedValueOnce(new Error('the disk is full'));
   await work();
   spy.mockRestore();
@@ -157,6 +187,7 @@ beforeEach(async () => {
   isolator = new FakeIsolator(() => guest());
   disk = [record()];
   next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0' }) });
+  listed = { version: '2.0.0', package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' };
   initPlugins();
   await settle();
 });
@@ -352,6 +383,25 @@ describe('switching a plugin off', () => {
 });
 
 describe('installing', () => {
+  it('holds a link back from the picker to the end of the picked file’s sheet', async () => {
+    let pick: (path: string) => void = () => {};
+    vi.mocked(openDialog).mockImplementationOnce(() => new Promise((resolve) => (pick = resolve)));
+    const work = installPluginFromFile();
+    await settle();
+    expect(plugins.picking).toBe(true);
+    // A link that arrives while the picker is open puts no question, which would take the sheet's place.
+    await offerPluginLink({ kind: 'url', url: 'https://plugins.example.com/a.fpplugin', hash: `sha256:${'ab'.repeat(32)}` });
+    expect(plugins.ask).toBeNull();
+    pick('/packages/shelf.fpplugin');
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    expect(plugins.picking).toBe(true);
+    answerPluginAsk(true);
+    await work;
+    expect(plugins.picking).toBe(false);
+    expect(pluginById(ID)?.hash).toBe('h2');
+  });
+
   it('asks first, and leaves everything as it is on a no', async () => {
     const work = installPluginFromFile();
     await settle();
@@ -412,6 +462,48 @@ describe('installing', () => {
     expect(set).toHaveBeenCalledTimes(1);
     expect(pluginById(ID)).toMatchObject({ on: true, hash: 'h2' });
     set.mockRestore();
+  });
+
+  it('says a package over a developer’s folder is installed and off when it cannot be switched back on', async () => {
+    disk = [record({ dev: true })];
+    await refreshPlugins();
+    const set = vi.spyOn(host, 'setEnabled').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"locked"}'));
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    // Not "nothing was changed": the package is installed, off.
+    expect(plugins.error).toBe(t('plugin.installed_left_off', { id: ID }));
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    set.mockRestore();
+  });
+
+  it('switches on only the record the sheet showed as replaced, never the list’s older copy', async () => {
+    const set = vi.spyOn(host, 'setEnabled');
+    const inspect = vi.spyOn(host, 'inspect');
+    // The list holds it on; another player removed it before the package was looked at: a new plugin.
+    expect(pluginById(ID)?.on).toBe(true);
+    disk = [];
+    inspect.mockResolvedValueOnce({ manifest: next.manifest, locales: next.locales, hash: next.hash, installed: null, incumbent: 'none' });
+    const work = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await work;
+    expect(set).not.toHaveBeenCalled();
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    // Switched off by another player before the look: the host keeps it off, and so does the page.
+    disk = [record()];
+    await refreshPlugins();
+    find(ID).on = false;
+    inspect.mockResolvedValueOnce({ manifest: next.manifest, locales: next.locales, hash: next.hash, installed: record({ on: false }), incumbent: 'off' });
+    const again = installPluginFromFile();
+    await settle();
+    answerPluginAsk(true);
+    await again;
+    expect(set).not.toHaveBeenCalled();
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    set.mockRestore();
+    inspect.mockRestore();
   });
 
   it('gives what the sheet’s switches gave with the approval itself, before anything of it runs', async () => {
@@ -541,6 +633,260 @@ it('switched off while the player prepares its film sends nothing to mpv', async
   expect(await asked).toBeInstanceOf(Error);
   await off;
   expect(full).toHaveLength(0);
+});
+
+describe('a plugin link', () => {
+  const hash = `sha256:${'ab'.repeat(32)}`;
+  const url = 'https://plugins.example.com/releases/shelf-2.0.0.fpplugin';
+  // The limit's clock goes on from one test to the next: each starts minutes after the last.
+  let clock = Date.UTC(2026, 0, 1);
+  beforeEach(() => {
+    forgotten.length = 0;
+    vi.setSystemTime((clock += 10 * 60_000));
+  });
+
+  it('only asks, and fetches nothing, until the viewer says yes', async () => {
+    const fetch = vi.spyOn(host, 'fetchLink');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    // A link's own address says nothing of what it is: no card before the press.
+    expect(plugins.ask).toEqual({ kind: 'link', link: { kind: 'url', url, hash }, card: null });
+    expect(fetch).not.toHaveBeenCalled();
+    answerPluginAsk(true);
+    await settle();
+    expect(fetch).toHaveBeenCalledWith(url, hash);
+    // The sheet a file gets, saying where it came from: a link, not the catalog.
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: false, url } });
+    expect(linkInstall.fetching).toBe('plugins.example.com');
+    answerPluginAsk(true);
+    await work;
+    expect(pluginById(ID)).toMatchObject({ hash: 'h2' });
+    expect(linkInstall.fetching).toBeNull();
+    // Taken by the installation: nothing is left to forget.
+    expect(issued).toBeNull();
+    expect(forgotten).toEqual([]);
+    fetch.mockRestore();
+  });
+
+  it('holds a plugin’s certificate question until the link’s own sheet is answered', async () => {
+    const NAS = 'https://nas.example.com:8920';
+    const print = 'ef'.repeat(32);
+    disk = [record({ origins: [NAS] })];
+    await refreshPlugins();
+    await manager.ensure(ID);
+    const real = host.fetchLink;
+    let arrive = () => {};
+    const fetch = vi.spyOn(host, 'fetchLink').mockImplementationOnce((u, h) => new Promise((resolve) => (arrive = () => resolve(real(u, h)))));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    // While the package downloads, the plugin meets a certificate and the viewer presses in it.
+    (now() as FakeIsolate & { onnetwork?: (e: unknown) => void }).onnetwork?.({ kind: 'certificate-refused', origin: NAS, fingerprint: print });
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toBeNull();
+    arrive();
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(false);
+    await work;
+    // Not lost: put at the next press.
+    noteGesture(ID);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'certificate', origin: NAS, fingerprint: print });
+    fetch.mockRestore();
+  });
+
+  it('refuses a plugin’s address question for now while the link downloads, and asks it at the next request', async () => {
+    const HOME = 'http://192.168.1.20:8420';
+    await manager.ensure(ID);
+    const real = host.fetchLink;
+    let arrive = () => {};
+    const fetch = vi.spyOn(host, 'fetchLink').mockImplementationOnce((u, h) => new Promise((resolve) => (arrive = () => resolve(real(u, h)))));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    // While the package downloads, the viewer presses in the plugin and it asks for an address.
+    noteGesture(ID);
+    expect(await playerOf(now()).requestOrigin(HOME)).toBe(false);
+    expect(plugins.ask).toBeNull();
+    arrive();
+    await settle();
+    // The link still gets its sheet.
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(false);
+    await work;
+    // Asked for again, it is asked about.
+    noteGesture(ID);
+    void playerOf(now()).requestOrigin(HOME);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'origin', origin: HOME });
+    fetch.mockRestore();
+  });
+
+  it('saves what the sheet withholds with the approval of the download, and nothing after it', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
+    const installed = vi.spyOn(host, 'installFetched');
+    const told = vi.spyOn(host, 'setPermission');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(true, { toast: false });
+    await work;
+    expect(installed).toHaveBeenCalledWith('t-link', 'h2', { toast: false });
+    expect(find(ID)).toMatchObject({ approved: true, on: false, refused: ['toast'] });
+    expect(pluginById(ID)?.refused).toEqual(['toast']);
+    expect(told).not.toHaveBeenCalled();
+    installed.mockRestore();
+    told.mockRestore();
+  });
+
+  it('leaves a new plugin unapproved when the host could not install the download', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [];
+    await refreshPlugins();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
+    const told = vi.spyOn(host, 'setPermission');
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    await failing('installFetched', async () => {
+      answerPluginAsk(true, { toast: false });
+      await settle();
+    });
+    if (plugins.ask?.kind === 'notice') answerPluginAsk(false);
+    await work;
+    expect(plugins.error).toBe('the disk is full');
+    expect(disk).toEqual([]);
+    expect(pluginById(ID)).toBeUndefined();
+    expect(told).not.toHaveBeenCalled();
+    expect(isolator.alive).toHaveLength(0);
+    told.mockRestore();
+  });
+
+  it('lets the download go when the installation stops before it is handed over', async () => {
+    openPluginSection(ID, 'home');
+    await settle();
+    const stuck = vi.spyOn(manager, 'stuck').mockReturnValue(true);
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(true);
+    await settle();
+    // The old code did not end: nothing is installed, the viewer is told, and the download goes.
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.end_stuck') });
+    expect(forgotten).toEqual(['t-link']);
+    expect(issued).toBeNull();
+    answerPluginAsk(false);
+    await work;
+    stuck.mockRestore();
+    expect(pluginById(ID)?.hash).toBe('h1');
+  });
+
+  it('is the catalog’s only by the host’s word, and a no lets the download go', async () => {
+    const fetch = vi.spyOn(host, 'fetchCatalog');
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    // The card is the signed index's, read before the question; nothing is downloaded yet.
+    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog', id: ID }, card: { id: ID, name: 'Полка', category: 'own-server', userHosts: true } });
+    expect(fetch).not.toHaveBeenCalled();
+    answerPluginAsk(true);
+    await settle();
+    // The sheet keeps the index's category and picture for the files the index names.
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true, from: { category: 'own-server', avatar: { mime: 'image/webp' } } } });
+    fetch.mockRestore();
+    answerPluginAsk(false);
+    await work;
+    expect(forgotten).toEqual(['t-catalog']);
+    expect(pluginById(ID)?.hash).toBe('h1');
+  });
+
+  it('downloads only the release its question showed, and asks again when the index lists another', async () => {
+    const fetch = vi.spyOn(host, 'fetchCatalog');
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'link', card: { version: '2.0.0', release: { hash: 'sha256:h2' } } });
+    // A later verified index lists another release, from another host, while the question is up.
+    listed = { version: '2.1.0', package: 'https://elsewhere.example.net/shelf-2.1.0.fpplugin', hash: 'sha256:h3' };
+    next = record({ hash: 'h3', manifest: manifest({ version: '2.1.0' }) });
+    answerPluginAsk(true);
+    await settle();
+    // The press was for 2.0.0: nothing was downloaded, and the viewer is shown the new release first.
+    expect(fetch).toHaveBeenCalledWith(ID, { package: 'https://plugins.example.com/shelf-2.0.0.fpplugin', hash: 'sha256:h2' });
+    expect(issued).toBeNull();
+    expect(plugins.ask).toMatchObject({ kind: 'link', card: { version: '2.1.0', release: { hash: 'sha256:h3', package: listed.package } } });
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'install', downloaded: { catalog: true, url: listed.package, from: { category: 'own-server' } } });
+    fetch.mockRestore();
+    answerPluginAsk(false);
+    await work;
+  });
+
+  it('keeps the card’s picture off the sheet of files other than the release it showed', async () => {
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    // The host's index check passes (same address and listed hash), but the files read are others.
+    next = record({ hash: 'h9', manifest: manifest({ version: '2.0.0' }) });
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('install');
+    expect(plugins.ask && 'downloaded' in plugins.ask ? plugins.ask.downloaded?.from : 'none').toBeUndefined();
+    answerPluginAsk(false);
+    await work;
+  });
+
+  it('drops a second link while the first is asked, and is quiet for a while after a no', async () => {
+    const first = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    await offerPluginLink({ kind: 'url', url, hash });
+    expect(plugins.ask).toMatchObject({ kind: 'link', link: { kind: 'catalog' } });
+    answerPluginAsk(false);
+    await first;
+    await offerPluginLink({ kind: 'url', url, hash });
+    expect(plugins.ask).toBeNull();
+    vi.advanceTimersByTime(10_000);
+    const later = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    expect(plugins.ask?.kind).toBe('link');
+    answerPluginAsk(false);
+    await later;
+  });
+
+  it('says why when the catalog cannot be read, and asks nothing', async () => {
+    const card = vi.spyOn(host, 'catalogCard').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"catalogUnavailable"}'));
+    const work = offerPluginLink({ kind: 'catalog', id: ID });
+    await settle();
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.fail_catalog_unavailable', { app: APP_NAME }) });
+    answerPluginAsk(false);
+    await work;
+    expect(linkInstall.reading).toBe(false);
+    card.mockRestore();
+  });
+
+  it('says why when the host refused the download', async () => {
+    const fetch = vi.spyOn(host, 'fetchLink').mockRejectedValueOnce(new Error('plugin-failure:{"kind":"refused","host":"plugins.example.com","status":404}'));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    expect(plugins.ask).toEqual({ kind: 'notice', message: t('plugin.fail_refused', { host: 'plugins.example.com', status: 404 }) });
+    expect(plugins.error).toBe(t('plugin.fail_refused', { host: 'plugins.example.com', status: 404 }));
+    answerPluginAsk(false);
+    await work;
+    expect(pluginById(ID)?.hash).toBe('h1');
+    fetch.mockRestore();
+  });
 });
 
 describe('a removal', () => {

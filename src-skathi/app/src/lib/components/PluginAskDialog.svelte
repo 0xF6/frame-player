@@ -10,6 +10,8 @@
   /// server, and a keystroke meant for something else must not give that.
   import Dialog from '$lib/components/Dialog.svelte';
   import ConsentLines from '$lib/components/plugins/ConsentLines.svelte';
+  import PluginCard from '$lib/components/plugins/PluginCard.svelte';
+  import { cardOfPackage } from '$lib/plugins/card';
   import Glyph from '$lib/components/start/Glyph.svelte';
   import { APP_NAME } from '$lib/app-name';
   import { locale, t } from '$lib/i18n.svelte';
@@ -17,11 +19,13 @@
   import { alsoCan } from '$lib/plugins/consent-words';
   import { consentChange, consentLines, offline, sameFile, sheetLines, switchLines } from '$lib/plugins/permissions';
   import type { PluginAsk } from '$lib/plugins/runtime.svelte';
+  import { hostOf } from '$lib/plugins/link-install.svelte';
   import { spacedFingerprint } from '$lib/plugins/runtime.svelte';
   import { pluginName } from '$lib/plugins/words';
 
   interface Props {
-    ask: PluginAsk;
+    /// A link's own two questions are `PluginLinkDialog`'s.
+    ask: Exclude<PluginAsk, { kind: 'link' | 'notice' }>;
     /// `choice`: where the switches of optional permissions stood, with a yes to an installation or a switch-on.
     onAnswer: (yes: boolean, choice?: Choice) => void;
   }
@@ -43,6 +47,12 @@
     : was ? t('plugin.ask_update_title', { name })
     : t('plugin.ask_install_title', { name }),
   );
+  /// Where a downloaded package came from. "From the catalog" is the host's word that these files are in
+  /// the signed index (`plugins/fetch.rs`), never the link's.
+  const downloaded = $derived(ask.kind === 'install' ? (ask.downloaded ?? null) : null);
+  /// The same card a catalog link's first question showed, now from the package's own manifest; the
+  /// catalog's category and picture only for the files the signed index names.
+  const card = $derived(ask.kind === 'install' ? cardOfPackage(pack, locale(), downloaded?.catalog ? (downloaded.from ?? null) : null) : null);
   /// The switches of optional permissions: one on the first line of each, off unless the viewer gave it before.
   const switches = $derived(ask.kind === 'install' || ask.kind === 'enable' ? switchLines(manifest, [...asked, ...(change?.same ?? [])]) : new Map());
   /// The lines, and what costs nothing and has no switch said in one sentence after them: nothing to unfold.
@@ -84,11 +94,16 @@
       <div class="note wait"><Glyph name="warn" />{t('plugin.ask_certificate_changed')}</div>
     {/if}
   {:else}
+    {#if card}
+      <!-- Its servers are in the lines below, with what each permission is for. -->
+      <PluginCard {card} hosts={false} badge={downloaded ? (downloaded.catalog ? 'catalog' : 'link') : null} host={downloaded ? hostOf(downloaded.url) : ''} />
+    {/if}
     <div class="ask-facts">
-      <span>{was ? t('plugin.ask_versions', { from: was.manifest.version, to: manifest.version }) : t('plugin.version', { version: manifest.version })}</span>
-      {#if manifest.author}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
+      {#if was}<span>{t('plugin.ask_versions', { from: was.manifest.version, to: manifest.version })}</span>{:else if !card}<span>{t('plugin.version', { version: manifest.version })}</span>{/if}
+      {#if manifest.author && !card}<span>{t('plugin.author', { author: manifest.author })}</span>{/if}
       <span data-selectable>{manifest.id}</span>
     </div>
+    {#if downloaded}<div class="ask-url" data-selectable>{downloaded.url}</div>{/if}
     <div class="ask-body">{t('plugin.ask_code', { app: APP_NAME })}</div>
     {#if moved}<div class="note wait"><Glyph name="warn" />{t('plugin.ask_moved', { from: moved })}</div>{/if}
     {#if change}
@@ -157,6 +172,13 @@
     background: var(--card);
     color: var(--fg);
     font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+
+  .ask-url {
+    margin-bottom: 12px;
+    color: var(--fg3);
+    font-size: 11.5px;
     overflow-wrap: anywhere;
   }
 
