@@ -624,6 +624,9 @@ export async function queuePluginFilms(paths: string[], at: number, run: Attempt
   forgetFolder();
   queueOrigin = 'chosen';
   await queueAround(paths, at, 'the plugin’s season', QUEUE_LIMIT, run);
+  // A film that reached its end while its season was being queued is handled again, now with a next one,
+  // as when a folder grows (`onFolderGrew`).
+  if (!run.stale) grew?.();
 }
 
 /// Drop an entry. mpv renumbers what follows, so the list is re-read rather

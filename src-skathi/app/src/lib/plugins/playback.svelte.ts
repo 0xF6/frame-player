@@ -22,7 +22,7 @@ import { opening } from '$lib/open.svelte';
 import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
-import { queuePluginFilms } from '$lib/playlist.svelte';
+import { playlist, queuePluginFilms } from '$lib/playlist.svelte';
 
 import { capabilitiesCopy } from './capabilities';
 import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen, seasonEntries, seasonOf, type FilmQueue } from './film';
@@ -32,7 +32,7 @@ import { decideStart } from './resume-decision';
 import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, addressOfOpening, isPluginRef, setFilmReader, type FilmToRead, carriedSecrets, noteCarried, noteQueuedTitle, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
+import { addPluginSource, addressOfOpening, isPluginRef, setFilmReader, type FilmToRead, carriedSecrets, lastSeasonOf, noteCarried, noteQueuedTitle, queuedTitleOf, rememberSeason, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -311,14 +311,25 @@ function ownOpen(id: string): Attempt {
 }
 
 /**
- * The last season a plugin put in the queue. An episode opened from it whose answer names no season of its own
- * keeps this one, so the queue does not shrink to one film at the first plugin that answers with less.
+ * The season an episode plays in when its plugin's answer names none: mpv's queue as it stands, when it holds
+ * the episode (the viewer's removals and moves kept), else the last season the plugin put in it
+ * (`lastSeasonOf`), so the queue does not shrink to one film at the first plugin that answers with less.
  */
-let lastSeason: { plugin: string; source: string; films: FilmQueue['films'] } | null = null;
+function queuedSeason(film: { plugin: string; source: string }): { plugin: string; source: string; films: FilmQueue['films'] } | null {
+  const films: FilmQueue['films'] = [];
+  for (const entry of playlist.entries) {
+    const queued = parsePluginRef(entry.path) ?? pluginSourceOf(entry.path);
+    if (!queued || queued.plugin !== film.plugin || queued.source !== film.source) continue;
+    if (!films.some((f) => f.key === queued.key)) films.push({ key: queued.key, title: queuedTitleOf(entry.path) ?? pluginSourceOf(entry.path)?.title ?? queued.key });
+  }
+  return films.length > 1 ? { ...film, films } : null;
+}
 
 /** The season around a film that is loading, in mpv's queue by reference (`queuePluginFilms`). */
 function queueSeason(source: PluginSource, season: FilmQueue, run: Attempt): void {
-  lastSeason = { plugin: source.plugin, source: source.source, films: season.films };
+  // A newer open owns the player: neither the queue nor the season kept for the next answer is this one's.
+  if (run.stale) return;
+  rememberSeason({ plugin: source.plugin, source: source.source, films: season.films });
   const entries = seasonEntries(source, source.url, season);
   entries.forEach((entry, i) => i !== season.at && noteQueuedTitle(entry.path, entry.title));
   const paths = entries.map((entry) => entry.path);
@@ -357,7 +368,8 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     still();
     noteCarried([proxy, ...Object.values(request.headers).flatMap(loggedForms), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
     const pins = now.pins;
-    const season = seasonOf(film, request.queue, lastSeason);
+    const queued = queuedSeason(film);
+    const season = seasonOf(film, request.queue, queued) ?? seasonOf(film, null, lastSeasonOf(film));
     const source: PluginSource = {
       ...film,
       group: request.group,
@@ -450,9 +462,10 @@ async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
       },
     ]);
     const answer = asObject(answered);
-    // Opened by the plugin itself, or something else by the viewer.
-    if (opened !== before) return 'opened';
+    // Something else opened by the viewer (or another card) while the plugin answered: not this film's.
     if (run.stale) return 'overtaken';
+    // Opened by the plugin itself, under this card's press (`asked`).
+    if (opened !== before) return 'opened';
     if (!answer.url) throw new Error('the plugin opened nothing');
     // The card is of this film, whatever the plugin calls the one it answers with.
     await open(pluginById(film.plugin) ?? plugin, { ...answer, key: film.key, source: film.source });
@@ -485,6 +498,8 @@ async function readQueued(ref: string): Promise<FilmToRead | null> {
     const answer = asObject(await session.call('fpOpen', [{ key: film.key, ...(film.source ? { source: film.source } : {}), resume: null, prepare: true }]));
     if (!answer.url) return null;
     const request = readOpen({ ...answer, key: film.key, source: film.source }, accessOf(plugin), pluginName(plugin, locale()));
+    // Marked by its service: nothing of it is read, as a comparison for another episode either.
+    if (request.skip.intro || request.skip.credits) return null;
     return { plugin: film.plugin, reference: ref, address: request.url, headers: Object.entries(request.headers) };
   } catch (e) {
     logLine(film.plugin, 'warn', `the next film was not given for reading: ${e instanceof Error ? e.message : String(e)}`);

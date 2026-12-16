@@ -268,6 +268,23 @@ export function noteQueuedTitle(ref: string, title: string): void {
   while (queuedTitles.size > QUEUED_TITLES) queuedTitles.delete(queuedTitles.keys().next().value as string);
 }
 
+/** The last season a plugin put in the queue (`queueSeason`), in memory; dropped with the plugin (`noteGone`). */
+interface KeptSeason {
+  plugin: string;
+  source: string;
+  films: { key: string; title: string }[];
+}
+let lastSeason: KeptSeason | null = null;
+
+export function rememberSeason(season: KeptSeason): void {
+  lastSeason = season;
+}
+
+/** The season kept for this plugin and source, if the last one is theirs. */
+export function lastSeasonOf(film: { plugin: string; source: string }): KeptSeason | null {
+  return lastSeason && lastSeason.plugin === film.plugin && lastSeason.source === film.source ? lastSeason : null;
+}
+
 /** What a queued reference is called; null for any other entry. */
 export function queuedTitleOf(path: string): string | null {
   return isPluginRef(path) ? (queuedTitles.get(path) ?? parsePluginRef(path)?.key ?? null) : null;
@@ -354,6 +371,9 @@ export const pluginsCameLate = (): boolean => late;
 export function noteGone(id: string): void {
   gone.add(id);
   for (const source of sources.values()) if (source.plugin === id) source.orphan = true;
+  // Its season and the names of its queued films go with it: a reinstall starts from what it says itself.
+  if (lastSeason?.plugin === id) lastSeason = null;
+  for (const ref of [...queuedTitles.keys()]) if (parsePluginRef(ref)?.plugin === id) queuedTitles.delete(ref);
 }
 
 /** Whether the plugin of this film was removed in this run. */
