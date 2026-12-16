@@ -19,18 +19,36 @@ use super::CONNECTION_MANAGER;
 /// header, and the UPnP spec asks for `<OS>/<version> UPnP/1.0 <product>/<version>`
 /// besides. Sharing one client also keeps the connection pool alive across the
 /// poll's several SOAP calls a second, instead of a TCP handshake per action.
+///
+/// **It reaches the local network and nothing else** ([`super::trust`]): a name resolves only to
+/// LAN addresses, a redirect stays on the host it left, and no proxy stands between it and the
+/// renderer. Every call site checks an address-literal URL itself first (`trust::check_url`), which
+/// no resolver sees.
 pub(crate) fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent(format!(
-                "{}/1.0 UPnP/1.0 FramePlayer/{}",
-                std::env::consts::OS,
-                env!("CARGO_PKG_VERSION")
-            ))
+        builder()
+            .redirect(super::trust::redirects())
+            .dns_resolver(std::sync::Arc::new(super::trust::LanOnly))
+            .no_proxy()
             .build()
             .unwrap_or_default()
     })
+}
+
+/// The same client without the renderers' address rules, for the router's port check (`upnp.rs`),
+/// which reads a gateway's description and is not a renderer's.
+pub(crate) fn router_http() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| builder().build().unwrap_or_default())
+}
+
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(format!(
+        "{}/1.0 UPnP/1.0 FramePlayer/{}",
+        std::env::consts::OS,
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 /// `GetProtocolInfo` — the renderer's own list of what it will accept, which is
@@ -40,6 +58,7 @@ pub(super) async fn protocol_info(client: &reqwest::Client, control_url: &str) -
     let body = format!(
         r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetProtocolInfo xmlns:u="{CONNECTION_MANAGER}"/></s:Body></s:Envelope>"#
     );
+    super::trust::check_url(control_url).ok()?;
     let response = client
         .post(control_url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
@@ -49,6 +68,10 @@ pub(super) async fn protocol_info(client: &reqwest::Client, control_url: &str) -
         .send()
         .await
         .ok()?;
+    // A refusal is no list: a fault's body is not the renderer's word on what it takes.
+    if !response.status().is_success() {
+        return None;
+    }
     let text = response.text().await.ok()?;
     tag(&text, "Sink").map(|s| s.to_string())
 }
@@ -64,6 +87,7 @@ pub(super) async fn soap(
     let body = format!(
         r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{service}"><InstanceID>0</InstanceID>{args}</u:{action}></s:Body></s:Envelope>"#
     );
+    super::trust::check_url(control_url).map_err(|e| format!("{action}: {e}"))?;
     let response = client
         .post(control_url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
@@ -74,7 +98,13 @@ pub(super) async fn soap(
         .await
         .map_err(|e| format!("{action}: {e}"))?;
     let status = response.status();
-    let text = response.text().await.unwrap_or_default();
+    // An answer that was cut off is no answer: a caller takes `Ok` for "the renderer did it" (a
+    // seek remembers its unit by it). A refusal's body is only its details.
+    let text = match response.text().await {
+        Ok(text) => text,
+        Err(e) if status.is_success() => return Err(format!("{action}: {e}")),
+        Err(_) => String::new(),
+    };
     if !status.is_success() {
         // A renderer's refusal is a SOAP fault with a UPnP error code inside,
         // and the code is the whole message: 701 is "transition not available",

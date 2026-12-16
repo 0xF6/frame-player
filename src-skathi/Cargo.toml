@@ -24,9 +24,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libloading = "0.8"
 raw-window-handle = "0.6"
-# The seekbar storyboard (src/thumbs.rs): the crate and version v1 builds it with, linked against
+# The seekbar storyboard (src/thumbs.rs): the crate version 1 builds it with (one major ahead here:
+# 6.0 for FFmpeg 9; version 1 stays on 5.0 and FFmpeg 8.1), linked against
 # the library set's FFmpeg through FFMPEG_DIR (.cargo/config.toml, scripts/).
-ffmpeg-the-third = "5.0.0"
+ffmpeg-the-third = "6.0.0"
 # A series' opening found by its shared sound (src/intro.rs): Chromaprint's algorithm in pure Rust,
 # so nothing joins the bundled FFmpeg.
 rusty-chromaprint = "0.3.0"

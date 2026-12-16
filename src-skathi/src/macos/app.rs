@@ -60,6 +60,11 @@ impl MpvModule {
         self.core.destroy();
     }
 
+    /// mpv goes while the start screen stands (mpv.rs `unload`); `unloaded` on the `event` event says when it has.
+    pub fn unload(&self, context_only: bool) -> bool {
+        self.core.unload(context_only)
+    }
+
     /// The command line's files and those the system opened the app with since, once.
     pub fn take_pending_files(&self) -> Vec<String> {
         std::mem::take(&mut *self.pending.lock().unwrap())
@@ -282,6 +287,12 @@ impl MpvModule {
         sys::primary_button_down()
     }
 
+    /// What the scroll event being handled came from (scroll_phase.rs `last`): a trackpad's gesture and
+    /// where it is, or a wheel. For the page's `wheel` handler; null before the first scroll event.
+    pub fn scroll_source(&self) -> Option<String> {
+        crate::scroll_phase::last().map(str::to_owned)
+    }
+
     /// The device the system plays sound through, `{id, name}` as mpv names it (audio_output.rs), null
     /// before the watcher's first look or where the system says none; from the first call on, a
     /// change is the `audio-output` event with the device (or null).
@@ -391,9 +402,15 @@ impl MpvModule {
     /// No frame of mpv's shown while a television plays: the casting screen's ground over the picture, under
     /// the page (child.rs `set_covered`), which a fullscreen transition does not hide; `glow` the accent
     /// (`#rrggbb`) and `strength` its alpha at the middle; `ground` (`#rrggbb`, or empty) a plain cover of
-    /// that colour instead, the start screen's. Main thread (the page's).
+    /// that colour instead, the start screen's or a song's. Main thread (the page's).
     pub fn picture_covered(&self, on: bool, glow: String, strength: f64, ground: String) {
         crate::child::set_covered(on, &glow, strength, &ground);
+    }
+
+    /// What the next `picture_covered` with a `ground` draws over its colour (child.rs `set_wash`): the audio
+    /// screen's blurred cover, `width` pixels across, `rrggbb` after `rrggbb`; empty for none. Main thread.
+    pub fn picture_wash(&self, width: u32, pixels: String) {
+        crate::child::set_wash(width as usize, &pixels);
     }
 
     /// The mini player's way in or out, the frame animated with the picture held (morph.rs): CSS px, `y`
@@ -656,6 +673,11 @@ impl MpvModule {
             return;
         }
         thumbs::thumb_start(path, duration)
+    }
+
+    /// The storyboard being made is for a file with no picture: no more of it (thumbs.rs `thumb_stop`).
+    pub fn thumb_stop(&self) {
+        thumbs::thumb_stop()
     }
 
     #[task]

@@ -7,6 +7,7 @@ import {
   refusalIsTransient,
   relayUrl,
   setRelayUrl,
+  roomAddress,
   socketUrl,
 } from './wire.svelte';
 import type { Timeline } from './protocol';
@@ -41,6 +42,14 @@ describe('the room server setting', () => {
     expect(relayUrl()).toBe(DEFAULT_RELAY);
     setRelayUrl('   ');
     expect(relayUrl()).toBe(DEFAULT_RELAY);
+  });
+});
+
+describe('roomAddress', () => {
+  it('names the room, and says `new` for one yet to be made', () => {
+    expect(roomAddress('wss://relay.example/ws', 'ABC234')).toBe('wss://relay.example/ws?room=ABC234');
+    expect(roomAddress('wss://relay.example/ws', '')).toBe('wss://relay.example/ws?room=new');
+    expect(roomAddress('wss://relay.example/ws', null)).toBe('wss://relay.example/ws?room=new');
   });
 });
 

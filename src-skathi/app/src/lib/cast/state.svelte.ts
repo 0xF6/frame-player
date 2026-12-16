@@ -9,6 +9,8 @@ import type { ConvertInfo } from '$host/cast';
 
 import type { PictureKind } from '../airplay-choice';
 import type { ConvertSignature } from './convert-memory';
+import type { SoundShape } from './sound';
+import type { Track } from '../player.svelte';
 
 export interface CastDevice {
   id: string;
@@ -97,7 +99,10 @@ export type DeviceKind = 'tv' | 'box' | 'speaker';
 
 export type CastVerdict =
   | { kind: 'direct'; transcodeAudio: boolean }
-  | { kind: 'prepare'; transcodeAudio: boolean }
+  /// `sound`: a sound file, copied or re-encoded into a container of its own (`sound.ts`) rather
+  /// than repacked as a film; `track` is the one that plan was made for, so the copy is of it even
+  /// when the viewer picks another while the copy is being started.
+  | { kind: 'prepare'; transcodeAudio: boolean; sound?: SoundShape; track?: Track | null }
   /// `convert`: the refusal is for the video codec and the picture can be converted for the
   /// television (`conversion.ts`), so the viewer is offered that instead of only being told no.
   | { kind: 'refuse'; reason: string; convert?: boolean };
@@ -206,9 +211,8 @@ class Cast {
   closing = $state(0);
   /// How many queue moves are under way (`castFollow`): mpv already names the next file while the
   /// session's paths still describe the previous one, and Now Playing names nothing until every
-  /// move has ended. Reactive, so the last move ending lets the title back at once; a count, and
-  /// not `session.advancing`, which a subtitle reload or an earlier move clears while a later one
-  /// is still resolving its file.
+  /// move has ended. Reactive, so the last move ending lets the title back at once; a count of its
+  /// own, and not `session.advancing`, which a DLNA subtitle reload holds as well.
   following = $state(0);
   deviceName = $state<string | null>(null);
   /// The session's device as its row drew it, for the same icon over the
@@ -276,6 +280,12 @@ class Session {
   /// a session bumps it, and code that awaited anything compares it before acting — a start, a
   /// poll, a load or a failure that belongs to a session already replaced or ended does nothing.
   attempt = 0;
+  /// The number of the last audio switch inside a session, and of the last one whose load the
+  /// receiver took. A switch overtaken before its load does not load; one whose load returns after a
+  /// newer switch's has (`switchLoaded` past it) lets its copy go, since the newer one is what is
+  /// served — and one that returns first is recorded, being served until the newer one loads.
+  switchSeq = 0;
+  switchLoaded = 0;
   /// The attempt that last started a conversion, so one that was superseded stops its encoder
   /// only when nobody newer took the conversion over.
   convertAttempt = 0;
@@ -339,6 +349,10 @@ class Session {
   /// The sound track that conversion carries, by its place among the film's own tracks: what a
   /// restart (a DLNA seek) begins again with — not the local pick, which may be a dub it refused.
   convertAudio = 0;
+  /// The sound track of the conversion last begun, before the encoder has answered — what a seek
+  /// begins the stream again with, so a track picked a moment before is not undone by it.
+  /// `convertAudio` stays the track of the stream the television has.
+  convertAudioAsked = 0;
   /// Seconds the transport's clock is behind the film's: where a DLNA conversion's stream begins
   /// (the renderer counts from it). 0 for everything else.
   convertOffset = 0;
@@ -354,8 +368,9 @@ class Session {
   pauseAfterLoad = false;
   /// Guard against the poll starting a second advance while one is in flight —
   /// the TV keeps reporting the old session as ended for the second or two the
-  /// handover takes.
-  advancing = false;
+  /// handover takes. A count of what holds it (queue moves, a DLNA subtitle reload): one that ends
+  /// while another is still under way does not lift the guard from under it.
+  advancing = 0;
 }
 
 export const session = new Session();

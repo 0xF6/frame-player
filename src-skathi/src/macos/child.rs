@@ -119,9 +119,7 @@ pub fn freeze(target: Option<(u32, u32)>, fill: bool) {
     if let Some((w, h)) = target {
         let want = (w as u64) << 32 | h as u64;
         if WANT.swap(want, Ordering::Relaxed) != want {
-            if let Some(k) = KICK.get() {
-                k();
-            }
+            kick();
         }
     }
     unsafe {
@@ -160,6 +158,11 @@ static COVER_GLOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 static GLOW: std::sync::Mutex<[f64; 4]> = std::sync::Mutex::new([96.0 / 255.0, 99.0 / 255.0, 241.0 / 255.0, 0.26]);
 /// A plain cover's colour, sRGB 0..1 (`set_covered`'s `ground`); None for the casting screen's ground.
 static PLAIN: std::sync::Mutex<Option<[f64; 3]>> = std::sync::Mutex::new(None);
+
+/// The picture over a plain cover's colour (`set_wash`), retained, 0 for none: main thread only.
+static WASH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The layer that shows it, as `COVER_BASE` is.
+static COVER_WASH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The casting screen's ground, as `.cast-ground` in app.css draws it, in the same units: a radial gradient's
 /// middle (x, y from the top) and its two radii as shares of the box's width and height, and the share of the
@@ -212,20 +215,57 @@ pub fn set_covered(on: bool, glow: &str, strength: f64, ground: &str) {
     }
 }
 
+/// A picture for a plain cover, shown from the next `set_covered` with a `ground`: `width` pixels across, each
+/// `rrggbb` (sRGB), stretched over the video layer. The audio screen's ground is its cover blurred, 48 pixels
+/// wide, so one colour in its place was a step at each end of a fullscreen change. Anything that is not whole
+/// rows of pixels, and an empty string, is no picture. Main thread.
+pub fn set_wash(width: usize, pixels: &str) {
+    let image = wash_image(width, pixels).map_or(0, |i| objc2_core_foundation::CFRetained::into_raw(i).as_ptr() as usize);
+    let old = WASH.swap(image, Ordering::Relaxed);
+    if let Some(old) = std::ptr::NonNull::new(old as *mut objc2_core_graphics::CGImage) {
+        // The layer retains what it shows.
+        drop(unsafe { objc2_core_foundation::CFRetained::from_raw(old) });
+    }
+}
+
+fn wash_image(width: usize, pixels: &str) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGDataProvider, CGImage};
+    let bytes = rgb_rows(width, pixels)?;
+    let height = bytes.len() / (width * 3);
+    let data = objc2_core_foundation::CFData::from_bytes(&bytes);
+    let provider = CGDataProvider::with_cf_data(Some(&data))?;
+    let space = CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceSRGB }))?;
+    // RGB, 8 bits each, no alpha (`kCGImageAlphaNone`, 0).
+    unsafe { CGImage::new(width, height, 8, 24, width * 3, Some(&space), CGBitmapInfo(0), Some(&provider), std::ptr::null(), true, CGColorRenderingIntent::RenderingIntentDefault) }
+}
+
+/// The bytes of `rrggbb` after `rrggbb`, when they make whole rows of `width` pixels.
+fn rgb_rows(width: usize, pixels: &str) -> Option<Vec<u8>> {
+    if width == 0 || pixels.is_empty() || !pixels.is_ascii() || !pixels.len().is_multiple_of(width * 6) {
+        return None;
+    }
+    (0..pixels.len()).step_by(2).map(|i| u8::from_str_radix(&pixels[i..i + 2], 16).ok()).collect()
+}
+
 /// An `NSArray` of the objects at `items`, retained by the array.
 unsafe fn ns_array(items: &[*mut AnyObject]) -> *mut AnyObject {
     msg_send![class!(NSArray), arrayWithObjects: items.as_ptr(), count: items.len()]
 }
 
-/// A radial `CAGradientLayer` the video layer's size, following its bounds, with no implicit animation of its
-/// geometry (a transition's steps are AppKit's, and an animation of ours would trail them).
 unsafe fn radial_layer(c: &Child, z: f64) -> *mut AnyObject {
     let g: *mut AnyObject = msg_send![class!(CAGradientLayer), new];
     let radial = objc2_foundation::NSString::from_str("radial");
     let _: () = msg_send![g, setType: &*radial];
+    follow_video(c, g, z);
+    g
+}
+
+/// The new layer `g` put over the video layer at its size, following its bounds, with no implicit animation of its
+/// geometry (a transition's steps are AppKit's, and an animation of ours would trail them).
+unsafe fn follow_video(c: &Child, g: *mut AnyObject, z: f64) {
     let null: *mut AnyObject = msg_send![class!(NSNull), null];
     let keys: Vec<Retained<objc2_foundation::NSString>> =
-        ["bounds", "position", "frame", "hidden", "colors", "startPoint", "endPoint", "locations"].iter().map(|k| objc2_foundation::NSString::from_str(k)).collect();
+        ["bounds", "position", "frame", "hidden", "colors", "startPoint", "endPoint", "locations", "contents"].iter().map(|k| objc2_foundation::NSString::from_str(k)).collect();
     let key_ptrs: Vec<*mut AnyObject> = keys.iter().map(|k| Retained::as_ptr(k) as *mut AnyObject).collect();
     let nulls = vec![null; key_ptrs.len()];
     let actions: *mut AnyObject = msg_send![class!(NSDictionary), dictionaryWithObjects: nulls.as_ptr(), forKeys: key_ptrs.as_ptr(), count: key_ptrs.len()];
@@ -235,7 +275,6 @@ unsafe fn radial_layer(c: &Child, z: f64) -> *mut AnyObject {
     let _: () = msg_send![g, setAutoresizingMask: 2u32 | 16u32]; // kCALayerWidthSizable | kCALayerHeightSizable
     let _: () = msg_send![g, setZPosition: z];
     let _: () = msg_send![&*c.layer, addSublayer: g];
-    g
 }
 
 /// A gradient's middle and radii in the layer's unit space (`at` and `radii` as shares of the box, `at.1` from
@@ -275,6 +314,10 @@ fn apply_cover(c: &Child) {
             shape_radial(base, BASE_AT, BASE_RADII, &[near, far], &[0.0, BASE_END]);
             COVER_BASE.store(base as usize, Ordering::Relaxed);
             COVER_GLOW.store(radial_layer(c, 1002.0) as usize, Ordering::Relaxed);
+            // Stretched over the box by its default gravity, smoothly by its default filter.
+            let wash: *mut AnyObject = msg_send![class!(CALayer), new];
+            follow_video(c, wash, 1003.0);
+            COVER_WASH.store(wash as usize, Ordering::Relaxed);
         }
         let base = COVER_BASE.load(Ordering::Relaxed) as *mut AnyObject;
         let glow = COVER_GLOW.load(Ordering::Relaxed) as *mut AnyObject;
@@ -286,14 +329,21 @@ fn apply_cover(c: &Child) {
         let [gr, gg, gb] = plain.unwrap_or([10.0 / 255.0, 10.0 / 255.0, 14.0 / 255.0]);
         let ground = CGColor::new_srgb(gr, gg, gb, 1.0);
         let _: () = msg_send![cover, setBackgroundColor: &*ground as *const CGColor];
-        let _: () = msg_send![cover, setHidden: !on];
         for l in [base, glow] {
             let _: () = msg_send![l, setHidden: !on || plain.is_some()];
         }
+        let wash = COVER_WASH.load(Ordering::Relaxed) as *mut AnyObject;
+        let image = WASH.load(Ordering::Relaxed) as *mut AnyObject;
+        let _: () = msg_send![wash, setContents: image];
+        let washed = on && plain.is_some() && !image.is_null();
+        let _: () = msg_send![wash, setHidden: !washed];
+        // A song's ground is the video layer's box alone and grows with it as a film does; the plain colour far
+        // around it would fill the screen at once, with the box's edges moving over it.
+        let _: () = msg_send![cover, setHidden: !on || washed];
         CATransaction::commit();
     }
     match plain {
-        Some([gr, gg, gb]) => eprintln!("[fpui layer] t={:.0}ms picture covered {on} plain {gr:.3},{gg:.3},{gb:.3}", ms()),
+        Some([gr, gg, gb]) => eprintln!("[fpui layer] t={:.0}ms picture covered {on} plain {gr:.3},{gg:.3},{gb:.3} wash {}", ms(), WASH.load(Ordering::Relaxed) != 0),
         None => eprintln!("[fpui layer] t={:.0}ms picture covered {on} glow {:.3},{:.3},{:.3} at {:.2}", ms(), r, g, b, a),
     }
 }
@@ -543,9 +593,7 @@ pub fn thaw() {
     }
     let want = HELD.load(Ordering::Relaxed);
     if WANT.swap(want, Ordering::Relaxed) != want {
-        if let Some(k) = KICK.get() {
-            k();
-        }
+        kick();
     }
     eprintln!("[fpui fs] t={:.0}ms thaw to {:?}", ms(), wanted_size(&c.layer));
 }
@@ -817,12 +865,53 @@ pub fn geometry() -> String {
 /// Called after a placement changes the size: the render thread draws again at once.
 /// A redraw of the picture (glass.rs: a paused picture under a bar that moved).
 pub fn kick() {
-    if let Some(k) = KICK.get() {
-        k();
+    if let Ok(k) = KICK.read() {
+        if let Some(k) = k.as_ref() {
+            k();
+        }
     }
 }
 
-pub static KICK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+type Kick = Box<dyn Fn() + Send + Sync>;
+/// The way to mpv's render thread, while there is one (mpv.rs `render_thread_child`): it comes and goes with
+/// mpv, which is unloaded on the start screen and made again for the next file.
+static KICK: std::sync::RwLock<Option<Kick>> = std::sync::RwLock::new(None);
+
+/// Render thread: from here on `kick` reaches it, or (`None`) nothing again.
+pub fn set_kick(k: Option<Kick>) {
+    *KICK.write().unwrap_or_else(|p| p.into_inner()) = k;
+}
+
+/// mpv's render thread is there.
+pub fn drawing() -> bool {
+    KICK.read().is_ok_and(|k| k.is_some())
+}
+
+/// mpv's render context is gone (mpv.rs `unload`): the layer lets go of the last film's picture and of its pool
+/// of window-sized drawables, and is the SDR layer it was before the first file. On the unload's thread.
+///
+/// A drawable of one black pixel is presented in the picture's place. Never `contents` set to nil: that takes
+/// the layer off its drawables for good, and the next film is presented, counted and black (measured).
+pub fn empty() {
+    use objc2_metal::{MTLClearColor, MTLCommandEncoder, MTLLoadAction, MTLRenderPassDescriptor, MTLStoreAction};
+    let Some(c) = CHILD.get() else { return };
+    want_format(false);
+    let _ = crate::sys::on_main(std::time::Duration::ZERO, apply_format);
+    set_drawable_size(&c.layer, (1, 1));
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let (Some(drawable), Some(cb)) = (c.layer.nextDrawable(), c.queue.commandBuffer()) else { return };
+        let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+        let to = pass.colorAttachments().objectAtIndexedSubscript(0);
+        to.setTexture(Some(&drawable.texture()));
+        to.setLoadAction(MTLLoadAction::Clear);
+        to.setStoreAction(MTLStoreAction::Store);
+        to.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0 });
+        let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass) else { return };
+        enc.endEncoding();
+        cb.presentDrawable(ProtocolObject::from_ref(&*drawable));
+        cb.commit();
+    });
+}
 
 pub fn get() -> Option<&'static Child> {
     CHILD.get()
@@ -1063,9 +1152,7 @@ impl skathi::Layer for VideoLayer {
         let want = pw << 32 | ph;
         let resized = WANT.swap(want, Ordering::Relaxed) != want;
         if resized {
-            if let Some(k) = KICK.get() {
-                k();
-            }
+            kick();
         }
         if log_on() || n <= 3 {
             eprintln!(
@@ -1116,6 +1203,21 @@ unsafe fn make(window: *mut AnyObject) -> Result<Child, String> {
 /// The layer's pool of drawables (`make`): 2, or `FPUI_CHILD_DRAWABLES`.
 fn drawable_count() -> usize {
     std::env::var("FPUI_CHILD_DRAWABLES").ok().and_then(|v| v.parse().ok()).unwrap_or(2)
+}
+
+/// The format the video layer is to have: HDR or not. Set where it is decided, read when it lands on the main
+/// thread, so that a change still queued there when the next render context starts sets that one's format.
+static WANT_HDR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn want_format(hdr: bool) {
+    WANT_HDR.store(hdr, Ordering::Release);
+}
+
+/// Main thread: the video layer takes the format asked for last.
+pub fn apply_format() {
+    if let Some(c) = CHILD.get() {
+        configure(&c.layer, WANT_HDR.load(Ordering::Acquire));
+    }
 }
 
 /// SDR: BGRA8Unorm, sRGB. HDR: RGBA16Float, extended linear sRGB, EDR.

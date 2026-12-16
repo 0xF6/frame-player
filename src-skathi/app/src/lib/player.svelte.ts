@@ -35,6 +35,7 @@
 export {
   AUDIO_EXTENSIONS,
   isAudioPath,
+  soundOnly,
   isNetworkSource,
   isSong,
   SONG_MAX_S,
@@ -52,10 +53,11 @@ export {
   type ObservedName,
 } from './player/mirrors';
 export { applyYtdlpPath, ensureYtdlpPath, hasYtdlp, refreshYtdlp, ytdlp } from './player/ytdlp.svelte';
-export { initPlayer, beginOpen, watchOpens, loadFiles, pickAndLoadFiles, startPlayer, type PlayerHooks } from './player/session';
+export { initPlayer, beginOpen, watchOpens, loadFiles, pickAndLoadFiles, playerWantedAt, startPlayer, unloadPlayer, type PlayerHooks } from './player/session';
 export {
   applyLoopMode,
   ASPECT_AUTO,
+  applySpeed,
   setSpeed,
   clearAbLoop,
   cycleAbLoop,

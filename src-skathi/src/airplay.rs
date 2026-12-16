@@ -231,7 +231,11 @@ fn judge(sh: &mut Shared, now: &Snapshot, at: Instant) -> (&'static str, Option<
     } else {
         match now.control {
             Control::Playing => ("playing", None),
-            Control::Paused if duration > 0.0 && time >= duration - 1.0 => ("ended", None),
+            // The player's own position, not a seek's target still held for the knob: a seek to
+            // the last second sent while paused has not moved the receiver, which has not ended.
+            // Nor has one at the end with a seek away from it still on its way (`time` is that
+            // seek's target until the receiver lands): it is about to move back.
+            Control::Paused if duration > 0.0 && now.time >= duration - 1.0 && time >= duration - 1.0 => ("ended", None),
             Control::Paused => ("paused", None),
             Control::Waiting if advancing => ("playing", None),
             Control::Waiting => ("buffering", None),
@@ -257,11 +261,19 @@ pub struct AirPlay<B: Backend> {
     backend: B,
     shared: Mutex<Shared>,
     swap_pause: Duration,
+    /// An open and a replace run one at a time, each to its end: a replace waiting out a fresh
+    /// swap must not resume after a newer session opened and put its file and its item on that
+    /// session's server and player. A disconnect takes no turn: it ends `live`, which a replace
+    /// asks after every wait.
+    turn: tokio::sync::Mutex<()>,
+    /// How many disconnects there have been, live session or not: an open that a disconnect
+    /// overtook while it registered its file (there was no session yet to end) starts none.
+    ends: std::sync::atomic::AtomicU64,
 }
 
 impl<B: Backend> AirPlay<B> {
     pub fn new(backend: B) -> Self {
-        Self { backend, shared: Mutex::default(), swap_pause: SWAP_PAUSE }
+        Self { backend, shared: Mutex::default(), swap_pause: SWAP_PAUSE, turn: tokio::sync::Mutex::new(()), ends: Default::default() }
     }
 
     fn shared<T>(&self, f: impl FnOnce(&mut Shared) -> T) -> T {
@@ -288,19 +300,53 @@ impl<B: Backend> AirPlay<B> {
     }
 
     pub async fn open(&self, cast: &Arc<CastService>, path: String, position: f64, hidden: bool, anchor: Option<Anchor>) -> Result<(), String> {
+        // The disconnects counted from when the open was asked for, not from when its turn came: a
+        // disconnect while it waited behind a replace is one it must not outlive.
+        let ends = self.ends.load(std::sync::atomic::Ordering::SeqCst);
+        let _turn = self.turn.lock().await;
+        if self.ends.load(std::sync::atomic::Ordering::SeqCst) != ends {
+            return Err("not connected".into());
+        }
         // One session: whatever an earlier one left goes before this one's file is registered.
-        if self.shared(|s| s.live) {
+        let was_live = self.shared(|s| s.live);
+        if was_live {
             self.backend.close();
             drop_session_dir(self.shared(|s| s.hls_dir.take()), None);
         }
-        let url = self.serve(cast, &path, hidden).await?;
+        let url = match self.serve(cast, &path, hidden).await {
+            Ok(url) => url,
+            Err(e) => {
+                // The earlier session's player is closed already: the rest of it goes too, or the
+                // status would read idle while its registration and its browse stayed up and
+                // a control still answered as if there were a session.
+                if was_live {
+                    self.shared(|s| s.live = false);
+                    crate::cast::release_server(cast);
+                    self.backend.names(false);
+                }
+                return Err(e);
+            }
+        };
         if crate::logs::verbose() {
             eprintln!("{TAG} open {url} at {position:.1}");
         }
+        // Live from here, unless a disconnect came while the file was registered: it found no
+        // session to end, so this open must not make one after it. Asked and set under one lock,
+        // which the disconnect's own test of `live` takes too.
+        let started = self.shared(|s| {
+            if self.ends.load(std::sync::atomic::Ordering::SeqCst) != ends {
+                return false;
+            }
+            let (lan_ip, hls_dir) = (s.lan_ip, s.hls_dir.take());
+            *s = Shared { lan_ip, hls_dir, live: true, ..Default::default() };
+            true
+        });
+        if !started {
+            crate::cast::release_server(cast);
+            drop_session_dir(self.shared(|s| s.hls_dir.take()), None);
+            return Err("not connected".into());
+        }
         self.backend.names(true);
-        let lan_ip = self.shared(|s| s.lan_ip);
-        let hls_dir = self.shared(|s| s.hls_dir.take());
-        self.shared(|s| *s = Shared { lan_ip, hls_dir, live: true, ..Default::default() });
         let opened = self.backend.open(&url, position, anchor.unwrap_or(NO_ANCHOR));
         // No player was made: there is no session, and the file is not left being served.
         if opened.is_err() && !self.backend.snapshot().session {
@@ -313,6 +359,7 @@ impl<B: Backend> AirPlay<B> {
     /// prepared with another audio track. The player and its route stay; only
     /// the item changes.
     pub async fn replace(&self, cast: &Arc<CastService>, path: String, position: f64, hidden: bool, fresh: bool) -> Result<(), String> {
+        let _turn = self.turn.lock().await;
         if !self.shared(|s| s.live) {
             return Err("not connected".into());
         }
@@ -324,6 +371,9 @@ impl<B: Backend> AirPlay<B> {
             self.shared(|s| s.swapping_until = Some(Instant::now() + SWAP_PATIENCE));
             self.backend.set_item(None, 0.0)?;
             tokio::time::sleep(self.swap_pause).await;
+            if !self.shared(|s| s.live) {
+                return Err("not connected".into());
+            }
         }
         let url = self.serve(cast, &path, hidden).await?;
         // The session may have ended while the item was away or the file was registered: the
@@ -448,6 +498,7 @@ impl<B: Backend> AirPlay<B> {
     /// The session ended: the player and the route let go, the rendition deleted, the LAN server
     /// and its token gone, the name browse stopped. Where the player was.
     pub fn disconnect(&self, cast: &Arc<CastService>) -> f64 {
+        self.ends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if !self.shared(|s| std::mem::replace(&mut s.live, false)) {
             return 0.0;
         }

@@ -41,7 +41,7 @@ vi.mock('$lib/player/files', () => ({ isAudioPath: () => false, isNetworkSource 
 
 const { coverDetails, coverSearch } = await import('$host/catalog');
 const covers = await import('./covers.svelte');
-const { readCovers } = await import('./store');
+const { readCovers, settled } = await import('./store');
 
 const search = vi.mocked(coverSearch);
 const details = vi.mocked(coverDetails);
@@ -255,6 +255,115 @@ describe('what TMDB said long ago', () => {
     await settle();
     expect(search).not.toHaveBeenCalled();
     expect(details).not.toHaveBeenCalled();
+  });
+});
+
+describe('a name read differently now', () => {
+  it('looks up again a "nothing found" an older reading made, and not one the viewer’s "not this" left', () => {
+    const now = Date.now();
+    expect(settled({ ts: now, state: 'none' }, now)).toBe(false);
+    expect(settled({ ts: now, state: 'none', pv: 1 }, now)).toBe(true);
+    expect(settled({ ts: now, state: 'none', rejected: ['tv:1'] }, now)).toBe(true);
+  });
+
+  it('keeps what the viewer said under the title an older reading gave', async () => {
+    const path = '/Videos/The Mentalist 2008-2015/s01e01.mkv';
+    const former = '/videos/the mentalist 2008-2015\nthe mentalist 2008';
+    localStorage.setItem('frameplayer.covers', JSON.stringify({ [former]: { ts: 1, state: 'off', rejected: ['tv:7'] } }));
+    const item = { id: path, path, dur: 2700 };
+    const s = covers.subjectOfItem(item);
+    expect(s.scope).toBe('/videos/the mentalist 2008-2015\nthe mentalist');
+    // Read where it is, nothing written: another card may own that place.
+    expect(readCovers()).toEqual({ [former]: { ts: 1, state: 'off', rejected: ['tv:7'] } });
+    // "Don't look up" still holds: the start screen's backfill sends nothing about it.
+    h.recent.push(item);
+    covers.backfillCovers();
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('keeps a sibling season’s "Don’t look up" filed under the former title', async () => {
+    const off = '/videos/show 2008-2015/season 1\nshow 2008';
+    localStorage.setItem('frameplayer.covers', JSON.stringify({ [off]: { ts: 1, state: 'off' } }));
+    const path = '/Videos/Show 2008-2015/Season 2/s02e01.mkv';
+    const item = { id: path, path, dur: 2700 };
+    const s = covers.subjectOfItem(item);
+    expect(s.scope).toBe('/videos/show 2008-2015/season 2\nshow');
+    expect(s.former).toBe('/videos/show 2008-2015/season 2\nshow 2008');
+    h.recent.push(item);
+    covers.backfillCovers();
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    expect(readCovers()).toEqual({ [off]: { ts: 1, state: 'off' } });
+  });
+
+  it('holds the former place’s "Don’t look up" over an entry the new title has, until "Look up again"', async () => {
+    // A file of its own once, now a series' (`tv`): its old key was the file.
+    const path = '/Videos/The Mentalist 2008-2015 Complete.mkv';
+    const former = path;
+    const scope = '/videos\nthe mentalist';
+    const item = { id: path, path, dur: 2700 };
+    // A "nothing found" long expired: looked up again, but for the former place's mark.
+    const both = { [former]: { ts: 1, state: 'off' }, [scope]: { ts: 2, state: 'none', pv: 1 } };
+    localStorage.setItem('frameplayer.covers', JSON.stringify(both));
+    const s = covers.subjectOfItem(item);
+    expect(readCovers()).toEqual(both);
+    h.recent.push(item);
+    covers.backfillCovers();
+    await settle();
+    expect(search).not.toHaveBeenCalled();
+    search.mockResolvedValue([]);
+    covers.lookAgain(s);
+    await settle();
+    expect(search).toHaveBeenCalled();
+    expect(readCovers()[former]).toBeUndefined();
+    expect(readCovers()[scope]).toMatchObject({ state: 'none', pv: 1 });
+    expect(Date.now() - readCovers()[scope].ts).toBeLessThan(60_000);
+  });
+
+  it('offers "Look up again" for a "Don’t look up" an older reading filed for the card', () => {
+    const path = '/Videos/The Mentalist 2008-2015 Complete.mkv';
+    const scope = '/videos\nthe mentalist';
+    localStorage.setItem('frameplayer.covers', JSON.stringify({ [path]: { ts: 1, state: 'off' }, [scope]: { ts: 2, state: 'none', pv: 1 } }));
+    const s = covers.subjectOfItem({ id: path, path, dur: 2700 });
+    expect(covers.coverMenuOf(s).entry?.state).toBe('off');
+  });
+
+  it('takes back a former "Don’t look up" and keeps its rejections', () => {
+    const path = '/Videos/The Mentalist 2008-2015 Complete.mkv';
+    localStorage.setItem('frameplayer.covers', JSON.stringify({ [path]: { ts: 1, state: 'off', rejected: ['tv:5920'] }, '/videos\nthe mentalist': { ts: 2, state: 'match', kind: 'tv', id: 1, title: 'X' } }));
+    covers.lookAgain(covers.subjectOfItem({ id: path, path, dur: 2700 }));
+    expect(readCovers()[path]).toEqual({ ts: 0, state: 'none', rejected: ['tv:5920'] });
+    // The cover the new title has is not the mark, and stays.
+    expect(readCovers()['/videos\nthe mentalist']).toMatchObject({ state: 'match', id: 1 });
+  });
+
+
+  it('keeps a rejection an older reading filed for the card against a subtitle’s hint', async () => {
+    const path = '/Videos/The Mentalist 2008-2015 Complete.mkv';
+    const scope = '/videos\nthe mentalist';
+    localStorage.setItem(
+      'frameplayer.covers',
+      JSON.stringify({ [path]: { ts: 1, state: 'none', rejected: ['tv:5920'] }, [scope]: { ts: Date.now(), state: 'none', pv: 1 } }),
+    );
+    details.mockImplementation(async (arg) => detailed(arg.id));
+    covers.noteSubtitleMatch(path, 2700, { hash_match: true, feature_type: 'Tvshow', tmdb_id: 5920 });
+    await settle();
+    expect(details).not.toHaveBeenCalled();
+    expect(readCovers()[scope].state).toBe('none');
+  });
+
+  it('keeps a torrent file’s "Don’t look up" when its name now reads as a series', async () => {
+    const id = 'torrent:0123456789abcdef0123456789abcdef01234567/3';
+    const item = { id, path: 'The.Mentalist.2008-2015.Complete.1080p.mkv', dur: 2700 };
+    localStorage.setItem('frameplayer.covers', JSON.stringify({ [id]: { ts: 1, state: 'off' } }));
+    const s = covers.subjectOfItem(item);
+    expect(s.scope).not.toBe(id);
+    expect(readCovers()).toEqual({ [id]: { ts: 1, state: 'off' } });
+    h.recent.push(item);
+    covers.backfillCovers();
+    await settle();
+    expect(search).not.toHaveBeenCalled();
   });
 });
 

@@ -5,7 +5,7 @@
  */
 
 import { t } from '../i18n.svelte';
-import { isNetworkSource, player } from '../player.svelte';
+import { isNetworkSource, player, soundOnly } from '../player.svelte';
 import { castMode } from './prefs';
 import { cast, type DeviceKind, type TvDevice, type Transport } from './state.svelte';
 
@@ -110,8 +110,10 @@ export function loadSuperseded(error: string): boolean {
 }
 
 export function extensionOf(path: string): string {
+  // A URL's query and fragment are not its name; a file's `#` and `?` are (`Film #1.mp4`).
+  const bare = /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path.split(/[?#]/)[0] : path;
   // The basename first, or a dotted *directory* becomes the extension.
-  const name = path.split(/[?#]/)[0].split(/[/\\]/).pop() ?? '';
+  const name = bare.split(/[/\\]/).pop() ?? '';
   const dot = name.lastIndexOf('.');
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
 }
@@ -135,7 +137,8 @@ export function mimeAdvertised(advertised: string[], ext: string): string | null
 }
 
 export function deviceIsVideoCapable(device: TvDevice): boolean {
-  if (device.dlna?.mimes.some((m) => m.startsWith('video/'))) return true;
+  // Case-insensitive, as `mimeAdvertised` reads the same list: a set that shouts `VIDEO/MP4` is a television.
+  if (device.dlna?.mimes.some((m) => m.toLowerCase().startsWith('video/'))) return true;
   // A Nest speaker answers on the Cast service like any Chromecast; only the
   // capability bit in its announcement says it has no picture. Unknown (the
   // sweep found it) counts as video, which is what every Cast row used to be.
@@ -220,7 +223,8 @@ export function castStateLabel(): string {
 /// A row's second line, as the parts of it (`Parts`): most answers are one.
 export function deviceSummary(device: TvDevice): string[] {
   const path = cast.plan?.src ?? player.filePath;
-  if (!deviceIsVideoCapable(device)) return [t('cast.sum_audio_only')];
+  // A speaker says so for a film; for a sound file it is a row like any other.
+  if (!deviceIsVideoCapable(device) && !soundOnly(player)) return [t('cast.sum_audio_only')];
   // **A row must not pass judgement on what it does not know yet.** SSDP is
   // still sweeping for the first seconds, so a device whose DLNA half has not
   // arrived is not a device without DLNA — and for a torrent still downloading
@@ -251,6 +255,7 @@ export function deviceSummary(device: TvDevice): string[] {
   }
   const verdict = cast.plan?.verdict;
   if (verdict?.kind === 'refuse') return [verdict.convert ? t('cast.sum_convert') : t('cast.sum_refuse')];
-  if (castMode() === 'hls') return [t('cast.sum_hls'), t('cast.sum_hls_sound')];
+  // A sound file never goes through the segmenter (`hlsVariant`), whatever the mode.
+  if (castMode() === 'hls' && !soundOnly(player)) return [t('cast.sum_hls'), t('cast.sum_hls_sound')];
   return verdict?.kind === 'prepare' ? [t('cast.sum_prepare')] : [t('cast.sum_direct')];
 }

@@ -70,9 +70,10 @@ import { formatTime } from './format';
 import { nextSpeed } from './speed';
 import { t } from './i18n.svelte';
 import type { ActionId } from './keys.svelte';
-import { showOsd } from './osd.svelte';
+import { dismissOsd, osdSeq, showOsd } from './osd.svelte';
 import {
   type Chapter,
+  applySpeed,
   setSpeed as mpvSetSpeed,
   chapterAt,
   chapterTitle,
@@ -85,8 +86,10 @@ import {
   unmute as mpvUnmute,
 } from './player.svelte';
 import { type PlaylistEntry, playEntry } from './playlist.svelte';
-import { seek, seekPercent, seekRelative } from './seek.svelte';
+import { relativeLanding, seek, seekExactly, seekPercent, seekRelative } from './seek.svelte';
+import { sourceId } from './source';
 import { stepBy, togglePlayback } from './step-engine.svelte';
+import { headFor, noteSeek, whereNow } from './undo-log';
 
 /**
  * The scale the volume bar and the volume keys speak, on both transports.
@@ -276,8 +279,11 @@ export function togglePause() {
 /// such distinction, so it is simply ignored there.
 export function seekBy(delta: number, precise = false) {
   if (refusedByRoom()) return;
+  const origin = whereNow();
+  const landing = origin && !cast.remote ? relativeLanding(origin.pos, delta) : null;
   if (cast.remote) castSeekBy(delta);
   else seekRelative(delta, precise);
+  if (origin) noteSeek(origin, landing ?? origin.pos + delta, 'step');
   // The intended landing rather than the observed one: a coarse arrow may land
   // on a keyframe up to a GOP away, and telling the room about *that* would
   // make everyone else's position depend on this machine's codec.
@@ -292,14 +298,18 @@ export function seekBy(delta: number, precise = false) {
 /// last frame, which a receiver reads as the file being over.
 export function seekFraction(percent: number) {
   if (refusedByRoom()) return;
+  const origin = whereNow();
   if (!cast.remote) {
+    const position = (playback.duration * Math.min(100, Math.max(0, percent))) / 100;
     seekPercent(percent);
-    share({ position: (playback.duration * Math.min(100, Math.max(0, percent))) / 100 });
+    noteSeek(origin, position);
+    share({ position });
     return;
   }
   const total = cast.duration;
   const target = percent >= 100 ? Math.max(0, total - 5) : (total * percent) / 100;
   castSeek(target);
+  noteSeek(origin, target);
   share({ position: target });
 }
 
@@ -307,14 +317,31 @@ export function seekFraction(percent: number) {
 /// sound (`skip-detect.svelte.ts`), which has a time and no chapter to go to.
 export function seekToTime(target: number) {
   if (refusedByRoom()) return;
+  const origin = whereNow();
   if (!cast.remote) {
     if (playback.duration <= 0) return;
     seekPercent((target / playback.duration) * 100);
   } else {
     castSeek(target);
   }
+  noteSeek(origin, target);
   share({ position: target });
 }
+
+/// Exactly back to `target`: undo and redo (`undo.ts`), which keep their own
+/// account of it. False when the room has refused it, out loud.
+export function returnTo(target: number): boolean {
+  if (refusedByRoom()) return false;
+  if (cast.remote) castSeek(target);
+  else seekExactly(target);
+  if (player.filePath) headFor(sourceId(player.filePath), target);
+  share({ position: target });
+  return true;
+}
+
+/// The queue is moving on under a cast: the chapters are the next film's already, and the
+/// television still has the last one.
+const chaptersAhead = () => cast.remote && cast.following > 0;
 
 /// Go to a chapter by its entry in the list.
 ///
@@ -326,7 +353,8 @@ export function seekToTime(target: number) {
 /// raised here because `seekChapter` raises its own and the two paths owe the
 /// viewer the same feedback.
 export function jumpToChapter(chapter: Chapter) {
-  if (refusedByRoom()) return;
+  if (refusedByRoom() || chaptersAhead()) return;
+  const origin = whereNow();
   if (!cast.remote) {
     seekChapter(chapter.index);
   } else {
@@ -336,6 +364,7 @@ export function jumpToChapter(chapter: Chapter) {
   // The chapter's timestamp, not its index. Ordered chapters (MKV) can put the
   // content in another file entirely, so an index means something only to a
   // player holding this exact release — and the room may not be.
+  noteSeek(origin, chapter.time);
   share({ position: chapter.time });
 }
 
@@ -343,9 +372,13 @@ export function jumpToChapter(chapter: Chapter) {
 /// walks off into the neighbouring playlist entry, and "previous chapter"
 /// opening the previous episode is not what the key says.
 export function stepChapter(dir: 1 | -1) {
-  if (refusedByRoom()) return;
+  if (refusedByRoom() || chaptersAhead()) return;
   if (!cast.remote) {
-    jumpChapter(dir);
+    const origin = whereNow();
+    const chapter = jumpChapter(dir);
+    if (!chapter) return;
+    noteSeek(origin, chapter.time);
+    share({ position: chapter.time });
     return;
   }
   const list = player.chapters;
@@ -544,7 +577,50 @@ export function toggleMute() {
  */
 export function setSpeed(value: number) {
   if (refusedByRoom()) return;
+  // A speed asked for while one is held is the viewer's new one: the release has nothing to undo.
+  held = null;
+  released = null;
   share({ speed: mpvSetSpeed(value) });
+}
+
+/// What a held key or a held press on the picture plays at.
+const HOLD_SPEED = 2;
+
+/// The speed to go back to when the hold ends, and the popup that says it is on.
+export type SpeedHold = { base: number; fast: number; osd: number };
+let held: SpeedHold | null = null;
+
+/// The last hold, for as long as mpv's report of the speed it went back to may still be on its way:
+/// a second hold right after it would take the mirror's old 2× for the viewer's own speed.
+let released: { base: number; fast: number; at: number } | null = null;
+const REPORT_MS = 1000;
+
+/**
+ * Play faster until `releaseSpeed`. Already at 2× or above it, one rung more, or holding would slow
+ * the film down. Answers the hold, which is what `releaseSpeed` ends, or null: not while paused (there is nothing to skim), casting, or in
+ * a room, whose speed is everybody's.
+ */
+export function holdSpeed(): SpeedHold | null {
+  if (held || !player.hasFile || playback.paused || !playback.can.speed || wire.shared) return null;
+  const late = released && player.speed === released.fast && performance.now() - released.at < REPORT_MS;
+  const base = late ? released!.base : player.speed || 1;
+  const fast = base < HOLD_SPEED ? HOLD_SPEED : nextSpeed(base, 1);
+  if (fast <= base) return null;
+  applySpeed(fast);
+  showOsd(t('osd.speed', { value: fast }), { sticky: true });
+  held = { base, fast, osd: osdSeq() };
+  return held;
+}
+
+/// Back to the speed from before the hold; a room joined meanwhile has its own. A hold that a chosen
+/// speed has ended already is nothing to end, whoever holds it now.
+export function releaseSpeed(hold: SpeedHold | null) {
+  if (!hold || hold !== held) return;
+  const { base, fast, osd } = hold;
+  held = null;
+  released = { base, fast, at: performance.now() };
+  applySpeed(wire.shared ? wire.timeline.speed || 1 : base);
+  dismissOsd(osd);
 }
 
 /// The position, the length and what is left — the last in real time, so at
@@ -601,6 +677,8 @@ const CAST_BEHAVIOR: Record<ActionId, 'local' | Feature> = {
   seek_fwd_10: 'local',
   seek_start: 'local',
   seek_end: 'local',
+  undo: 'local',
+  redo: 'local',
   frame_prev: 'frameStep',
   frame_next: 'frameStep',
   chapter_prev: 'local',
@@ -610,6 +688,7 @@ const CAST_BEHAVIOR: Record<ActionId, 'local' | Feature> = {
   speed_down: 'speed',
   speed_up: 'speed',
   speed_reset: 'speed',
+  speed_hold: 'speed',
   loop: 'loop',
   ab_loop: 'loop',
   ab_clear: 'loop',
@@ -703,6 +782,8 @@ const SYNC_BEHAVIOR: Record<ActionId, 'shared' | 'personal' | 'solo'> = {
   seek_fwd_10: 'shared',
   seek_start: 'shared',
   seek_end: 'shared',
+  undo: 'shared',
+  redo: 'shared',
   chapter_prev: 'shared',
   chapter_next: 'shared',
   playlist_prev: 'shared',
@@ -710,6 +791,8 @@ const SYNC_BEHAVIOR: Record<ActionId, 'shared' | 'personal' | 'solo'> = {
   speed_down: 'shared',
   speed_up: 'shared',
   speed_reset: 'shared',
+  // Two changes of everybody's speed for one viewer's skim, and the second lost with a connection.
+  speed_hold: 'solo',
   ab_loop: 'solo',
   ab_clear: 'solo',
   frame_prev: 'shared',
