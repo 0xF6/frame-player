@@ -1849,6 +1849,7 @@ export const en = {
   'plugin.fail_catalog_mismatch': 'The downloaded file is not the one the catalog lists, so it was not installed.',
   'plugin.fail_not_listed': 'The {app} plugin catalog does not list the plugin {id}.',
   'plugin.fail_dev_folder': 'The plugin {id} runs from a developer folder, and a link does not replace it.',
+  'plugin.fail_older': 'This is version {version} of {id}, older than the {installed} installed. To go back to it, remove the plugin first.',
   'plugin.fail_unreachable': 'Could not reach {host}. Check the connection and try again.',
   'plugin.fail_refused': '{host} did not give the plugin (error {status}).',
   'plugin.fail_too_large': 'The file at {host} is larger than {mib} MB, the most a plugin may be.',

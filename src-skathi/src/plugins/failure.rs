@@ -50,6 +50,8 @@ pub enum Kind {
     Gone,
     /// The plugin runs from a developer's folder, which a link does not replace.
     DevFolder { id: String },
+    /// The package is an older version than the one installed, which no way in replaces.
+    Older { id: String, version: String, installed: String },
 }
 
 /// A failure: its kind for the page, its detail for the log.

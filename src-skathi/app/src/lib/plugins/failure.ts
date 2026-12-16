@@ -17,6 +17,7 @@ export type PluginFailure =
   | { kind: 'unreachable' | 'badRedirect' | 'slow' | 'privateAddress'; host: string }
   | { kind: 'refused'; host: string; status: number }
   | { kind: 'tooLarge'; host: string; mib: number }
+  | { kind: 'older'; id: string; version: string; installed: string }
   | { kind: 'notHttps' | 'credentials' | 'badAddress' | 'noHash' | 'mismatch' | 'busy' | 'gone' }
   /** A kind of a later host than this page knows. */
   | { kind: 'other' };
@@ -59,6 +60,8 @@ export function failureOf(message: string): PluginFailure | null {
       return { kind: 'refused', host: str(r.host), status: num(r.status) };
     case 'tooLarge':
       return { kind: 'tooLarge', host: str(r.host), mib: num(r.mib) };
+    case 'older':
+      return { kind: 'older', id: str(r.id), version: str(r.version), installed: str(r.installed) };
     default:
       return { kind: 'other' };
   }
@@ -80,6 +83,8 @@ export function sayFailure(f: PluginFailure): string {
       return t('plugin.fail_not_listed', { app, id: f.id });
     case 'devFolder':
       return t('plugin.fail_dev_folder', { id: f.id });
+    case 'older':
+      return t('plugin.fail_older', { id: f.id, version: f.version, installed: f.installed });
     case 'unreachable':
       return t('plugin.fail_unreachable', { host: f.host });
     case 'badRedirect':

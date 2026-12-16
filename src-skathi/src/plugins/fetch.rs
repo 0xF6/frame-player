@@ -298,7 +298,7 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
         Ok(inspection) => inspection,
         Err(e) => {
             let _ = std::fs::remove_file(&file);
-            return Err(e);
+            return Err(refusal(store, &package, e));
         }
     };
     if inspection.installed.as_ref().is_some_and(|i| matches!(i.source, Some(Source::Dev { .. }))) {
@@ -309,6 +309,21 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     let source = if catalog { Source::Catalog { url: url.clone() } } else { Source::Link { url: url.clone() } };
     *waiting() = Some(Waiting { ticket: ticket.clone(), file, source });
     Ok(Fetched { ticket, plugin: inspection.plugin, installed: inspection.installed, catalog, url })
+}
+
+/// Why `store.inspect` refused a downloaded package, for the page: a version older than the one
+/// installed is a kind of its own, since the viewer is owed which versions and what to do; anything
+/// else is the host's sentence as before.
+fn refusal(store: &Store, package: &Package, e: String) -> String {
+    let id = &package.manifest.id;
+    let installed = store.list().ok().and_then(|list| list.into_iter().find(|i| i.id == *id && i.approved));
+    match installed {
+        Some(installed) if super::not_older(Some(&installed), package).is_err() => {
+            let kind = Kind::Older { id: id.clone(), version: package.manifest.version.clone(), installed: installed.version };
+            Failure::new(kind, e).into()
+        }
+        _ => e,
+    }
 }
 
 /// What `ask` names, and its bytes: the address, the hash and, from the catalog, the size and the id.
@@ -510,6 +525,26 @@ mod tests {
         assert!(!file.exists(), "the staged file goes with the installation");
         assert_eq!(install(&store, "t1", &hash).unwrap_err(), Failure::new(Kind::Gone, "").wire());
         assert!(tickets().is_empty());
+    }
+
+    #[test]
+    fn an_older_version_than_the_installed_one_is_refused_as_a_kind() {
+        let (store, dir) = super::super::tests::store("fetch-older");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "org.example.older";
+        let at = |version: &str| {
+            let manifest = super::super::tests::manifest(id, "[]", false, "[]").replace("1.0.0", version);
+            super::super::tests::package_file(&dir, &format!("{version}.fpplugin"), &manifest, "1")
+        };
+        let later = at("2.0.0");
+        store.install(&later, &store.inspect(&later).unwrap().plugin.hash).unwrap();
+        let older = at("1.0.0");
+        let error = store.inspect(&older).unwrap_err();
+        let package = Package::read(&older).unwrap();
+        let kind = Kind::Older { id: id.into(), version: "1.0.0".into(), installed: "2.0.0".into() };
+        assert_eq!(refusal(&store, &package, error), Failure::new(kind, "").wire());
+        // Any other refusal is the host's sentence, as it came.
+        assert_eq!(refusal(&store, &Package::read(&later).unwrap(), "a disk".into()), "a disk");
     }
 
     #[test]

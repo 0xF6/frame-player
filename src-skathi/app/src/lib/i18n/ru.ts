@@ -1887,6 +1887,7 @@ export const ru = {
   'plugin.fail_catalog_mismatch': 'Скачанный файл — не тот, что указан в каталоге, поэтому он не установлен.',
   'plugin.fail_not_listed': 'В каталоге плагинов {app} нет плагина {id}.',
   'plugin.fail_dev_folder': 'Плагин {id} запущен из папки разработчика, и ссылка его не заменяет.',
+  'plugin.fail_older': 'Это версия {version} плагина {id}, старше установленной {installed}. Чтобы вернуться к ней, сначала удалите плагин.',
   'plugin.fail_unreachable': 'Не удалось связаться с {host}. Проверьте подключение и попробуйте снова.',
   'plugin.fail_refused': '{host} не отдал плагин (ошибка {status}).',
   'plugin.fail_too_large': 'Файл на {host} больше {mib} МБ — это предел для плагина.',

@@ -45,6 +45,14 @@ describe('a failure of the catalog or a download', () => {
     expect(sayPluginError(told({ kind: 'somethingNew' }))).toBe(t('plugin.fail_other'));
   });
 
+  it('says a version older than the installed one with both versions, in the viewer’s language', () => {
+    const older = told({ kind: 'older', id: 'org.example.shelf', version: '1.0.0', installed: '2.0.0' });
+    expect(failureOf(older)).toEqual({ kind: 'older', id: 'org.example.shelf', version: '1.0.0', installed: '2.0.0' });
+    setLocale('ru');
+    expect(sayPluginError(older)).toBe(t('plugin.fail_older', { id: 'org.example.shelf', version: '1.0.0', installed: '2.0.0' }));
+    expect(sayPluginError(older)).toContain('2.0.0');
+  });
+
   it('passes anything else as it came', () => {
     expect(sayPluginError('the package has no manifest')).toBe('the package has no manifest');
   });
