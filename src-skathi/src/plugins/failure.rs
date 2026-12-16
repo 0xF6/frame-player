@@ -58,6 +58,9 @@ pub enum Kind {
     /// Another player on the same data folder held the plugins' state for longer than a change waits:
     /// nothing was changed, and the viewer tries again.
     Locked,
+    /// The plugins' state cannot be locked for a reason of the disk's (a folder or a lock file that cannot
+    /// be made or opened): nothing was changed, and trying again does not help until that changes.
+    Unwritable,
 }
 
 /// A failure: its kind for the page, its detail for the log.

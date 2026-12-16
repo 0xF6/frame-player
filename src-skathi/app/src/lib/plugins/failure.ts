@@ -18,7 +18,7 @@ export type PluginFailure =
   | { kind: 'refused'; host: string; status: number }
   | { kind: 'tooLarge'; host: string; mib: number }
   | { kind: 'older'; id: string; version: string; installed: string }
-  | { kind: 'notHttps' | 'credentials' | 'badAddress' | 'noHash' | 'mismatch' | 'busy' | 'gone' | 'locked' }
+  | { kind: 'notHttps' | 'credentials' | 'badAddress' | 'noHash' | 'mismatch' | 'busy' | 'gone' | 'locked' | 'unwritable' }
   /** A kind of a later host than this page knows. */
   | { kind: 'other' };
 
@@ -48,6 +48,7 @@ export function failureOf(message: string): PluginFailure | null {
     case 'busy':
     case 'gone':
     case 'locked':
+    case 'unwritable':
       return { kind: r.kind };
     case 'notListed':
     case 'devFolder':
@@ -117,6 +118,8 @@ export function sayFailure(f: PluginFailure): string {
       return t('plugin.fail_gone');
     case 'locked':
       return t('plugin.fail_locked', { app });
+    case 'unwritable':
+      return t('plugin.fail_unwritable', { app });
     case 'other':
       return t('plugin.fail_other');
   }

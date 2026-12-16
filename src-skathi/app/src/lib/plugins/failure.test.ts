@@ -37,6 +37,10 @@ describe('a failure of the catalog or a download', () => {
     const locked = told({ kind: 'locked' });
     expect(failureOf(locked)).toEqual({ kind: 'locked' });
     expect(sayPluginError(locked)).toBe(t('plugin.fail_locked', { app: APP_NAME }));
+    // A disk that refuses the lock is not another player: not "try again in a moment".
+    const unwritable = told({ kind: 'unwritable' });
+    expect(failureOf(unwritable)).toEqual({ kind: 'unwritable' });
+    expect(sayPluginError(unwritable)).toBe(t('plugin.fail_unwritable', { app: APP_NAME }));
   });
 
   it('says an installed plugin changed under its sheet, by its id', () => {

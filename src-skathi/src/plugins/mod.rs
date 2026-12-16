@@ -242,12 +242,15 @@ impl Store {
     fn turn(&self) -> Result<Turn, String> {
         let held = locked();
         let path = self.root.join(".state.lock");
-        let unlocked = |e: String| -> String {
-            failure::Failure::new(failure::Kind::Locked, format!("the plugins' state cannot be locked: {e}")).into()
+        // Only a wait that ran out is another player's doing; a folder or a lock file that cannot be made,
+        // opened or locked is the disk's, which trying again does not change.
+        let unlocked = |e: std::io::Error| -> String {
+            let kind = if e.kind() == std::io::ErrorKind::WouldBlock { failure::Kind::Locked } else { failure::Kind::Unwritable };
+            failure::Failure::new(kind, format!("the plugins' state cannot be locked: {e}")).into()
         };
-        std::fs::create_dir_all(&self.root).map_err(|e| unlocked(e.to_string()))?;
-        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| unlocked(e.to_string()))?;
-        disk::lock_within(&file, STATE_WAIT).map_err(|e| unlocked(e.to_string()))?;
+        std::fs::create_dir_all(&self.root).map_err(unlocked)?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(unlocked)?;
+        disk::lock_within(&file, STATE_WAIT).map_err(unlocked)?;
         Ok(Turn { _across: file, _held: held })
     }
 
@@ -1258,6 +1261,22 @@ mod tests {
         assert_eq!(refused, failure::Failure::new(failure::Kind::Locked, "").wire());
         drop(held);
         assert_eq!(store.state().unwrap().plugins[id].level, Level::Process);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_is_the_disk_not_another_player() {
+        let (store, dir) = store("unwritable");
+        let id = "org.example.unwritable";
+        running(&store, &dir, id, true, ALL);
+        // Something that is not a file where the lock goes: no other player holds anything.
+        let lock = store.root.join(".state.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Vm);
+        let refused = store.set_level(id, Level::Process).unwrap_err();
+        assert_eq!(refused, failure::Failure::new(failure::Kind::Unwritable, "").wire());
+        assert_eq!(store.state().unwrap().plugins[id].level, Level::Vm, "nothing was changed");
         let _ = std::fs::remove_dir_all(dir);
     }
 

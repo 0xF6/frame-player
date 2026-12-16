@@ -1756,6 +1756,7 @@ export const zh = {
   'plugin.fail_mismatch': '下载的文件与承诺的不一致，因此未安装。',
   'plugin.fail_busy': '正在下载另一个插件。请在完成后重试。',
   'plugin.fail_locked': '另一个正在运行的 {app} 正在更改插件。未做任何更改：请稍后重试。',
+  'plugin.fail_unwritable': '{app} 无法写入其插件文件夹，因此未做任何更改。在该文件夹可写入之前，重试也无济于事；原因请见日志。',
   'plugin.installed_left_off': '{id} 已安装并替换了开发者文件夹，但未能重新开启，因此处于关闭状态。请在列表中开启。',
   'plugin.fail_gone': '下载已不存在。请重新打开链接。',
   'plugin.fail_other': '无法下载插件。',
