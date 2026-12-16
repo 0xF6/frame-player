@@ -22,7 +22,7 @@
  */
 
 import { isDemoSource } from './demo.svelte';
-import { isPluginRef, isPluginSource, openPluginRef } from './plugins/sources';
+import { isPluginRef, isPluginSource, openPluginRef, refOf } from './plugins/sources';
 import { ytdlpInstall, ytdlpUpdate } from '$host/system';
 import { torrentClearCache, torrentForgetFiles, torrentSetDir } from '$host/torrents';
 import { open as pickPath } from '$host/dialogs';
@@ -1104,6 +1104,14 @@ export async function reopenSource(
   src: { path: string; queue: string[] | null; magnet: string | null },
   run: Attempt,
 ): Promise<'opened' | 'overtaken' | 'failed'> {
+  // A plugin's film is opened again by its plugin, as from its card: only while it is on and may open
+  // films, and at an address it gives for this opening. One it gave before is never handed to mpv again.
+  if (isPluginRef(src.path) || isPluginSource(src.path)) {
+    const own = isPluginRef(src.path) ? src.path : refOf(src.path);
+    if (own) return openPluginRef(own, run);
+    showOsd(t('osd.open_failed'));
+    return 'failed';
+  }
   const ref = parseTorrentUrl(src.path);
   try {
     if (!ref) {
