@@ -36,8 +36,9 @@ class LinkInstall {
   /// A `.fpplugin` the system handed the player (a double-click, Open With, a drop), waiting for the
   /// page: at a cold start it arrives before plugins are read.
   file = $state<string | null>(null);
-  /// From a system file's installation to the end of its failure notice: the next file or link waits, or
-  /// starting it would clear `plugins.error` before the notice reads it.
+  /// From a system file's installation to the end of its failure notice: the next file waits, or starting
+  /// it would clear `plugins.error` before the notice reads it. A link meanwhile is refused, as it is
+  /// while any question is up (the top of this file).
   filing = $state(false);
 }
 

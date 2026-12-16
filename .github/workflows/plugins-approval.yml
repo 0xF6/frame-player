@@ -45,15 +45,22 @@ jobs:
           # Each pull request by its number, head commit, head repository and branch: two pull requests
           # can share a head commit, and each one's check reads its own description.
           gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
-            --jq ".[] | select((.body // \"\") | ascii_downcase | test(\"(^|\\\\n)\\\\s*listing:\\\\s*#0*${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | [.number, .head.sha, (.head.repo.full_name // \"-\"), .head.ref] | @tsv" > "$RUNNER_TEMP/heads"
+            --jq ".[] | [.number, .head.sha, (.head.repo.full_name // \"-\"), .head.ref, ((.body // \"\") | ascii_downcase | test(\"(^|\\\\n)\\\\s*listing:\\\\s*#0*${ISSUE}\\\\s*(\\\\r?\\\\n|$)\"))] | @tsv" > "$RUNNER_TEMP/open"
+          cp "$RUNNER_TEMP/open" "$RUNNER_TEMP/branches"
           failed=0
-          while IFS=$'\t' read -r pr sha from branch; do
-            # The latest run of this pull request's own: a fork's run names no pull request, so its head
-            # repository and branch say whose it is.
+          while IFS=$'\t' read -r pr sha from branch names; do
+            [ "$names" = true ] || continue
+            # The latest run of this pull request's own. A fork's run names no pull request, so its head
+            # repository and branch say whose it is, unless another open pull request comes from the same
+            # branch (to another base): then only a run that names this one will do.
+            shared=$(awk -F'\t' -v f="$from" -v b="$branch" '$3 == f && $4 == b' "$RUNNER_TEMP/branches" | wc -l)
             run=$(gh api "repos/$REPO/actions/workflows/plugins.yml/runs?event=pull_request&head_sha=$sha&per_page=100" \
-              | jq -r --argjson pr "$pr" --arg from "$from" --arg branch "$branch" \
-                '[.workflow_runs[] | select(.head_repository.full_name == $from and .head_branch == $branch and ((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr)))] | .[0].id // empty')
-            if [ -z "$run" ]; then
+              | jq -r --argjson pr "$pr" --arg from "$from" --arg branch "$branch" --argjson alone "$([ "$shared" -le 1 ] && echo true || echo false)" \
+                '[.workflow_runs[] | select(.head_repository.full_name == $from and .head_branch == $branch and (((.pull_requests | length) == 0 and $alone) or any(.pull_requests[]; .number == $pr)))] | .[0].id // empty')
+            if [ -z "$run" ] && [ "$shared" -gt 1 ]; then
+              echo "::error::#$pr shares its branch with another open pull request and no run names it: which check is its own cannot be told"
+              failed=1
+            elif [ -z "$run" ]; then
               echo "::warning::no catalog check has run for #$pr at $sha: nothing to re-run"
             elif gh run rerun -R "$REPO" "$run"; then
               echo "re-running $run for #$pr at $sha"
@@ -62,5 +69,5 @@ jobs:
               echo "::error::could not re-run $run for #$pr at $sha: its result predates the label's change"
               failed=1
             fi
-          done < "$RUNNER_TEMP/heads"
+          done < "$RUNNER_TEMP/open"
           exit "$failed"
