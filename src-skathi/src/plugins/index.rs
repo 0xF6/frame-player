@@ -44,6 +44,8 @@ const MAX_SIG: u64 = 1024;
 const MAX_AVATAR: u64 = 64 * 1024;
 /// How long a verified index is used before it is asked for again.
 const FRESH: Duration = Duration::from_secs(10 * 60);
+/// All of a catalog link's card, the picture included: as long as a download may take.
+const CARD_TIME: Duration = Duration::from_secs(90);
 
 /// One listed plugin, as the player needs it. The index carries more (the repository, the licence, the
 /// commit); a field this player does not know is ignored.
@@ -207,6 +209,10 @@ pub async fn current() -> Result<Index, Failure> {
     };
     let bytes = super::fetch::get(&url, MAX_INDEX).await.map_err(unread(false))?;
     let sig = super::fetch::get(&sig_url, MAX_SIG).await.map_err(unread(true))?;
+    // One at a time from the floor's reading to the cache: two reads that overlap would otherwise each
+    // check against the same floor, and the older could write its sequence and its index over the newer's.
+    static TAKING: Mutex<()> = Mutex::new(());
+    let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
     let file = seen_file();
     let seen = seen_at(&file)?;
     let index = read(&bytes, &String::from_utf8_lossy(&sig), &keys()?, seen)?;
@@ -228,11 +234,15 @@ pub async fn entry(id: &str) -> Result<Option<Entry>, Failure> {
 /// author's picture from beside the index when it has the index's hash. Nothing is asked of the
 /// plugin's author or of anybody but the site before the viewer presses.
 pub async fn card(id: &str) -> Result<Value, Failure> {
-    let Some(entry) = entry(id).await? else {
+    // One deadline for the card, the viewer waiting on a question that is not up yet: the index and its
+    // signature, then the picture in whatever time is left, and without it when there is none.
+    let deadline = tokio::time::Instant::now() + CARD_TIME;
+    let late = || Failure::new(Kind::CatalogUnavailable, "the plugin catalog took too long to answer");
+    let Some(entry) = tokio::time::timeout_at(deadline, entry(id)).await.map_err(|_| late())?? else {
         return Err(not_listed(id));
     };
     let avatar = match &entry.avatar {
-        Some(a) => avatar(a).await.ok(),
+        Some(a) => tokio::time::timeout_at(deadline, avatar(a)).await.ok().and_then(Result::ok),
         None => None,
     };
     Ok(json!({

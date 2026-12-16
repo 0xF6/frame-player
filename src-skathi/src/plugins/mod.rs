@@ -840,7 +840,7 @@ mod tests {
 
     const ALL: &str = r#"[{"name":"net"},{"name":"storage","reason":"why.storage"},{"name":"storage.synced"},{"name":"secrets"}]"#;
 
-    fn manifest(id: &str, hosts: &str, user_hosts: bool, permissions: &str) -> String {
+    pub(super) fn manifest(id: &str, hosts: &str, user_hosts: bool, permissions: &str) -> String {
         format!(
             r#"{{"id":"{id}","name":"Shelf","version":"1.0.0","api":1,"hosts":{hosts},"userHosts":{user_hosts},"permissions":{permissions},"sections":[{{"id":"library","title":"Library"}}]}}"#
         )
@@ -851,7 +851,7 @@ mod tests {
         (Store { root: dir.join("plugins"), data: dir.join("plugin-data"), drop_partition: |_| Ok(()) }, dir)
     }
 
-    fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
+    pub(super) fn package_file(dir: &Path, name: &str, manifest: &str, script: &str) -> PathBuf {
         let file = dir.join(name);
         let texts = br#"{"manifest.name":"Polka","section.library":"Biblioteka","why.storage":"Dlya polki"}"#;
         std::fs::write(&file, zip_of(&[("plugin.json", manifest.as_bytes()), ("main.js", script.as_bytes()), ("locales/ru.json", texts)])).unwrap();

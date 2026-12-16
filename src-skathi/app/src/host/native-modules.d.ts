@@ -462,12 +462,14 @@ declare module 'native:plugins' {
   export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
   /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. */
   export function install(path: string, hash: string): Promise<Info>;
-  /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). */
-  export function fetchLink(url: string, hash: string): Promise<Fetched>;
+  /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). Started: the `Fetched` comes as `done` for `job`. */
+  export function fetchLink(job: number, url: string, hash: string): void;
   /** The same for an entry of the signed catalog index. */
-  export function fetchCatalog(id: string): Promise<Fetched>;
-  /** What the signed catalog index says of `id`, and its author's picture from beside the index (`{mime, data}`, base64): the first question of a catalog link. Nothing but the site is asked. */
-  export function catalogCard(id: string): Promise<CatalogCard>;
+  export function fetchCatalog(job: number, id: string): void;
+  /** What the signed catalog index says of `id`, and its author's picture from beside the index (`{mime, data}`, base64): the first question of a catalog link. Nothing but the site is asked. Started: the `CatalogCard` comes as `done` for `job`. */
+  export function catalogCard(job: number, id: string): void;
+  /** The answer to a started call (`fetchLink`, `fetchCatalog`, `catalogCard`). */
+  export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
   /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. */
   export function installFetched(ticket: string, hash: string): Promise<Info>;
   /** The viewer said no: the download is deleted. */

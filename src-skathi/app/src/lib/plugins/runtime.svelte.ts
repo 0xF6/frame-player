@@ -500,7 +500,7 @@ async function fromPicker(options: Parameters<typeof openDialog>[0], then: (path
   plugins.picking = true;
   try {
     const path = await openDialog(options).catch(() => null);
-    if (path) await then(path);
+    if (typeof path === 'string' && path) await then(path);
   } finally {
     plugins.picking = false;
   }

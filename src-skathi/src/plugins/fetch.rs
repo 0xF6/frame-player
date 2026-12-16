@@ -237,8 +237,9 @@ fn folder() -> PathBuf {
 }
 
 /// Downloads what `ask` names, checks it is the file promised and reads it as a package, for the
-/// consent sheet. Refused while another download is on its way.
-pub fn fetch(store: &Store, ask: Ask) -> Result<Fetched, String> {
+/// consent sheet. Refused while another download is on its way. Run on the network runtime: the page's
+/// call is answered by an event (`plugins_module`), so no worker of Skathi's waits on a server.
+pub async fn fetch(store: &Store, ask: Ask) -> Result<Fetched, String> {
     if BUSY.swap(true, Ordering::AcqRel) {
         return Err(Failure::new(Kind::Busy, "another plugin is being downloaded").into());
     }
@@ -250,7 +251,7 @@ pub fn fetch(store: &Store, ask: Ask) -> Result<Fetched, String> {
     }
     let _done = Done;
     forget_all();
-    crate::net_runtime::block_on(fetch_now(store, ask))
+    fetch_now(store, ask).await
 }
 
 async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
@@ -262,7 +263,11 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     if size.is_some_and(|size| size != bytes.len() as u64) {
         return Err(Failure::new(Kind::CatalogMismatch, "the file is not the one the catalog lists: its size is another").into());
     }
-    let package = Package::read_zip(&bytes)?;
+    // Bytes that are not a package (a web page answered in its place) cannot be the files promised.
+    let package = Package::read_zip(&bytes).map_err(|e| {
+        let kind = if catalog_id.is_some() { Kind::CatalogMismatch } else { Kind::Mismatch };
+        Failure::new(kind, format!("the file is not the one promised: it is not a plugin package ({e})"))
+    })?;
     if package.hash() != hash {
         return Err(Failure::new(Kind::Mismatch, "the file is not the one the link promised: its hash is another").into());
     }
@@ -283,7 +288,11 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dir.join(format!("{ticket}.fpplugin"));
-    std::fs::write(&file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    // A write that fails can leave part of the file, which no ticket names: it goes now, not at the next download.
+    if let Err(e) = std::fs::write(&file, &bytes) {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("{}: {e}", file.display()));
+    }
     let looked = store.inspect(&file);
     let inspection = match looked {
         Ok(inspection) => inspection,
@@ -316,8 +325,18 @@ async fn download(ask: &Ask) -> Result<(String, String, Option<u64>, Option<Stri
         }
     };
     let address = Url::parse(&url).map_err(|e| Failure::new(Kind::BadAddress, format!("not an address: {e}")))?;
-    let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await?;
+    let bytes = get(&address, size.unwrap_or(MAX_PACKAGE).min(MAX_PACKAGE)).await.map_err(|f| beyond_listed(f, size))?;
     Ok((url, hash, size, catalog_id, bytes))
+}
+
+/// A download cut off at the size the signed index lists, below the most a package may be, is a file
+/// other than the listed one, not one too large for a plugin.
+fn beyond_listed(failure: Failure, listed: Option<u64>) -> Failure {
+    if matches!(failure.kind, Kind::TooLarge { .. }) && listed.is_some_and(|size| size < MAX_PACKAGE) {
+        failure.with_kind(Kind::CatalogMismatch)
+    } else {
+        failure
+    }
 }
 
 /// Installs the download `ticket` names, if it is still the package of the sheet (`hash`).
@@ -459,20 +478,47 @@ mod tests {
         });
     }
 
+    /// The one download that waits is the process's: the tests that touch it take turns.
+    static SLOT: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_link_without_a_hash_is_refused_before_anything_is_fetched() {
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
         let (store, _dir) = super::super::tests::store("fetch-nohash");
-        let error = fetch(&store, Ask::Link { url: "https://plugins.example.com/a.fpplugin".into(), hash: "".into() }).unwrap_err();
+        let fetched = |ask| crate::net_runtime::block_on(fetch(&store, ask));
+        let error = fetched(Ask::Link { url: "https://plugins.example.com/a.fpplugin".into(), hash: "".into() }).unwrap_err();
         assert_eq!(error, Failure::new(Kind::NoHash, "").wire());
-        let error = fetch(&store, Ask::Link { url: "http://plugins.example.com/a.fpplugin".into(), hash: format!("sha256:{}", "0".repeat(64)) }).unwrap_err();
+        let error = fetched(Ask::Link { url: "http://plugins.example.com/a.fpplugin".into(), hash: format!("sha256:{}", "0".repeat(64)) }).unwrap_err();
         assert_eq!(error, Failure::new(Kind::NotHttps, "").wire());
         assert!(tickets().is_empty());
     }
 
     #[test]
     fn a_ticket_installs_once() {
-        let (store, _dir) = super::super::tests::store("fetch-ticket");
+        let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let (store, dir) = super::super::tests::store("fetch-ticket");
         assert_eq!(install(&store, "nothing", "0").unwrap_err(), Failure::new(Kind::Gone, "").wire());
         forget("nothing");
+        // A download that waits, as `fetch_now` leaves one: installed by its ticket once, and gone after.
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = super::super::tests::package_file(&dir, "staged.fpplugin", &super::super::tests::manifest("org.example.staged", "[]", false, "[]"), "1");
+        let hash = store.inspect(&file).unwrap().plugin.hash;
+        let source = Source::Link { url: "https://plugins.example.com/staged.fpplugin".into() };
+        *waiting() = Some(Waiting { ticket: "t1".into(), file: file.clone(), source });
+        let info = install(&store, "t1", &hash).unwrap();
+        assert_eq!(info.id, "org.example.staged");
+        assert!(!file.exists(), "the staged file goes with the installation");
+        assert_eq!(install(&store, "t1", &hash).unwrap_err(), Failure::new(Kind::Gone, "").wire());
+        assert!(tickets().is_empty());
+    }
+
+    #[test]
+    fn a_file_longer_than_the_index_lists_is_not_the_listed_one() {
+        let large = || Failure::new(Kind::TooLarge { host: "plugins.example.com".into(), mib: 1 }, "x");
+        assert_eq!(beyond_listed(large(), Some(4096)).kind, Kind::CatalogMismatch);
+        assert_eq!(beyond_listed(large(), Some(MAX_PACKAGE)).kind, large().kind, "at the most a package may be, it is too large");
+        assert_eq!(beyond_listed(large(), None).kind, large().kind, "a link names no size");
+        let refused = Failure::new(Kind::Refused { host: "plugins.example.com".into(), status: 404 }, "x");
+        assert_eq!(beyond_listed(refused.clone(), Some(4096)), refused);
     }
 }

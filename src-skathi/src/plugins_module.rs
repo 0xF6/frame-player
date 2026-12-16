@@ -10,12 +10,15 @@
 //! plugin (`plugins::Store`) is asked on every call: a plugin switched off a moment ago has nothing
 //! left here even while its isolate still runs.
 //!
-//! Everything touches the disk or the system's secret store, so everything is a `#[task]`. A keychain
-//! that prompts (a development build) holds one of Skathi's four workers until it is answered: a Rust
-//! function cannot hand back a promise to settle from a thread of its own.
+//! Everything else touches the disk or the system's secret store, so it is a `#[task]`. A keychain
+//! that prompts (a development build) holds one of Skathi's four workers until it is answered. What waits
+//! on a server (a link's download, the catalog's card) is started instead: the function takes a number,
+//! runs on the network runtime and is answered by the module's `done` event, `{id, ok, value | error}`,
+//! as `native:catalog` answers (`host/plugins.ts` turns the pair into a promise).
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Once;
+use std::future::Future;
+use std::sync::{Once, OnceLock};
 use std::time::Duration;
 
 use reqwest::Url;
@@ -134,10 +137,39 @@ fn strays(domain: &str, secure: bool, to: &Url) -> bool {
     (secure && to.scheme() == "http") || !(before.is_empty() || before.ends_with('.'))
 }
 
+static UI: OnceLock<skathi::Handle> = OnceLock::new();
+
+/// The running app's handle, from `setup` on both platforms: what `done` is sent with.
+pub fn attach(ui: skathi::Handle) {
+    let _ = UI.set(ui);
+}
+
+/// Runs `work` on the network runtime and answers the page's call `id` with the `done` event; dropped
+/// while no page listens (a reload: the page that asked is gone with its promise).
+fn job<F>(id: f64, work: F)
+where
+    F: Future<Output = Result<Value, String>> + Send + 'static,
+{
+    crate::net_runtime::spawn(async move {
+        // A task of its own, so that a panic is an answer rather than a promise waited on forever.
+        let result = crate::net_runtime::spawn(work).await.unwrap_or_else(|e| {
+            eprintln!("[plugins] a call panicked: {e}");
+            Err(format!("internal error: {e}"))
+        });
+        let answer = match result {
+            Ok(value) => serde_json::json!({ "id": id, "ok": true, "value": value }),
+            Err(error) => serde_json::json!({ "id": id, "ok": false, "error": error }),
+        };
+        if let Some(ui) = UI.get() {
+            let _ = ui.emit_to("plugins", "done", &answer);
+        }
+    });
+}
+
 #[derive(Default)]
 pub struct PluginsModule;
 
-#[skathi::module]
+#[skathi::module(events(done = Value))]
 impl PluginsModule {
     /// Every plugin, as `plugins::Info`; an error while the state cannot be read.
     #[task]
@@ -167,26 +199,27 @@ impl PluginsModule {
 
     /// Downloads the package a link named, after the viewer's press: HTTPS to public addresses only, at
     /// most 16 MiB, refused unless its files have `hash` (`sha256:<hex>`). `{ticket, plugin, installed,
-    /// catalog, url}`, for the consent sheet; nothing is installed (`plugins::fetch`).
-    #[task]
-    pub fn fetch_link(&self, caller: skathi::Caller, url: String, hash: String) -> Result<Value, String> {
+    /// catalog, url}`, for the consent sheet; nothing is installed (`plugins::fetch`). Answered as `done`
+    /// for `job`.
+    pub fn fetch_link(&self, caller: skathi::Caller, job_id: f64, url: String, hash: String) -> Result<(), String> {
         let store = page_only(&caller)?;
-        plugins::fetch::fetch(&store, plugins::fetch::Ask::Link { url, hash }).map(value)
+        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Link { url, hash }).await.map(value) });
+        Ok(())
     }
 
     /// The same for `?catalog=<id>`: the address, the size and the hash are the signed index's.
-    #[task]
-    pub fn fetch_catalog(&self, caller: skathi::Caller, id: String) -> Result<Value, String> {
+    pub fn fetch_catalog(&self, caller: skathi::Caller, job_id: f64, id: String) -> Result<(), String> {
         let store = page_only(&caller)?;
-        plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id }).map(value)
+        job(job_id, async move { plugins::fetch::fetch(&store, plugins::fetch::Ask::Catalog { id }).await.map(value) });
+        Ok(())
     }
 
     /// What the signed index says of the plugin `id`, and its author's picture from beside the index: the
     /// first question of a `?catalog=<id>` link. Nothing but the site is asked (`plugins::index::card`).
-    #[task]
-    pub fn catalog_card(&self, caller: skathi::Caller, id: String) -> Result<Value, String> {
+    pub fn catalog_card(&self, caller: skathi::Caller, job_id: f64, id: String) -> Result<(), String> {
         page_only(&caller)?;
-        crate::net_runtime::block_on(plugins::index::card(&id)).map_err(String::from)
+        job(job_id, async move { plugins::index::card(&id).await.map_err(String::from) });
+        Ok(())
     }
 
     /// Installs a download whose sheet the viewer confirmed (`hash`), switched off when new.

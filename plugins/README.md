@@ -79,8 +79,10 @@ player's runs for it. For each entry added or changed it
   and, for an update, what changed since the listed version with a link to the diff.
 
 Taking `plugin-approved` off the issue before the merge makes the check fail again: `plugins-approval.yml`
-re-runs it, and fails where it cannot. The check is pending until the re-run ends, so the merge waits
-for the new answer; the maintainer who takes the label off is the one who would merge.
+re-runs it, and fails where it cannot. Once the re-run has started the check is pending and the merge
+waits for its answer; before that, and where the re-run could not be started (the approval workflow's
+run says so), the earlier result still shows. That is not an interlock: the maintainer who takes the
+label off is the one who would merge, and does not merge before the check has answered again.
 
 ### What a reviewer reads
 

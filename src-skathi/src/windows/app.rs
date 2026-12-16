@@ -1119,6 +1119,7 @@ pub fn main() {
                 }
                 crate::cast_module::attach(host.handle());
                 crate::catalog_module::attach(host.handle());
+                crate::plugins_module::attach(host.handle());
                 crate::subtitles_module::attach(host.handle());
                 crate::ytdlp::attach(host.handle());
                 crate::torrent_module::attach(host.handle());

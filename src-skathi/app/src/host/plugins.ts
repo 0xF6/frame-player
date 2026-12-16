@@ -3,7 +3,9 @@
 // has another module, `native:pluginapi` (its stores and its secrets), which this page is refused by,
 // as a plugin is by this one.
 //
-// Every call is a task: a moment of the disk. A failure is a sentence of the host's.
+// Every call is a task, a moment of the disk, but those that wait on a server (a link's download, the
+// catalog's card): each of those is started, and answered by the module's `done` event, as in
+// `host/catalog.ts`, so that no worker of Skathi's waits on the network. A failure is the host's message.
 import type { Fetched as NativeFetched, Info as NativeInfo, Labels, Level, Permission } from 'native:plugins';
 
 import { call } from './calls';
@@ -33,6 +35,37 @@ export interface Codecs {
 
 type Module = NonNullable<typeof plugins>;
 
+const waiting = new Map<number, { resolve: (value: unknown) => void; reject: (message: string) => void }>();
+// From a random start, not 0: a download started before a reload answers into the new page's numbering.
+let nextJob = Math.floor(Math.random() * 2 ** 40);
+let listening = false;
+
+/** A call the host answers later, with `done`: its promise, which a failure to start rejects too. */
+function started<T>(name: string, start: (host: Module, job: number) => void): Promise<T> {
+  return ask(name, (host) => {
+    if (!listening) {
+      listening = true;
+      host.on('done', (answer) => {
+        const asked = waiting.get(answer.id);
+        if (!asked) return;
+        waiting.delete(answer.id);
+        if (answer.ok) asked.resolve(answer.value ?? null);
+        else asked.reject(String(answer.error ?? 'failed'));
+      });
+    }
+    const n = ++nextJob;
+    return new Promise<T>((resolve, reject) => {
+      waiting.set(n, { resolve: (value) => resolve(value as T), reject: (message) => reject(new Error(message)) });
+      try {
+        start(host, n);
+      } catch (e) {
+        waiting.delete(n);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  });
+}
+
 function ask<T>(name: string, run: (host: Module) => Promise<T>): Promise<T> {
   return call(`plugins.${name}`, async () => {
     if (!plugins) throw 'plugins need the player\'s own host';
@@ -52,11 +85,11 @@ export const inspectPlugin = (path: string): Promise<PluginInspection> => ask('i
 /** Installs the package whose sheet the viewer confirmed (`hash`). A new one is off. */
 export const installPlugin = (path: string, hash: string): Promise<PluginInfo> => ask('install', (h) => h.install(path, hash));
 /** A link's package, downloaded after the viewer's press and checked against the link's hash; nothing is installed. */
-export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => ask('fetchLink', (h) => h.fetchLink(url, hash));
+export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => started('fetchLink', (h, job) => h.fetchLink(job, url, hash));
 /** The same for an entry of the signed catalog index: its address, size and hash are the index's. */
-export const fetchCatalogPlugin = (id: string): Promise<PluginFetched> => ask('fetchCatalog', (h) => h.fetchCatalog(id));
+export const fetchCatalogPlugin = (id: string): Promise<PluginFetched> => started('fetchCatalog', (h, job) => h.fetchCatalog(job, id));
 /** What the signed catalog index says of a plugin, for a catalog link's first question; nothing is downloaded but from the site. */
-export const catalogCard = (id: string): Promise<unknown> => ask('catalogCard', (h) => h.catalogCard(id));
+export const catalogCard = (id: string): Promise<unknown> => started('catalogCard', (h, job) => h.catalogCard(job, id));
 /** Installs the download whose sheet the viewer confirmed (`hash`). A new one is off. */
 export const installFetchedPlugin = (ticket: string, hash: string): Promise<PluginInfo> => ask('installFetched', (h) => h.installFetched(ticket, hash));
 export const forgetFetchedPlugin = (ticket: string): Promise<void> => ask('forgetFetched', (h) => h.forgetFetched(ticket));
