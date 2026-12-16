@@ -26,10 +26,14 @@
  * one's own. Not on a metered connection, and not with the setting off
  * (`playlist.skipOverNetwork`). A plugin that marks its film (`Film.skip`)
  * is followed instead, and nothing of it is read.
- * Otherwise only whole files on disk are read: a local file, or a torrent's file once
+ * Otherwise files on disk are read: a local file, or a torrent's file once
  * every byte of it has arrived. A file still downloading reads zeros where it
  * has holes, and the demuxer hunting through those was measured spinning a core
- * for minutes. Nothing leaves the machine.
+ * for minutes, so a torrent's file still downloading is read only in the
+ * minutes a search needs, once every piece under them has arrived, and through
+ * a reader that refuses anything outside them (`torrentSkipFind`,
+ * src/torrent/windows.rs): those pieces are asked of the swarm first, the next
+ * episode's while this one plays; its credits by their song alone.
  */
 
 import { untrack } from 'svelte';
@@ -37,7 +41,7 @@ import { untrack } from 'svelte';
 import { costlyConnection } from '$host/network';
 import { pluginSkipFind } from '$host/plugins';
 import { creditsFind, introFind, thumbCacheClears } from '$host/thumbs';
-import { torrentLocalPath } from '$host/torrents';
+import { torrentLocalPath, torrentSkipFind, type FileRef } from '$host/torrents';
 import { latest } from './latest';
 import { isAudioPath, player, soundOnly } from './player.svelte';
 import { neighbour, playlist } from './playlist.svelte';
@@ -354,14 +358,57 @@ async function searchAhead(path: string) {
   if (!next || next === path || isAudioPath(next) || remembered(next)) return;
   const clears = thumbCacheClears();
   const here = await wholeOnDisk(path);
-  if (!here || run.stale) return;
-  const there = await wholeOnDisk(next);
-  if (!there || run.stale || thumbCacheClears() !== clears) return;
+  if (run.stale) return;
+  const there = here ? await wholeOnDisk(next) : null;
+  if (run.stale || thumbCacheClears() !== clears) return;
   const began = performance.now();
-  const span = await introFind({ path: there, neighbour: here }).catch(() => null);
+  let span: { start: number; end: number } | null;
+  if (here && there) span = await introFind({ path: there, neighbour: here }).catch(() => null);
+  else {
+    // Two files of torrents, one of them still downloading: the next one's opening (and its credits'
+    // minutes, for when it plays) and this one's first minutes are fetched first and read in place.
+    const file = parseTorrentUrl(next);
+    const other = parseTorrentUrl(path);
+    if (!file || !other) return;
+    span = await torrentSkipFind({ kind: 'intro', file, others: [other], duration: player.duration, ahead: true }).catch(() => null);
+  }
   if (run.stale) return;
   if (span) remember(next, span, path);
   skipLog(`the next file's opening ${span ? `found ahead ${span.start.toFixed(1)}-${span.end.toFixed(1)}` : 'not found ahead'} in ${Math.round(performance.now() - began)} ms`);
+}
+
+// ---- A torrent's file still downloading ----
+//
+// Its opening and credits are in its first and last minutes, so those pieces are asked of the swarm
+// before the rest and read in place once every one of them is there (`torrentSkipFind`,
+// src/torrent/windows.rs); a hole is never read. One such search at a time, host-wide: a newer one
+// ends the one before.
+
+async function searchIntroWindows(path: string, against: string) {
+  const run = introSearches.begin();
+  const file = parseTorrentUrl(path);
+  const other = parseTorrentUrl(against);
+  if (!file || !other) return;
+  const began = performance.now();
+  const span = await torrentSkipFind({ kind: 'intro', file, others: [other], duration: player.duration, ahead: false }).catch(() => null);
+  if (run.stale) return;
+  if (span) {
+    remember(path, span, against);
+    found.intro = arrived(path, span);
+  }
+  skipLog(`opening of a file still downloading ${span ? `found ${span.start.toFixed(1)}-${span.end.toFixed(1)}` : 'not found'} in its first minutes, in ${Math.round(performance.now() - began)} ms`);
+}
+
+async function searchCreditsWindows(path: string, candidates: string[]) {
+  const run = creditsSearches.begin();
+  const file = parseTorrentUrl(path);
+  const others = candidates.map(parseTorrentUrl).filter((ref): ref is FileRef => !!ref);
+  if (!file || others.length === 0) return;
+  const began = performance.now();
+  const span = await torrentSkipFind({ kind: 'credits', file, others, duration: player.duration, ahead: false }).catch(() => null);
+  if (run.stale) return;
+  if (span) found.credits = arrived(path, span);
+  skipLog(`credits of a file still downloading ${span ? `found ${span.start.toFixed(1)}-${span.end.toFixed(1)}` : 'not found'} by their song, in ${Math.round(performance.now() - began)} ms`);
 }
 
 // ---- A plugin's film, over the network ----
@@ -541,7 +588,6 @@ export function initSkipDetect() {
       void player.playlistPos;
       return untrack(() => filmIntro(path));
     }
-    if (!found.whole) return sayOnce(path, 'nothing is searched yet: the torrent\'s file is not all on disk');
     // Re-read when the queue grows, which it does after a torrent's first
     // episode opens.
     void playlist.entries.length;
@@ -552,6 +598,18 @@ export function initSkipDetect() {
     if (!shown && memory) {
       found.intro = { path, start: memory.start, end: memory.end };
       sayOnce(path, `opening ${memory.start.toFixed(1)}-${memory.end.toFixed(1)} known before the file opened`);
+    }
+    if (!found.whole) {
+      // A torrent's file still downloading: its first minutes and a neighbour's, once their pieces are
+      // there. Searched again over the whole file when it has all arrived (this effect reads `whole`).
+      if (shown || memory) return;
+      const others = untrack(() => neighbours(path)).filter((p) => parseTorrentUrl(p));
+      if (others.length === 0) return sayOnce(path, 'nothing is searched yet: the torrent\'s file is not all on disk, and no other file of a torrent is queued');
+      const timer = setTimeout(() => void searchIntroWindows(path, others[0]), INTRO_SETTLE_MS);
+      return () => {
+        clearTimeout(timer);
+        introSearches.begin();
+      };
     }
     const candidates = untrack(() => neighbours(path));
     if (candidates.length === 0 && !memory) return sayOnce(path, 'no opening looked for: no other file in the queue to compare with');
@@ -566,8 +624,10 @@ export function initSkipDetect() {
   });
   $effect(() => {
     const path = player.filePath;
-    if (!path || !player.hasFile || player.hasChapters || player.duration <= 0 || !found.whole || found.playing !== path) return;
-    if (soundOnly(player)) return;
+    if (!path || !player.hasFile || player.hasChapters || player.duration <= 0 || found.playing !== path) return;
+    // A torrent's file still downloading is searched in its last minutes, by the song alone.
+    const partial = !found.whole;
+    if (soundOnly(player) || (partial && !parseTorrentUrl(path))) return;
     // The queue, for the song's neighbours, as the opening's search reads it,
     // and a neighbour that has finished downloading since.
     void playlist.entries.length;
@@ -577,6 +637,7 @@ export function initSkipDetect() {
     if (untrack(() => pluginSourceOf(path))) return untrack(() => filmCredits(path));
     if (untrack(() => creditsOf(path))) return;
     const search = () => {
+      if (partial) return void searchCreditsWindows(path, neighbours(path));
       // The external subtitle files mpv found for it, of every language: the
       // timing of any of them says when somebody is still talking.
       const subtitles = player.subTracks.filter((t) => t.external && t.path).map((t) => t.path as string);
@@ -593,11 +654,13 @@ export function initSkipDetect() {
   });
   $effect(() => {
     const path = player.filePath;
-    if (!path || !player.hasFile || player.hasChapters || player.duration <= 0 || !found.whole || found.playing !== path) return;
+    if (!path || !player.hasFile || player.hasChapters || player.duration <= 0 || found.playing !== path) return;
     if (soundOnly(player)) return;
     void playlist.entries.length;
     void player.playlistPos;
     if (untrack(() => pluginSourceOf(path))) return untrack(() => filmAhead(path));
+    // `searchAhead` reads a torrent's files still downloading in their windows; anything else whole.
+    if (!found.whole && !parseTorrentUrl(path)) return;
     const timer = setTimeout(() => void searchAhead(path), AHEAD_DELAY_MS);
     return () => {
       clearTimeout(timer);

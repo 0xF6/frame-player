@@ -302,6 +302,11 @@ declare module 'native:torrents' {
   export function torrentFolder(job: Job, infoHash: string): void;
   export function torrentOfflineFile(job: Job, infoHash: string, index: number): void;
   export function torrentPrefetch(job: Job, infoHash: string, index: number): void;
+  /**
+   * The opening (`kind` "intro") or credits ("credits") of a file still downloading, in its windows only
+   * (torrent/windows.rs). `file` and `others` are `{infoHash, index}`. Answers a span or null.
+   */
+  export function torrentSkipFind(job: Job, kind: string, file: unknown, others: unknown, duration: number, ahead: boolean): void;
   /** Answers `Tracks` (torrent/tracks.rs) for the file at `url`, one of the player's own stream URLs. */
   export function torrentProbe(job: Job, url: string): void;
   export function torrentRelease(job: Job, infoHash: string): void;

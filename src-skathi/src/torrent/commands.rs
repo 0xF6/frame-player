@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use super::dirs::{find_folder, folder_for, is_info_hash, meta_path, Dirs};
 use super::session::{Encryption, SessionPrefs};
 use super::storage::{clear_all, file_disk_size};
-use super::{LocalFile, TorrentInfo, TorrentOnDisk, TorrentService, TorrentStatus};
+use super::{FileRef, LocalFile, TorrentInfo, TorrentOnDisk, TorrentService, TorrentStatus};
 
 /// The process's torrent service: built empty on first use, and the session in
 /// it is still lazy (`ensure_session`), so asking for this costs nothing.
@@ -122,6 +122,56 @@ pub async fn torrent_prefetch(
     index: usize,
 ) -> Result<(), String> {
     service().prefetch(&info_hash, index).await
+}
+
+/// How long a search waits for the windows' pieces: a slow swarm gives up rather than holding the turn.
+const WINDOWS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The opening (`kind` "intro") or the ending song ("credits") of a torrent's file still downloading, found
+/// against `others` (other episodes, tried in order) in the windows only (`windows.rs`): those pieces asked of the
+/// swarm first and waited for, then read where they are, never in a hole. `ahead`: `file` is the next episode,
+/// and its credits' window is fetched now too, for when it plays. For credits only the first of `others` is
+/// pulled; the rest are compared only when already present. `duration`: the episode playing's, which stands
+/// for every episode's when their bytes are told apart.
+pub async fn torrent_skip_find(
+    kind: String,
+    file: FileRef,
+    others: Vec<FileRef>,
+    duration: f64,
+    ahead: bool,
+) -> Result<Option<crate::intro::Span>, String> {
+    use crate::intro::{Part, Source};
+    let deadline = std::time::Instant::now() + WINDOWS_DEADLINE;
+    let service = service();
+    let (own, theirs): (&[Part], &[Part]) = match (kind.as_str(), ahead) {
+        ("intro", false) => (&[Part::Head], &[Part::Head]),
+        ("intro", true) => (&[Part::Head, Part::Tail], &[Part::Head]),
+        ("credits", _) => (&[Part::Tail], &[Part::Tail]),
+        _ => return Err(format!("no search {kind}")),
+    };
+    let Some(first) = others.first() else { return Ok(None) };
+    let Some(mine) = service.pull(&file, duration, own, deadline).await? else { return Ok(None) };
+    let Some(neighbour) = service.pull(first, duration, theirs, deadline).await? else { return Ok(None) };
+    let mut neighbours = vec![neighbour];
+    if kind == "credits" {
+        for other in &others[1..] {
+            if let Some(present) = service.present(other, duration, theirs).await {
+                neighbours.push(present);
+            }
+        }
+    }
+    crate::net_runtime::spawn_blocking(move || {
+        let _qos = crate::thumbs::background_qos_scoped();
+        let me = Source::Pieces(&mine);
+        let them: Vec<_> = neighbours.iter().map(Source::Pieces).collect();
+        if kind == "intro" {
+            crate::intro::intro_find_sources(&me, &them[0])
+        } else {
+            crate::credits::credits_by_song(&me, &them)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub async fn torrent_release(

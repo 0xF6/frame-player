@@ -57,12 +57,15 @@ mod session;
 mod status;
 mod storage;
 mod tracks;
+mod windows;
+pub mod present;
 #[cfg(test)]
 mod tests;
 
 pub use commands::*;
 pub(crate) use dirs::cache_metadata;
 pub use tracks::probe_tracks;
+pub use windows::{FileRef, Present};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize};

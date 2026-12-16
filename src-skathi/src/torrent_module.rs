@@ -158,6 +158,16 @@ impl TorrentModule {
         job(id, async move { torrent::torrent_prefetch(info_hash, index(file)?).await });
     }
 
+    /// The opening or the credits of a torrent's file still downloading, in its windows: see
+    /// `torrent::torrent_skip_find`. `file` and `others` are `{infoHash, index}`.
+    pub fn torrent_skip_find(&self, id: f64, kind: String, file: Value, others: Value, duration: f64, ahead: bool) {
+        job(id, async move {
+            let file = parse("file", file)?;
+            let others = parse("others", others)?;
+            torrent::torrent_skip_find(kind, file, others, duration, ahead).await
+        });
+    }
+
     pub fn torrent_release(&self, id: f64, info_hash: String) {
         job(id, async move { torrent::torrent_release(info_hash).await });
     }

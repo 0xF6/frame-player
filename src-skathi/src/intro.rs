@@ -52,12 +52,12 @@ const RATE: u32 = 11025;
 /// How far into an episode an opening is looked for. Cold opens run five to
 /// eight minutes in the series this was measured on; ten covers them and costs
 /// a second.
-const HEAD_SECONDS: f64 = 600.0;
+pub(crate) const HEAD_SECONDS: f64 = 600.0;
 
 /// How far back from the end an ending song is looked for: the song itself and
 /// a scene after it of up to about four minutes. Measured: an episode whose
 /// song began 3:22 before the end.
-const TAIL_SECONDS: f64 = 360.0;
+pub(crate) const TAIL_SECONDS: f64 = 360.0;
 
 /// An episode shorter than this is not searched for one: an opening of 20 s
 /// inside a ten-minute short would be a large share of it, and a short's
@@ -175,6 +175,8 @@ fn shared_find(path: &str, neighbour: &str, part: Part, epoch: u64) -> Result<Op
 pub(crate) enum Source<'a> {
     File(&'a str),
     Film(&'a crate::plugins::remote::Film),
+    /// A torrent's file still downloading, read only where its pieces are (`torrent::present`).
+    Pieces(&'a crate::torrent::Present),
 }
 
 impl Source<'_> {
@@ -182,6 +184,7 @@ impl Source<'_> {
         match self {
             Source::File(path) => path,
             Source::Film(film) => &film.reference,
+            Source::Pieces(present) => &present.path,
         }
     }
 }
@@ -212,16 +215,20 @@ fn shared(a: &Source<'_>, b: &Source<'_>, part: Part, epoch: u64) -> Result<Opti
     Ok(intro_from_pieces(&pieces).map(|span| (span, ends)))
 }
 
+/// The opening of `a`, by its sound shared with `b` in their first `HEAD_SECONDS`.
+pub(crate) fn intro_find_sources(a: &Source<'_>, b: &Source<'_>) -> Result<Option<Span>, String> {
+    Ok(shared(a, b, Part::Head, crate::thumbs::cache_epoch())?.map(|(span, _)| span))
+}
+
+/// The ending song of `a`, shared with `b` in their last `TAIL_SECONDS`, and where `a`'s sound ends.
+pub(crate) fn ending_find_sources(a: &Source<'_>, b: &Source<'_>, epoch: u64) -> Result<Option<(Span, f64)>, String> {
+    shared(a, b, Part::Tail, epoch)
+}
+
 /// The opening of a plugin's film, by its sound shared with `neighbour`, another episode of the same plugin.
 /// Both are read over the network through the gate, the first `HEAD_SECONDS` of each and no more.
 pub(crate) fn intro_find_films(film: &crate::plugins::remote::Film, neighbour: &crate::plugins::remote::Film) -> Result<Option<Span>, String> {
-    Ok(shared(&Source::Film(film), &Source::Film(neighbour), Part::Head, crate::thumbs::cache_epoch())?.map(|(span, _)| span))
-}
-
-/// The ending song of a plugin's film, shared with `neighbour`, and where the film's sound ends: the last
-/// `TAIL_SECONDS` of each, through the gate.
-pub(crate) fn ending_find_films(film: &crate::plugins::remote::Film, neighbour: &crate::plugins::remote::Film, epoch: u64) -> Result<Option<(Span, f64)>, String> {
-    shared(&Source::Film(film), &Source::Film(neighbour), Part::Tail, epoch)
+    intro_find_sources(&Source::Film(film), &Source::Film(neighbour))
 }
 
 /// The fingerprints kept of a plugin's films go with the plugin: in memory and on disk, by their references.
@@ -271,6 +278,7 @@ fn fingerprint(source: &Source<'_>, config: &Configuration, epoch: u64, part: Pa
     match source {
         Source::File(path) => fingerprint_file(path, config, epoch, part),
         Source::Film(film) => fingerprint_film(film, config, epoch, part),
+        Source::Pieces(present) => fingerprint_pieces(present, config, epoch, part),
     }
 }
 
@@ -329,6 +337,20 @@ fn fingerprint_film(film: &crate::plugins::remote::Film, config: &Configuration,
     });
     eprintln!("[skip] a plugin's film read for its {} in {} KiB", if part == Part::Head { "opening" } else { "ending" }, reading.spent() >> 10);
     made
+}
+
+/// A torrent's file still downloading, read only inside the windows whose pieces are verified. Kept apart from
+/// the whole file's fingerprint (its name and mtime change as pieces arrive; a torrent's bytes do not): under the
+/// path with a mark, and its length. A read outside the windows (an estimate that fell short) is no fingerprint.
+fn fingerprint_pieces(present: &crate::torrent::Present, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
+    let stamp = disk::Stamp::of_film(&format!("{}#pieces", present.path), Some(present.len), "");
+    let private = crate::thumbs::is_private(&present.path);
+    kept_or_made(stamp, private, epoch, part, || {
+        let deadline = std::time::Instant::now() + DEADLINE;
+        let (mut input, refused) = crate::torrent::present::open(present, move || std::time::Instant::now() >= deadline)?;
+        let made = decode_input(input.get(), config, part, &|| std::time::Instant::now() >= deadline, false)?;
+        Ok(made.filter(|_| !refused.any()))
+    })
 }
 
 fn decode(path: &str, config: &Configuration, part: Part) -> Result<Option<Fingerprint>, String> {
