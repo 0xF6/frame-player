@@ -314,7 +314,7 @@ export const SCHEMA = {
         each: 24,
         doc: 'A few short facts, `{ text, tone }` each, `tone` coloured by meaning (`ok`, `warn`, `error` for a good, middling and poor rating). At the start of the second line; in a large list (`size="l"`) a line of their own. What `corner` or `watched` already says is not repeated here.',
       },
-      progress: { type: 'number', min: 0, max: 1, doc: 'How much was watched, as a bar over the picture.' },
+      progress: { type: 'number', min: 0, max: 1, doc: 'How much was watched, as a line under the picture (in a list, under the words).' },
       watched: { type: 'bool', doc: 'A tick over the picture: seen to the end.' },
       disabled: { type: 'bool', doc: 'Cannot be opened.' },
     },

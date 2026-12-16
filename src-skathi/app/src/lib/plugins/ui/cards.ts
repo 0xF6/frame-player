@@ -12,8 +12,9 @@ export type Shape = (typeof SHAPES)[number];
 /// Between cards across, as on the home screen; and down, a caption between two rows of pictures.
 export const GAP = 16;
 export const ROW_GAP = 18;
-/// Under a picture: 6 of air, the title's line, the second line.
-export const CAPTION = 6 + 20 + 17;
+/// Under a picture: the progress line with its gaps (6 + 5 + 2, as the home's `StillBar`), the title's
+/// line, the second line.
+export const CAPTION = 6 + 5 + 2 + 20 + 17;
 
 const RATIO: Record<Shape, number> = { poster: 2 / 3, wide: 16 / 9, square: 1 };
 /// What a card would be given all the room.
@@ -61,7 +62,9 @@ const LARGE: Record<Shape, { width: number; height: number }> = {
 /** A row: the picture 72 high at its left, 8 around it; `large` (`size="l"`), the picture of `LARGE`. */
 export function listCells(room: number, shape: Shape, large = false): Cells {
   const picture = large ? LARGE[shape] : { width: Math.round(72 * RATIO[shape]), height: 72 };
-  const height = picture.height + 16;
+  // A large row's words (title 22, marks 2+18, subtitle 19, two lines of text 6+40) need 107: a picture lower
+  // than that (wide 90, square 96) would squeeze them onto the progress line at the row's foot.
+  const height = Math.max(picture.height, large ? 112 : 72) + 16;
   return { columns: 1, width: Math.max(0, Math.floor(room)), height, picture, stepX: room, stepY: height + 4 };
 }
 

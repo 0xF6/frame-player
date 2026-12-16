@@ -38,6 +38,11 @@
   const ownLine = $derived(row && large && marks.length > 0);
 </script>
 
+{#snippet bar()}
+  <span class="pcard-bar">
+    {#if done > 0 && !p.watched}<span class="pcard-bar-seg"><span style="width: {Math.max(2, done * 100)}%"></span></span>{/if}
+  </span>
+{/snippet}
 {#snippet facts()}{#each marks as mark, i (i)}<span class="pmark" style="color: {TONE[mark.tone]}">{mark.text}</span>{/each}{/snippet}
 
 <div
@@ -62,10 +67,11 @@
       {#if p.badge}<span class="pcard-badge">{p.badge}</span>{/if}
       {#if p.corner}<span class="pcard-corner" style="color: {toneOver(p.cornertone)}">{p.corner}</span>{/if}
       {#if p.watched}<span class="pcard-seen"><Glyph name="check" size={13} /></span>{/if}
-      {#if done > 0 && !p.watched}
-        <span class="pcard-bar"><span style="width: {Math.max(2, done * 100)}%"></span></span>
-      {/if}
     </span>
+    <!-- How far it was watched: a line under the picture, never over it, as the home screen's card has
+         it (`StillBar`). In a grid or a shelf its room stays when there is nothing to draw, so the
+         captions of a row stay level (`CAPTION`, cards.ts); in a list it runs under the words. -->
+    {#if !row}{@render bar()}{/if}
     <span class="pcard-text">
       <span class="pcard-title">{p.title ?? ''}</span>
       {#if ownLine}<span class="pcard-marks">{@render facts()}</span>{/if}
@@ -73,6 +79,7 @@
         <span class="pcard-sub">{#if !ownLine}{@render facts()}{/if}{p.subtitle ?? ''}</span>
       {/if}
       {#if row && p.text}<span class="pcard-more">{p.text}</span>{/if}
+      {#if row && done > 0 && !p.watched}{@render bar()}{/if}
     </span>
   </button>
 </div>
@@ -107,10 +114,11 @@
     box-shadow: 0 0 0 2px var(--line-hi);
   }
 
+  /* Under the progress line: 2px past its 5, which is drawn at 3. */
   .pcard-text {
     display: block;
     width: var(--w);
-    margin-top: 6px;
+    margin-top: 2px;
   }
 
   .pcard-title,
@@ -147,9 +155,8 @@
     line-height: 14px;
   }
 
-  /* One thing to a corner: the badge top left, `corner` top right, the tick bottom right, where a
-     progress bar would be and a film seen to the end has none. On a poster of 80 the three did not fit
-     two to the top. */
+  /* One thing to a corner: the badge top left, `corner` top right, the tick bottom right; a film seen
+     to the end has no progress line. On a poster of 80 the three did not fit two to the top. */
   .pcard-corner {
     position: absolute;
     right: 6px;
@@ -176,22 +183,54 @@
     color: #ffffff;
   }
 
-  /* As the home screen's: dark enough over any picture for every accent. */
+  /* 5px drawn at 3 and the whole 5 under the pointer, from its top edge, as the home's (`StillBar`). */
   .pcard-bar {
-    position: absolute;
-    left: 8px;
-    right: 8px;
-    bottom: 7px;
-    height: 3px;
-    overflow: hidden;
-    border-radius: 1px;
-    background: rgba(0, 0, 0, 0.8);
+    display: flex;
+    box-sizing: border-box;
+    width: var(--w);
+    height: 5px;
+    margin-top: 6px;
+    transform: scaleY(0.6);
+    transform-origin: top;
+    transition: transform 140ms ease;
+    pointer-events: none;
   }
 
-  .pcard-bar span {
+  .pcard-bar-seg {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--line-hi);
+  }
+
+  .pcard-bar-seg span {
     display: block;
     height: 100%;
-    background: var(--accent-rest);
+    border-radius: 2px;
+    background: var(--accent-hi);
+  }
+
+  .pcard-open:hover:not(:disabled) .pcard-bar,
+  .pcard-open:focus-visible .pcard-bar {
+    transform: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pcard-bar {
+      transition: none;
+    }
+  }
+
+  /* In a list: along the row's foot under the words, in the 8 below the picture, as the home's torrent
+     card has it. The words' column is as tall as the picture for it to stand on. */
+  .pcard.row .pcard-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -6px;
+    width: auto;
+    margin: 0;
   }
 
   /* A row: 8 around the picture, the words beside it. */
@@ -212,10 +251,20 @@
   }
 
   .pcard.row .pcard-text {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-self: stretch;
     flex: 1;
     width: auto;
     min-width: 0;
     margin: 0;
+  }
+
+  /* Never squeezed below their lines (Skathi shrinks a flex item past its content). */
+  .pcard.row .pcard-text > * {
+    flex-shrink: 0;
   }
 
   .pcard.row .pcard-title,
