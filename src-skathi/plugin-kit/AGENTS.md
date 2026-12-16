@@ -20,7 +20,8 @@ author is writing for that service under its terms; use `example.com` and its ki
 - `fp-plugin validate`, `build`, `dev` and `pack` are yours to run. `pack` prints the hash, `sha256:…`: report it as printed.
 - The plugin reaches only what its `plugin.json` names. Add a host or a permission only when the code needs it, and give
   each permission a reason a viewer understands; the viewer reads those words before agreeing.
-- Keep a lockfile when the plugin has dependencies: the catalog rebuilds the release from it, without install scripts.
+- Keep a `package-lock.json` when the plugin has dependencies: the catalog rebuilds the release from it with `npm ci`,
+  without install scripts, and another package manager's lockfile alone does not pass.
 
 ## Releases, the catalog and updates
 

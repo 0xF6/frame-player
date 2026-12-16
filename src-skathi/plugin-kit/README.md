@@ -187,7 +187,8 @@ Two things differ from a page:
 A release of a plugin is a tag in its repository and the package as an asset of that release, made by `fp-plugin pack`
 from the tagged commit and nothing else: the same sources give the same bytes, and that is what lets anyone check that
 the package is the source. `pack` prints the hash of the package's files, `sha256:<64 hex digits>`; the player shows the
-same hash on its consent sheet. Keep a lockfile beside `package.json` when the plugin has dependencies.
+same hash on its consent sheet. When the plugin has dependencies, keep a `package-lock.json` beside `package.json`: the catalog rebuilds a
+release with `npm ci` from that file, and a `bun.lock` or `pnpm-lock.yaml` alone does not pass its check.
 
 A viewer installs a package three ways:
 

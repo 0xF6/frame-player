@@ -77,7 +77,8 @@ player's runs for it. For each entry added or changed it
   files, and its `plugin.json` (id, version, API, hosts, permissions, and the name, description, author
   and glyph in every language of the package) with the entry; an update must be a later version;
 - clones the repository at `commit`, checks that `tag` points there and that `folder` is inside it, installs the dependencies
-  from the lockfile with no install scripts, rebuilds the package with the plugin kit and asks for the
+  from `package-lock.json` with `npm ci` and no install scripts (a plugin with dependencies and no
+  `package-lock.json` fails here; another package manager's lockfile is not read), rebuilds the package with the plugin kit and asks for the
   same hash;
 - writes one comment on the pull request: the permissions in the words the player will use, the hosts,
   and, for an update, what changed since the listed version with a link to the diff.
