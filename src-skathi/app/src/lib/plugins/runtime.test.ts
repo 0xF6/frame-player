@@ -119,7 +119,7 @@ const host: PluginHost = {
   installFetched: async (ticket, hash, choice) => {
     if (ticket !== issued) throw new Error('plugin-failure:{"kind":"gone"}');
     issued = null;
-    return host.install('', hash, choice);
+    return host.install('', hash, choice, '');
   },
   forgetFetched: async (ticket) => {
     if (ticket === issued) issued = null;

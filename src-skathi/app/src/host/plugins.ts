@@ -20,6 +20,8 @@ export interface PluginInspection {
   plugin: PluginInfo;
   /** What it would replace. */
   installed: PluginInfo | null;
+  /** That record as one value, handed back to `install`: the host refuses if it is another by then. */
+  incumbent: string;
 }
 export interface PluginCode {
   main: string;
@@ -83,8 +85,8 @@ export const listPlugins = (): Promise<PluginInfo[]> => (plugins ? ask('list', (
 /** A package looked at, for the consent sheet: nothing is installed. */
 export const inspectPlugin = (path: string): Promise<PluginInspection> => ask('inspect', (h) => h.inspect(path));
 /** Installs the package whose sheet the viewer confirmed (`hash`), with what its switches `give` and `refuse`. A new one is off. */
-export const installPlugin = (path: string, hash: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
-  ask('install', (h) => h.install(path, hash, give, refuse));
+export const installPlugin = (path: string, hash: string, incumbent: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
+  ask('install', (h) => h.install(path, hash, incumbent, give, refuse));
 /** A link's package, downloaded after the viewer's press and checked against the link's hash; nothing is installed. */
 export const fetchPluginLink = (url: string, hash: string): Promise<PluginFetched> => started('fetchLink', (h, job) => h.fetchLink(job, url, hash));
 /** The same for an entry of the signed catalog index: its address, size and hash are the index's. */

@@ -191,17 +191,18 @@ impl PluginsModule {
     }
 
     /// The package at `path` (a `.fpplugin` file or a folder), looked at and not installed:
-    /// `{plugin, installed}`.
+    /// `{plugin, installed, incumbent}`.
     #[task]
     pub fn inspect(&self, caller: skathi::Caller, path: String) -> Result<Value, String> {
         page_only(&caller)?.inspect(Path::new(&path)).map(value)
     }
 
-    /// Installs the package at `path` if it is still the one inspected (`hash`), with the sheet's
-    /// switches of optional permissions: those it `give`s and those it `refuse`s.
+    /// Installs the package at `path` if it is still the one inspected (`hash`) and the plugin it replaces
+    /// is still as the inspection showed it (`incumbent`), with the sheet's switches of optional
+    /// permissions: those it `give`s and those it `refuse`s.
     #[task]
-    pub fn install(&self, caller: skathi::Caller, path: String, hash: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
-        page_only(&caller)?.install(Path::new(&path), &hash, &choice(give, refuse)?).map(value)
+    pub fn install(&self, caller: skathi::Caller, path: String, hash: String, incumbent: String, give: Vec<String>, refuse: Vec<String>) -> Result<Value, String> {
+        page_only(&caller)?.install(Path::new(&path), &hash, &incumbent, &choice(give, refuse)?).map(value)
     }
 
     /// Downloads the package a link named, after the viewer's press: HTTPS to public addresses only, at

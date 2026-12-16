@@ -84,6 +84,9 @@ export interface PluginInspection {
   from?: string;
   /** What is installed under the same id. */
   installed: PluginRecord | null;
+  /** The host's value for that record, which a file's installation is held to (`install`); a download's
+   *  is held by the host with its ticket. */
+  incumbent?: string;
 }
 
 /** The code, given out only for a plugin that is on and approved. */

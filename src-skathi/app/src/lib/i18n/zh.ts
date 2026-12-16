@@ -1740,6 +1740,7 @@ export const zh = {
   'plugin.fail_catalog_mismatch': '下载的文件与插件库所列的不一致，因此未安装。',
   'plugin.fail_not_listed': '{app} 插件库中没有插件 {id}。',
   'plugin.fail_dev_folder': '插件 {id} 正从开发者文件夹运行，链接不会替换它。',
+  'plugin.fail_changed': '在您决定期间，已安装的插件 {id} 发生了变化，可能是在另一个正在运行的 {app} 中。未安装任何内容：请重新开始，查看它现在会替换什么。',
   'plugin.fail_older': '这是 {id} 的 {version} 版本，比已安装的 {installed} 版本更旧。如要退回此版本，请先移除插件。',
   'plugin.fail_unreachable': '无法连接到 {host}。请检查网络连接后重试。',
   'plugin.fail_refused': '{host} 未提供该插件（错误 {status}）。',

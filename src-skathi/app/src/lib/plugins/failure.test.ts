@@ -33,6 +33,12 @@ describe('a failure of the catalog or a download', () => {
     expect(sayPluginError(told({ kind: 'privateAddress', host: '192.168.0.10' }))).toBe(t('plugin.fail_private', { host: '192.168.0.10' }));
   });
 
+  it('says an installed plugin changed under its sheet, by its id', () => {
+    const changed = told({ kind: 'changed', id: 'org.example.shelf' });
+    expect(failureOf(changed)).toEqual({ kind: 'changed', id: 'org.example.shelf' });
+    expect(sayPluginError(changed)).toBe(t('plugin.fail_changed', { app: APP_NAME, id: 'org.example.shelf' }));
+  });
+
   it('says a whole download that ran out of time without a host', () => {
     expect(sayPluginError(told({ kind: 'slow', host: '' }))).toBe(t('plugin.fail_slow_download'));
     expect(sayPluginError(told({ kind: 'slow', host: 'plugins.example.com' }))).toBe(t('plugin.fail_slow', { host: 'plugins.example.com' }));

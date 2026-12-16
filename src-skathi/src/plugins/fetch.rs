@@ -223,6 +223,9 @@ struct Waiting {
     ticket: String,
     file: PathBuf,
     source: Source,
+    /// The record the sheet shows the package replacing ([`super::Inspection::incumbent`]): the installation
+    /// is refused if the record is another by the time the viewer says yes.
+    incumbent: String,
 }
 
 fn waiting() -> MutexGuard<'static, Option<Waiting>> {
@@ -402,7 +405,7 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
         return Err(Failure::new(Kind::DevFolder { id: id.clone() }, format!("the plugin {id} runs from a developer's folder: a link does not replace it")).into());
     }
     let source = if catalog { Source::Catalog { url: url.clone() } } else { Source::Link { url: url.clone() } };
-    *waiting() = Some(Waiting { ticket: ticket.clone(), file, source });
+    *waiting() = Some(Waiting { ticket: ticket.clone(), file, source, incumbent: inspection.incumbent });
     Ok(Fetched { ticket, plugin: inspection.plugin, installed: inspection.installed, catalog, url })
 }
 
@@ -434,11 +437,12 @@ fn beyond_listed(failure: Failure, listed: Option<u64>) -> Failure {
     }
 }
 
-/// Installs the download `ticket` names, if it is still the package of the sheet (`hash`), with that
-/// sheet's switches of optional permissions (`choice`) saved in the same change as the approval.
+/// Installs the download `ticket` names, if it is still the package of the sheet (`hash`) and the
+/// record it replaces is still the one the sheet showed, with that sheet's switches of optional
+/// permissions (`choice`) saved in the same change as the approval.
 pub fn install(store: &Store, ticket: &str, hash: &str, choice: &Choice) -> Result<Info, String> {
     let Some(found) = waiting().take_if(|w| w.ticket == ticket) else { return Err(Failure::new(Kind::Gone, "the download is gone: open the link again").into()) };
-    let done = store.install_fetched(&found.file, hash, choice, found.source);
+    let done = store.install_fetched(&found.file, hash, &found.incumbent, choice, found.source);
     let _ = std::fs::remove_file(&found.file);
     done
 }
@@ -654,7 +658,8 @@ mod tests {
         let file = super::super::tests::package_file(&dir, "staged.fpplugin", &super::super::tests::manifest("org.example.staged", "[]", false, "[]"), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
         let source = Source::Link { url: "https://plugins.example.com/staged.fpplugin".into() };
-        *waiting() = Some(Waiting { ticket: "t1".into(), file: file.clone(), source });
+        let incumbent = store.incumbent_now(&file);
+        *waiting() = Some(Waiting { ticket: "t1".into(), file: file.clone(), source, incumbent });
         let info = install(&store, "t1", &hash, &Choice::default()).unwrap();
         assert_eq!(info.id, "org.example.staged");
         assert!(!file.exists(), "the staged file goes with the installation");
@@ -672,7 +677,8 @@ mod tests {
         let file = super::super::tests::package_file(&dir, "choice.fpplugin", &super::super::tests::manifest(id, "[]", false, permissions), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
         let source = Source::Link { url: "https://plugins.example.com/choice.fpplugin".into() };
-        *waiting() = Some(Waiting { ticket: "t2".into(), file, source });
+        let incumbent = store.incumbent_now(&file);
+        *waiting() = Some(Waiting { ticket: "t2".into(), file, source, incumbent });
         let refuse = Choice { give: vec![], refuse: vec![super::super::Permission::Secrets] };
         let info = install(&store, "t2", &hash, &refuse).unwrap();
         let secrets = |info: &Info| info.permissions.iter().find(|p| p.ask.name == super::super::Permission::Secrets).map(|p| p.granted);
@@ -697,13 +703,13 @@ mod tests {
             super::super::tests::package_file(&dir, &format!("{version}.fpplugin"), &manifest, "1")
         };
         let later = at("2.0.0");
-        store.install(&later, &store.inspect(&later).unwrap().plugin.hash, &Choice::default()).unwrap();
+        store.install_now(&later, &store.inspect(&later).unwrap().plugin.hash, &Choice::default()).unwrap();
         let older = at("1.0.0");
         let kind = Kind::Older { id: id.into(), version: "1.0.0".into(), installed: "2.0.0".into() };
         // A file picked in Settings as much as a download: inspection and installation both.
         assert_eq!(store.inspect(&older).unwrap_err(), Failure::new(kind.clone(), "").wire());
         let hash = Package::read(&older).unwrap().hash();
-        assert_eq!(store.install(&older, &hash, &Choice::default()).unwrap_err(), Failure::new(kind, "").wire());
+        assert_eq!(store.install_now(&older, &hash, &Choice::default()).unwrap_err(), Failure::new(kind, "").wire());
     }
 
     #[test]

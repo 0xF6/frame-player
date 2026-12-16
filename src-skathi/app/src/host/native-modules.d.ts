@@ -476,10 +476,11 @@ declare module 'native:plugins' {
   }
   export function list(): Promise<Info[]>;
   /** The package at `path` (a `.fpplugin` file or a folder), looked at and not installed. */
-  export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null }>;
-  /** Installs the package at `path` if it is still the one inspected (`hash`); off when new. `give` and
+  export function inspect(path: string): Promise<{ plugin: Info; installed: Info | null; incumbent: string }>;
+  /** Installs the package at `path` if it is still the one inspected (`hash`) over the record the
+   *  inspection showed (`incumbent`: refused as `changed` if it is another now); off when new. `give` and
    *  `refuse`: the consent sheet's switches of optional permissions, saved with the approval. */
-  export function install(path: string, hash: string, give: Permission[], refuse: Permission[]): Promise<Info>;
+  export function install(path: string, hash: string, incumbent: string, give: Permission[], refuse: Permission[]): Promise<Info>;
   /** After the viewer's press on a link's question: the package at `url` (HTTPS, public addresses, at most 16 MiB), refused unless its files have `hash` (`sha256:<hex>`). Started: the `Fetched` comes as `done` for `job`. */
   export function fetchLink(job: number, url: string, hash: string): void;
   /** The same for an entry of the signed catalog index. */

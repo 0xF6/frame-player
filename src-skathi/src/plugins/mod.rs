@@ -123,6 +123,22 @@ pub struct Labels {
 pub struct Inspection {
     pub plugin: Info,
     pub installed: Option<Info>,
+    /// What the sheet shows of the plugin it would replace, as one value ([`incumbent_of`]): handed
+    /// back with the viewer's yes, and the installation refused if the record is another by then.
+    pub incumbent: String,
+}
+
+/// The record under a package's id as the consent sheet showed it, as one value: what an update carries
+/// over (the switch, the level, the optional permissions said yes to, the granted addresses and their
+/// certificates) and which files it was given to. Another player on the same data folder can change
+/// the record while the sheet is up, and an installation against the changed one would carry over
+/// grants the viewer was never shown. The secrets' names are left out: they are no grant, and a running
+/// plugin may keep a new one meanwhile.
+fn incumbent_of(record: Option<&Record>) -> String {
+    let Some(record) = record else { return "none".into() };
+    let shown = Record { secrets: Vec::new(), ..record.clone() };
+    let bytes = serde_json::to_vec(&shown).unwrap_or_default();
+    ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The code of a plugin that is on, for the page to run.
@@ -392,31 +408,33 @@ impl Store {
     pub fn inspect(&self, path: &Path) -> Result<Inspection, String> {
         let package = Package::read(path)?;
         let id = &package.manifest.id;
-        let installed = self.installed(id, &self.state()?)?;
+        let state = self.state()?;
+        let installed = self.installed(id, &state)?;
         not_older(installed.as_ref(), &package)?;
         // What is asked about is this package: whether the one installed was approved says nothing of it.
-        Ok(Inspection { plugin: info_of(&package, None), installed })
+        Ok(Inspection { plugin: info_of(&package, None), installed, incumbent: incumbent_of(state.plugins.get(id)) })
     }
 
     /// Installs the package at `path`, which must still be the one the viewer was shown (`hash`,
-    /// from [`Store::inspect`]). Installing is approving: the sheet they confirmed named its hosts
+    /// from [`Store::inspect`]), over the record the sheet showed (`incumbent`, from the same
+    /// inspection: [`failure::Kind::Changed`] if it is another now). Installing is approving: the sheet they confirmed named its hosts
     /// and its permissions. A new plugin is installed switched off; an update keeps the switch, the
     /// level, the store and the granted addresses; the sheet's switches of optional permissions
     /// (`choice`) are saved with the approval. It takes the place of one in developer mode.
-    pub fn install(&self, path: &Path, hash: &str, choice: &Choice) -> Result<Info, String> {
+    pub fn install(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice) -> Result<Info, String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        self.put(path, hash, choice, Source::File { name }, true)
+        self.put(path, hash, incumbent, choice, Source::File { name }, true)
     }
 
     /// Installs a package the player downloaded for a link or from the catalog ([`fetch`]), as
     /// [`Store::install`] does, with where it came from and the sheet's switches (`choice`) in the same
     /// change. Never over a plugin in developer mode: a link any web page can aim at does not replace
     /// the folder somebody is writing a plugin in.
-    pub fn install_fetched(&self, path: &Path, hash: &str, choice: &Choice, source: Source) -> Result<Info, String> {
-        self.put(path, hash, choice, source, false)
+    pub fn install_fetched(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice, source: Source) -> Result<Info, String> {
+        self.put(path, hash, incumbent, choice, source, false)
     }
 
-    fn put(&self, path: &Path, hash: &str, choice: &Choice, source: Source, over_dev: bool) -> Result<Info, String> {
+    fn put(&self, path: &Path, hash: &str, incumbent: &str, choice: &Choice, source: Source, over_dev: bool) -> Result<Info, String> {
         let package = Package::read(path)?;
         if package.hash() != hash {
             return Err("the package changed since it was looked at".into());
@@ -430,6 +448,11 @@ impl Store {
             if !over_dev && s.plugins.get(id).and_then(Record::dev).is_some() {
                 return Err(format!("the plugin {id} runs from a developer's folder: a link does not replace it"));
             }
+            // The sheet's yes was to replacing the record it showed, with what that record carried over.
+            if incumbent_of(s.plugins.get(id)) != incumbent {
+                let detail = format!("the installed {id} changed while its sheet was up: the viewer is asked again");
+                return Err(failure::Failure::new(failure::Kind::Changed { id: id.clone() }, detail).into());
+            }
             not_older(self.installed(id, s)?.as_ref(), &package)?;
             package.write_to(&dir)?;
             s.approve(&package.manifest, hash, choice);
@@ -439,6 +462,25 @@ impl Store {
             Ok(record.clone())
         })?;
         Ok(info_of(&package, Some(&record)))
+    }
+
+    /// The sheet's record for a test that is not about it: the one under the package's id now.
+    #[cfg(test)]
+    pub(crate) fn incumbent_now(&self, path: &Path) -> String {
+        let id = Package::read(path).map(|p| p.manifest.id).unwrap_or_default();
+        self.state().map(|s| incumbent_of(s.plugins.get(&id))).unwrap_or_default()
+    }
+
+    /// [`Store::install`] over the record as it is now, for a test that is not about the sheet's record.
+    #[cfg(test)]
+    pub(crate) fn install_now(&self, path: &Path, hash: &str, choice: &Choice) -> Result<Info, String> {
+        self.install(path, hash, &self.incumbent_now(path), choice)
+    }
+
+    /// [`Store::install_fetched`] the same way.
+    #[cfg(test)]
+    pub(crate) fn install_fetched_now(&self, path: &Path, hash: &str, choice: &Choice, source: Source) -> Result<Info, String> {
+        self.install_fetched(path, hash, &self.incumbent_now(path), choice, source)
     }
 
     /// Runs a plugin from its author's folder, switched on. Called again for the same folder it
@@ -869,7 +911,7 @@ mod tests {
         let hosts = if permissions.contains("\"net\"") { r#"["api.example.com"]"# } else { "[]" };
         let file = package_file(dir, &format!("{id}.fpplugin"), &manifest(id, hosts, user_hosts, permissions), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         hash
     }
@@ -929,8 +971,8 @@ mod tests {
         let ru = &seen.plugin.labels["ru"];
         assert_eq!((ru.name.as_deref(), ru.sections["library"].as_str(), ru.reasons["why.storage"].as_str()), (Some("Polka"), "Biblioteka", "Dlya polki"));
 
-        assert!(store.install(&file, "not the hash", &Choice::default()).is_err());
-        let info = store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap();
+        assert!(store.install_now(&file, "not the hash", &Choice::default()).is_err());
+        let info = store.install_now(&file, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.approved && !info.enabled);
         assert_eq!(info.source, Some(Source::File { name: "a.fpplugin".into() }));
         assert_eq!(info.fetch, ["https://api.example.com/*"]);
@@ -958,11 +1000,11 @@ mod tests {
         let id = "org.example.older";
         let at = |name: &str, version: &str| package_file(&dir, name, &manifest(id, "[]", false, "[]").replace("1.0.0", version), "1");
         let first = at("a.fpplugin", "1.0.0-beta.10+z");
-        store.install(&first, &store.inspect(&first).unwrap().plugin.hash, &Choice::default()).unwrap();
+        store.install_now(&first, &store.inspect(&first).unwrap().plugin.hash, &Choice::default()).unwrap();
         assert!(store.inspect(&at("b.fpplugin", "1.0.0-beta.9")).is_err(), "beta.9 comes before beta.10");
         let same = at("c.fpplugin", "1.0.0-beta.10+a");
         let hash = store.inspect(&same).expect("the same precedence is not older").plugin.hash;
-        store.install(&same, &hash, &Choice::default()).unwrap();
+        store.install_now(&same, &hash, &Choice::default()).unwrap();
         assert!(store.inspect(&at("d.fpplugin", "1.0.0")).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1030,9 +1072,9 @@ mod tests {
         // An update's sheet likewise, in the one call that approves it.
         let v2 = package_file(&dir, "v2.fpplugin", &manifest(id, "[]", false, permissions), "3");
         let seen = store.inspect(&v2).unwrap().plugin.hash;
-        let info = store.install(&v2, &seen, &Choice { give: vec![Permission::Secrets], refuse: vec![] }).unwrap();
+        let info = store.install_now(&v2, &seen, &Choice { give: vec![Permission::Secrets], refuse: vec![] }).unwrap();
         assert!(info.permissions.iter().all(|p| p.granted));
-        let info = store.install(&v2, &seen, &refuse).unwrap();
+        let info = store.install_now(&v2, &seen, &refuse).unwrap();
         assert!(info.enabled && !info.permissions.iter().all(|p| p.granted));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1098,7 +1140,7 @@ mod tests {
         let seen = store.inspect(&v2).unwrap();
         assert_eq!(seen.installed.as_ref().unwrap().hash, h1);
         assert_eq!(seen.plugin.hosts.len(), 2);
-        let info = store.install(&v2, &seen.plugin.hash, &Choice::default()).unwrap();
+        let info = store.install_now(&v2, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.enabled && info.approved);
         assert_eq!(info.level, Level::Process);
         assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8420/*"]);
@@ -1109,29 +1151,61 @@ mod tests {
     }
 
     #[test]
+    fn an_update_carries_over_only_the_record_its_sheet_showed() {
+        let (store, dir) = store("incumbent");
+        let id = "org.example.incumbent";
+        running(&store, &dir, id, true, ALL);
+        let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
+        let seen = store.inspect(&v2).unwrap();
+        assert!(seen.installed.as_ref().unwrap().origins.is_empty(), "the sheet shows no granted address");
+        // Another player on the same data folder grants an address while this player's sheet is up.
+        let other = store.clone();
+        other.grant_origin(id, "http://192.168.1.20:8420/", &[]).unwrap();
+        let changed = store.install(&v2, &seen.plugin.hash, &seen.incumbent, &Choice::default()).unwrap_err();
+        assert_eq!(changed, failure::Failure::new(failure::Kind::Changed { id: id.into() }, "").wire());
+        assert_eq!(store.source(id).unwrap().main, "1", "nothing installed");
+        // Asked again, the sheet shows the grant, and the yes to it installs.
+        let again = store.inspect(&v2).unwrap();
+        assert_eq!(again.installed.as_ref().unwrap().origins, ["http://192.168.1.20:8420"]);
+        let info = store.install(&v2, &again.plugin.hash, &again.incumbent, &Choice::default()).unwrap();
+        assert_eq!(info.origins, ["http://192.168.1.20:8420"]);
+
+        // A plugin new to the sheet that another player installs meanwhile is an update the sheet never showed.
+        let fresh = "org.example.incumbent.fresh";
+        let mine = package_file(&dir, "fresh-2.fpplugin", &manifest(fresh, r#"["api.example.com"]"#, false, ALL), "2");
+        let seen = store.inspect(&mine).unwrap();
+        assert!(seen.installed.is_none());
+        running(&other, &dir, fresh, false, ALL);
+        let source = Source::Catalog { url: "https://plugins.example.com/fresh.fpplugin".into() };
+        let changed = store.install_fetched(&mine, &seen.plugin.hash, &seen.incumbent, &Choice::default(), source).unwrap_err();
+        assert_eq!(changed, failure::Failure::new(failure::Kind::Changed { id: fresh.into() }, "").wire());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_older_version_is_installed_over_a_later_one_by_no_way_in() {
         let (store, dir) = store("older");
         let id = "org.example.older";
         let at = |version: &str, script: &str| package_file(&dir, &format!("{version}.fpplugin"), &manifest(id, "[]", false, "[]").replace("1.0.0", version), script);
         let v2 = at("2.0.0", "2");
-        store.install(&v2, &store.inspect(&v2).unwrap().plugin.hash, &Choice::default()).unwrap();
+        store.install_now(&v2, &store.inspect(&v2).unwrap().plugin.hash, &Choice::default()).unwrap();
         let v1 = at("1.9.9", "1");
         let hash = Package::read(&v1).unwrap().hash();
         assert!(store.inspect(&v1).unwrap_err().contains("older"), "refused before the viewer is asked");
-        assert!(store.install(&v1, &hash, &Choice::default()).unwrap_err().contains("older"));
+        assert!(store.install_now(&v1, &hash, &Choice::default()).unwrap_err().contains("older"));
         let link = Source::Link { url: "https://plugins.example.com/a.fpplugin".into() };
-        assert!(store.install_fetched(&v1, &hash, &Choice::default(), link.clone()).unwrap_err().contains("older"));
+        assert!(store.install_fetched_now(&v1, &hash, &Choice::default(), link.clone()).unwrap_err().contains("older"));
         assert_eq!(store.source(id).map(|c| c.main).ok(), None, "off, and still 2.0.0's files");
         assert_eq!(store.list().unwrap()[0].version, "2.0.0");
         // The same version again, and a later one, are not going back.
         let same = at("2.0.0", "2b");
-        store.install(&same, &Package::read(&same).unwrap().hash(), &Choice::default()).unwrap();
+        store.install_now(&same, &Package::read(&same).unwrap().hash(), &Choice::default()).unwrap();
         let v3 = at("2.1.0", "3");
-        let info = store.install_fetched(&v3, &Package::read(&v3).unwrap().hash(), &Choice::default(), link.clone()).unwrap();
+        let info = store.install_fetched_now(&v3, &Package::read(&v3).unwrap().hash(), &Choice::default(), link.clone()).unwrap();
         assert_eq!(info.source, Some(link));
         // Removed first, the older one goes in.
         store.remove(id).unwrap();
-        store.install(&v1, &hash, &Choice::default()).unwrap();
+        store.install_now(&v1, &hash, &Choice::default()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1146,7 +1220,7 @@ mod tests {
         store.dev_folder(&folder).unwrap();
         let file = package_file(&dir, "a.fpplugin", &manifest(id, "[]", false, "[]"), "2");
         let hash = Package::read(&file).unwrap().hash();
-        let error = store.install_fetched(&file, &hash, &Choice::default(), Source::Catalog { url: "https://plugins.example.com/a.fpplugin".into() }).unwrap_err();
+        let error = store.install_fetched_now(&file, &hash, &Choice::default(), Source::Catalog { url: "https://plugins.example.com/a.fpplugin".into() }).unwrap_err();
         assert!(error.contains("developer"), "{error}");
         assert!(store.state().unwrap().plugins[id].dev().is_some());
         let _ = std::fs::remove_dir_all(dir);
@@ -1253,7 +1327,7 @@ mod tests {
 
         saves_fail(&store, true);
         let before = store.list().unwrap();
-        assert!(store.install(&v2, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&v2, &hash, &Choice::default()).is_err());
         assert_eq!((store.list().unwrap(), store.source(id).unwrap().main.as_str(), asides(&store)), (before.clone(), "1", 0));
         assert!(store.remove(id).is_err());
         assert_eq!((store.list().unwrap(), asides(&store)), (before, 0));
@@ -1261,7 +1335,7 @@ mod tests {
         assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
 
         saves_fail(&store, false);
-        store.install(&v2, &hash, &Choice::default()).unwrap();
+        store.install_now(&v2, &hash, &Choice::default()).unwrap();
         assert_eq!((store.source(id).unwrap().main.as_str(), asides(&store)), ("2", 0));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1317,7 +1391,7 @@ mod tests {
         saves_fail(&store, true);
         assert!(store.remove(id).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
-        assert!(store.install(&file, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
         saves_fail(&store, false);
         // Ended in a removal, and in an installation over it.
@@ -1342,14 +1416,14 @@ mod tests {
         let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
         saves_fail(&store, true);
-        assert!(store.install(&file, &hash, &Choice::default()).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).is_err());
         assert!(!place.exists() && asides(&store) == 0);
         saves_fail(&store, false);
         // Ended before the state was saved.
         Package::read(&file).unwrap().write_to(&place).unwrap();
         store.tidy();
         assert!(store.list().unwrap().is_empty() && !place.exists() && asides(&store) == 0);
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         assert!(store.list().unwrap()[0].approved && asides(&store) == 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1382,20 +1456,20 @@ mod tests {
         let drops = store.drop_partition;
         store.drop_partition = |_| Err("held".into());
         // One that is here keeps its own.
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty() && store.state().unwrap().leaving.contains_key(id));
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         by_hand(&store, id, "1");
         assert!(store.set_enabled(id, true, &store.list().unwrap()[0].hash, &Choice::default()).unwrap_err().contains("held"));
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         // Nor where nothing says whose the partition was.
         std::fs::remove_file(store.state_file()).unwrap();
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         assert!(store.list().unwrap().is_empty());
 
         store.drop_partition = drops;
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1429,7 +1503,7 @@ mod tests {
         // A developer's: its files are elsewhere, and only its values are left here.
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         std::fs::remove_file(store.state_file()).unwrap();
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.install_now(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -1443,7 +1517,7 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         std::fs::write(store.state_file(), "{ not json").unwrap();
         assert!(store.root.join(id).exists());
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.install_now(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
         store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -1458,11 +1532,11 @@ mod tests {
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
         let hash = store.inspect(&v2).unwrap().plugin.hash;
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
-        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install(&v2, &hash, &Choice::default()).is_err());
+        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install_now(&v2, &hash, &Choice::default()).is_err());
         assert!(store.list().unwrap()[0].error.is_some(), "listed, to be removed");
         store.remove(id).unwrap();
         assert!(store.inspect(&v2).unwrap().installed.is_none());
-        let info = store.install(&v2, &hash, &Choice::default()).unwrap();
+        let info = store.install_now(&v2, &hash, &Choice::default()).unwrap();
         assert!(!info.enabled && info.origins.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1478,10 +1552,10 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
         assert_eq!(store.state().unwrap().leaving[id], ["token"]);
         let file = dir.join(format!("{id}.fpplugin"));
-        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
+        assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
         // The system's store gives way.
         crate::credentials::set(&secret_store(id), "token", "s3").unwrap();
-        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         assert!(store.state().unwrap().leaving.is_empty() && !store.data.join(id).exists());
         assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
@@ -1577,7 +1651,7 @@ mod tests {
         let file = package_file(&dir, "a.fpplugin", &text, "1");
         let seen = store.inspect(&file).unwrap();
         assert_eq!(seen.plugin.api, 2);
-        assert!(store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap_err().contains("API 2"));
+        assert!(store.install_now(&file, &seen.plugin.hash, &Choice::default()).unwrap_err().contains("API 2"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

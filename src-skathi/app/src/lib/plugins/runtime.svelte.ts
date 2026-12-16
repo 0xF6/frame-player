@@ -149,8 +149,11 @@ function readInspection(raw: unknown): PluginInspection {
     locales: asLocales(r?.locales),
     hash: typeof r?.hash === 'string' ? r.hash : '',
     ...(typeof r?.from === 'string' && r.from ? { from: r.from } : {}),
-    // The list's own copy, not the package's word about what is installed.
-    installed: pluginById(manifest.id) ?? null,
+    // The host's record from the same reading as `incumbent`, which the installation is held to: the sheet
+    // shows exactly what a yes carries over. The list's own copy where the host sent none, never the
+    // package's word about what is installed.
+    installed: r && 'installed' in r ? (r.installed ?? null) : (pluginById(manifest.id) ?? null),
+    ...(typeof r?.incumbent === 'string' ? { incumbent: r.incumbent } : {}),
   };
 }
 
@@ -391,7 +394,11 @@ interface Offered {
 
 /** The package looked at, the viewer asked, then installed. One that was on stays on, with its new files. */
 export function installPlugin(path: string): Promise<Installed> {
-  return installOffered(async (host) => ({ inspection: readInspection(await host.inspect(path)), install: (hash, choice) => host.install(path, hash, choice) }));
+  return installOffered(async (host) => {
+    const inspection = readInspection(await host.inspect(path));
+    // Over the record the sheet shows: another player on the same data folder may change it meanwhile.
+    return { inspection, install: (hash, choice) => host.install(path, hash, choice, inspection.incumbent ?? '') };
+  });
 }
 
 /** How an installation the viewer was asked about ended. */

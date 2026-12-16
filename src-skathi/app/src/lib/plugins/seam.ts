@@ -21,8 +21,9 @@ export interface FilmCookies {
 export interface PluginHost {
   list(): Promise<unknown[]>;
   inspect(path: string): Promise<unknown>;
-  /** `choice`: the consent sheet's switches of optional permissions, saved with the approval. */
-  install(path: string, hash: string, choice: Choice): Promise<unknown>;
+  /** `choice`: the consent sheet's switches of optional permissions, saved with the approval; `incumbent`:
+   *  the inspection's value for what it replaces, which the host holds the installation to. */
+  install(path: string, hash: string, choice: Choice, incumbent: string): Promise<unknown>;
   /** On approves the files `hash` names with the sheet's switches (`choice`) in the same change; off ignores them. */
   setEnabled(id: string, on: boolean, hash: string, choice: Choice): Promise<unknown>;
   remove(id: string): Promise<void>;

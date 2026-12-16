@@ -30,15 +30,15 @@ export function connect(): void {
     host: {
       list: async () => (await listPlugins()).map(recordOf),
       inspect: async (path) => {
-        const { plugin, installed } = await inspectPlugin(path);
+        const { plugin, installed, incumbent } = await inspectPlugin(path);
         const { manifest, locales, hash } = recordOf(plugin);
         if (plugin.error) throw plugin.error;
         // A package that is not installed has no source of its own yet: it is the file being looked at.
-        return { manifest, locales, hash, from: path.split(/[/\\]/).at(-1), installed: installed && recordOf(installed) };
+        return { manifest, locales, hash, from: path.split(/[/\\]/).at(-1), installed: installed && recordOf(installed), incumbent };
       },
-      install: async (path, hash, choice) => {
+      install: async (path, hash, choice, incumbent) => {
         const { give, refuse } = choiceLists(choice);
-        return recordOf(await installPlugin(path, hash, give, refuse));
+        return recordOf(await installPlugin(path, hash, incumbent, give, refuse));
       },
       setEnabled: async (id, on, hash, choice) => {
         const { give, refuse } = choiceLists(choice);

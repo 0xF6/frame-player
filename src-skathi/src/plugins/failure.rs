@@ -52,6 +52,9 @@ pub enum Kind {
     DevFolder { id: String },
     /// The package is an older version than the one installed, which no way in replaces.
     Older { id: String, version: String, installed: String },
+    /// The plugin the sheet said would be replaced changed while it was up (another player on the same
+    /// data folder installed, removed or changed it): the viewer is asked again, about what is there now.
+    Changed { id: String },
 }
 
 /// A failure: its kind for the page, its detail for the log.
