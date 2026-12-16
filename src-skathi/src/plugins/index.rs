@@ -219,10 +219,18 @@ pub async fn current() -> Result<Index, Failure> {
     // One at a time from the floor's reading to the cache: two reads that overlap would otherwise each
     // check against the same floor, and the older could write its sequence and its index over the newer's.
     static TAKING: Mutex<()> = Mutex::new(());
-    let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
-    let index = take(&seen_file(), &bytes, &String::from_utf8_lossy(&sig), &keys()?)?;
-    *cached() = Some((Instant::now(), index.clone()));
-    Ok(index)
+    let (sig, keys, file) = (String::from_utf8_lossy(&sig).into_owned(), keys()?, seen_file());
+    // Off the runtime: the wait for another player's lock is a blocking one, and a caller's deadline
+    // (`card`'s) must be able to give up on it rather than stand behind it. A wait given up on ends by
+    // itself within `FLOOR_WAIT`, and what it then writes is a verified index's.
+    tokio::task::spawn_blocking(move || {
+        let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let index = take(&file, &bytes, &sig, &keys)?;
+        *cached() = Some((Instant::now(), index.clone()));
+        Ok(index)
+    })
+    .await
+    .map_err(|e| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's sequence: {e}")))?
 }
 
 /// Reads the index against the floor kept in `file` and raises the floor to it, under a lock of the
