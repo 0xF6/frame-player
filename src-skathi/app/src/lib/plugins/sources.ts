@@ -326,7 +326,7 @@ export function filmToRead(ref: string): Promise<FilmToRead | null> {
 
 /** How an opening by reference ended: handed to mpv, given way to a newer open, or refused and said on screen. */
 export type RefOpened = 'opened' | 'overtaken' | 'failed';
-type Opener = (ref: string, run?: Attempt) => Promise<RefOpened>;
+type Opener = (ref: string, run?: Attempt, press?: boolean) => Promise<RefOpened>;
 
 let opener: Opener | null = null;
 
@@ -337,10 +337,11 @@ export function setPluginOpener(open: Opener): void {
 
 /**
  * Plays the film a card's reference names, by asking its plugin, which must be on and may refuse. `run`: an
- * open already begun for it (undo's), which the plugin's film then belongs to.
+ * open already begun for it (undo's), which the plugin's film then belongs to. `press`: the viewer pressed for
+ * it (a card); the queue's openings, which its countdown makes too, are not a press and give the plugin none.
  */
-export function openPluginRef(ref: string, run?: Attempt): Promise<RefOpened> {
-  return opener ? opener(ref, run) : Promise.resolve('failed');
+export function openPluginRef(ref: string, run?: Attempt, press = true): Promise<RefOpened> {
+  return opener ? opener(ref, run, press) : Promise.resolve('failed');
 }
 
 // ---- Which plugins are on: asked by the history, which cannot import the list itself ----

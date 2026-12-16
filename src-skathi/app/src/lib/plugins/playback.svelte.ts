@@ -348,9 +348,11 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
   const id = plugin.manifest.id;
   const name = pluginName(plugin, locale());
   const request = readOpen(args, accessOf(plugin), name);
-  if (!allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
   const film = { plugin: id, source: request.source, key: request.key };
-  const run = asked.get(pluginRef(film)) ?? ownOpen(id);
+  // The film asked for by a card or the queue, while it is asked: opened on that account, press or no press.
+  const begun = asked.get(pluginRef(film));
+  if (!begun && !allowed(id)) throw new Error('player.open: a film is opened by the viewer’s press, not by the plugin itself');
+  const run = begun ?? ownOpen(id);
   const still = () => {
     if (run.stale) throw new Error('player.open: the viewer opened something else');
   };
@@ -429,7 +431,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
  * The press on the card is the viewer's gesture. A plugin that is off is not started for it: the card
  * says to switch it on.
  */
-async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
+async function openFilm(ref: string, begun?: Attempt, press = true): Promise<RefOpened> {
   const film = parsePluginRef(ref);
   const plugin = film ? pluginById(film.plugin) : undefined;
   if (!film || !plugin) {
@@ -443,7 +445,7 @@ async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
   }
   if (begun?.stale) return 'overtaken';
   const run = begun ?? beginOpen();
-  noteGesture(film.plugin);
+  if (press) noteGesture(film.plugin);
   asked.set(ref, run);
   // Said before it starts: the plugin asks its server before anything reaches mpv.
   opening.busy = true;
@@ -453,7 +455,7 @@ async function openFilm(ref: string, begun?: Attempt): Promise<RefOpened> {
     if (run.stale) return 'overtaken';
     const own = ownRecordOf(ref);
     // The start of it took its time: the press still counts from where the plugin hears of it.
-    noteGesture(film.plugin);
+    if (press) noteGesture(film.plugin);
     const answered = await session.call('fpOpen', [
       {
         key: film.key,

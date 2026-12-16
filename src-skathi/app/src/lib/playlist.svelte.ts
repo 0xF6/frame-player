@@ -267,7 +267,8 @@ export async function playEntry(entry: PlaylistEntry): Promise<boolean> {
   // A plugin's episode is queued by its reference, never by an address that may have expired: its plugin is asked
   // for the film now (`openPluginRef`), and the queue is built again around what it answers (`queuePluginFilms`).
   if (isPluginRef(entry.path)) {
-    if ((await openPluginRef(entry.path)) !== 'opened') return false;
+    // Not a press: the end-of-file countdown plays the next one too, and a press is what lets a plugin open a page.
+    if ((await openPluginRef(entry.path, undefined, false)) !== 'opened') return false;
     await setProperty('pause', false).catch(() => {});
     return true;
   }
