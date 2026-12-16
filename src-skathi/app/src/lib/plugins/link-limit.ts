@@ -33,4 +33,13 @@ export class LinkLimit {
     this.open = false;
     if (declined) this.quietUntil = this.now() + QUIET_MS;
   }
+
+  /**
+   * The link put no question and waits to be offered again (a file is being picked): its place is given
+   * back, so its own retry is the attempt that counts, once.
+   */
+  deferred(): void {
+    if (this.open) this.asked.pop();
+    this.open = false;
+  }
 }

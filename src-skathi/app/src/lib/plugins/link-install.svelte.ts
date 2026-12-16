@@ -56,6 +56,7 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
   if (!plugins.available || plugins.ask || plugins.busy || plugins.picking || linkInstall.fetching !== null || linkInstall.reading || linkInstall.linking) return;
   if (!limit.take()) return;
   let declined = true;
+  let deferred = false;
   linkInstall.linking = true;
   try {
     let card: PluginCard | null = null;
@@ -69,16 +70,18 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
       } finally {
         linkInstall.reading = false;
       }
+      // A file picked from detached Settings while the card was read (its window has no backdrop): the
+      // picked file's sheet comes first, and the link is offered again when it is installed, whether its
+      // card came or failed: a notice up now would take the sheet's place as a question would. The retry
+      // is the attempt that counts against the limit, not this one as well (`deferred`).
+      if (plugins.picking) {
+        deferred = true;
+        invite.plugin ??= link;
+        return;
+      }
       if (failure !== null) {
         declined = false;
         await tellAboutLink(failure);
-        return;
-      }
-      // A file picked from detached Settings while the card was read (its window has no backdrop): the
-      // picked file's sheet comes first, and the link is offered again when it is installed.
-      if (plugins.picking) {
-        declined = false;
-        invite.plugin ??= link;
         return;
       }
     }
@@ -96,7 +99,8 @@ export async function offerPluginLink(link: PluginLink): Promise<void> {
   } finally {
     linkInstall.fetching = null;
     linkInstall.linking = false;
-    limit.done(declined);
+    if (deferred) limit.deferred();
+    else limit.done(declined);
   }
 }
 

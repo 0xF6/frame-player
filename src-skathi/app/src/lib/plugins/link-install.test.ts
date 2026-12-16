@@ -33,7 +33,7 @@ vi.mock('./runtime.svelte', () => ({
 
 const { linkInstall, offerPluginLink, takePluginFile, takePluginLink } = await import('./link-install.svelte');
 const { invite } = await import('$lib/sync/link.svelte');
-const { catalogCardOf } = await import('./runtime.svelte');
+const { catalogCardOf, tellAboutLink } = await import('./runtime.svelte');
 
 describe('a package file and a link', () => {
   beforeEach(() => {
@@ -97,6 +97,61 @@ describe('a package file and a link', () => {
     vi.mocked(catalogCardOf).mockResolvedValue({} as never);
     takePluginLink();
     expect(invite.plugin).toBeNull();
+    await vi.waitFor(() => expect(state.plugins.ask).not.toBeNull());
+    state.answer?.(false);
+    vi.useRealTimers();
+  });
+
+  it('a catalog link whose card fails while a file is picked says so only after that file', async () => {
+    vi.useFakeTimers({ now: Date.now() + 240_000, toFake: ['Date'] });
+    vi.mocked(tellAboutLink).mockClear();
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(catalogCardOf).mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+    const link = { kind: 'catalog' as const, id: 'org.example.shelf' };
+    const offered = offerPluginLink(link);
+    await Promise.resolve();
+    state.plugins.picking = true;
+    fail(new Error('The catalog is not available'));
+    await offered;
+    // Nothing is put up over the picked file's sheet: the notice waits with the link.
+    expect(tellAboutLink).not.toHaveBeenCalled();
+    expect(state.plugins.ask).toBeNull();
+    expect(invite.plugin).toBe(link);
+    state.plugins.picking = false;
+    vi.mocked(catalogCardOf).mockRejectedValue(new Error('The catalog is not available'));
+    takePluginLink();
+    expect(invite.plugin).toBeNull();
+    await vi.waitFor(() => expect(tellAboutLink).toHaveBeenCalledWith('The catalog is not available'));
+    vi.useRealTimers();
+  });
+
+  it('a link put off for a picked file is not refused as one too many when it comes back', async () => {
+    let now = Date.now() + 360_000;
+    vi.useFakeTimers({ now, toFake: ['Date'] });
+    vi.mocked(catalogCardOf).mockResolvedValue({} as never);
+    const link = { kind: 'catalog' as const, id: 'org.example.shelf' };
+    // Two links answered in this minute.
+    for (let i = 0; i < 2; i++) {
+      const offered = offerPluginLink(link);
+      await vi.waitFor(() => expect(state.plugins.ask).not.toBeNull());
+      state.answer?.(true);
+      await offered;
+      vi.setSystemTime((now += 1000));
+    }
+    // The third waits for a file being picked.
+    let card: (c: object) => void = () => {};
+    vi.mocked(catalogCardOf).mockImplementation(() => new Promise((resolve) => (card = resolve as (c: object) => void)));
+    const third = offerPluginLink(link);
+    await Promise.resolve();
+    state.plugins.picking = true;
+    card({});
+    await third;
+    expect(invite.plugin).toBe(link);
+    state.plugins.picking = false;
+    vi.mocked(catalogCardOf).mockResolvedValue({} as never);
+    takePluginLink();
+    expect(invite.plugin).toBeNull();
+    // Its retry is asked, though it is the third in the minute.
     await vi.waitFor(() => expect(state.plugins.ask).not.toBeNull());
     state.answer?.(false);
     vi.useRealTimers();
