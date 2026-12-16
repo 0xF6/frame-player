@@ -46,7 +46,7 @@ use serde::Serialize;
 use manifest::{valid_id, Ask, Manifest, Permission, Section};
 use package::{Package, Texts};
 pub use state::Choice;
-use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
+use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Leaving, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
 use values::Values;
 
 const MAX_SECRET: usize = 2 * 1024;
@@ -219,6 +219,12 @@ struct Turn {
     _held: MutexGuard<'static, ()>,
 }
 
+/// A cleaning begun ([`Store::begin_cleaning`]): the removal it is of, and how dropping the partition went.
+struct Cleaning {
+    leaving: Leaving,
+    partition: Result<(), String>,
+}
+
 /// One writer of plugins' secrets at a time, so that what a removal deletes is all there is and is not
 /// a later plugin's. Taken before [`LOCK`], never while it is held.
 fn secrets_turn() -> MutexGuard<'static, ()> {
@@ -337,29 +343,54 @@ impl Store {
     /// Deletes what a removed plugin kept. Nothing to do for an id nobody was removed under.
     fn clean(&self, id: &str) -> Result<(), String> {
         let _turn = secrets_turn();
-        let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
-        // What goes by the id goes while the state, read in the same turn, still names the removal: no
-        // plugin is installed under an id that is `leaving`, so nothing deleted here is a later one's,
-        // whichever player cleans and however late (another may have finished this removal already).
-        let (secrets, partition) = {
-            let _turn = self.turn()?;
-            let Some(secrets) = State::load(&self.state_file())?.leaving.remove(id) else { return Ok(()) };
-            let partition = (self.drop_partition)(id);
-            // The package as well, where it could not be deleted at once: without the id in
-            // `leaving` it would be one to put back.
-            for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
-                std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
-            }
-            disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
-            disk::sweep(&self.data);
-            (secrets, partition)
-        };
-        for key in secrets {
-            crate::credentials::delete(&secret_store(id), &key).map_err(failed)?;
+        match self.begin_cleaning(id)? {
+            Some(cleaning) => self.finish_cleaning(id, cleaning),
+            None => Ok(()),
         }
-        partition.map_err(failed)?;
+    }
+
+    /// The part of a cleaning that goes by the id, inside one turn: the removal the state names now
+    /// (its generation is the cleaner's from here on), its partition, its package, its data. No plugin
+    /// is installed under an id that is `leaving`, so nothing deleted here is a later one's, whichever
+    /// player cleans and however late (another may have finished this removal already).
+    fn begin_cleaning(&self, id: &str) -> Result<Option<Cleaning>, String> {
+        let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
+        let _turn = self.turn()?;
+        let Some(leaving) = State::load(&self.state_file())?.leaving.remove(id) else { return Ok(None) };
+        let partition = (self.drop_partition)(id);
+        // The package as well, where it could not be deleted at once: without the id in
+        // `leaving` it would be one to put back.
+        for (_, aside) in disk::asides(&self.root).into_iter().filter(|(of, _)| of == id) {
+            std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
+        }
+        disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
+        disk::sweep(&self.data);
+        Ok(Some(Cleaning { leaving, partition }))
+    }
+
+    /// The keychain's part, outside the turn (it can wait on the system's prompt), and the record. Each
+    /// secret is deleted only while the state, read in a turn just before, still names the very removal
+    /// the cleaning began on, and the record goes only if it still does: a cleaner that stalled and
+    /// comes back after another player finished this removal, installed under the id and removed that
+    /// plugin too, leaves the later removal's record, and its secrets, to the later removal's cleaner.
+    fn finish_cleaning(&self, id: &str, cleaning: Cleaning) -> Result<(), String> {
+        let failed = |e: String| format!("what the removed plugin {id} kept is not deleted yet: {e}");
+        let generation = cleaning.leaving.generation;
+        let ours = |state: &State| state.leaving.get(id).is_some_and(|l| l.generation == generation);
+        for key in &cleaning.leaving.secrets {
+            {
+                let _turn = self.turn()?;
+                if !ours(&State::load(&self.state_file())?) {
+                    return Ok(());
+                }
+            }
+            crate::credentials::delete(&secret_store(id), key).map_err(failed)?;
+        }
+        cleaning.partition.map_err(failed)?;
         self.change(|s| {
-            s.leaving.remove(id);
+            if ours(s) {
+                s.leaving.remove(id);
+            }
             Ok(())
         })
     }
@@ -630,8 +661,12 @@ impl Store {
         self.change(|s| {
             nothing_left(s, id)?;
             disk::set_aside(&dir).map_err(|e| format!("removing the plugin: {e}"))?;
-            let secrets = s.plugins.remove(id).map(|r| r.secrets).unwrap_or_default();
-            s.leaving.entry(id.to_string()).or_default().extend(secrets);
+            let mut secrets = s.plugins.remove(id).map(|r| r.secrets).unwrap_or_default();
+            // A removal of its own: a cleaner still on an earlier one acknowledges nothing of this.
+            if let Some(earlier) = s.leaving.remove(id) {
+                secrets.extend(earlier.secrets);
+            }
+            s.leaving.insert(id.to_string(), Leaving::new(secrets));
             Ok(())
         })?;
         gate::forget(id);
@@ -1307,7 +1342,7 @@ mod tests {
         let seen = store.inspect(&file).unwrap();
         // Removed earlier, what it kept not deleted yet.
         let mut state = State::load(&store.state_file()).unwrap();
-        state.leaving.insert(id.to_string(), Vec::new());
+        state.leaving.insert(id.to_string(), Leaving::default());
         state.save(&store.state_file()).unwrap();
         std::fs::create_dir_all(store.data.join(id)).unwrap();
         *ROOT.lock().unwrap() = Some((store.root.clone(), store.data.clone()));
@@ -1315,6 +1350,57 @@ mod tests {
         // The cleaning held the state while it deleted by the id: the other player could not install.
         assert!(!SUCCEEDED.load(std::sync::atomic::Ordering::SeqCst), "the other player installed while the id was being cleaned");
         assert!(store.state().unwrap().leaving.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stalled_cleaner_finishes_only_the_removal_it_began_on() {
+        let (store, dir) = store("generation");
+        let id = "org.example.generation";
+        let hash = running(&store, &dir, id, false, ALL);
+        let file = dir.join(format!("{id}.fpplugin"));
+        // Removed, its secret not deleted yet (the system's store did not let go of it).
+        store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
+        store.remove(id).unwrap();
+        crate::credentials::set(&secret_store(id), "token", "first").unwrap();
+        // Two cleaners begin on that removal and stall, as on a keychain prompt; a third finishes it.
+        let first = store.begin_cleaning(id).unwrap().unwrap();
+        let second = store.begin_cleaning(id).unwrap().unwrap();
+        let generation = first.leaving.generation;
+        store.clean(id).unwrap();
+        assert!(store.state().unwrap().leaving.is_empty());
+
+        // A successor under the id keeps a secret of the same name: the first cleaner, back, leaves it.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
+        store.secret_set(id, "token", "successor").unwrap();
+        store.finish_cleaning(id, first).unwrap();
+        assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap().as_deref(), Some("successor"));
+
+        // The successor removed in its turn, its partition held: the second cleaner, back, leaves that
+        // removal's record, and the removal's own cleaning finishes it later.
+        let held = Store { drop_partition: |_| Err("held".into()), ..store.clone() };
+        held.remove(id).unwrap();
+        let later = store.state().unwrap().leaving[id].clone();
+        assert_ne!(later.generation, generation);
+        store.finish_cleaning(id, second).unwrap();
+        assert_eq!(store.state().unwrap().leaving.get(id), Some(&later), "the later removal is still to be finished");
+        store.clean(id).unwrap();
+        assert!(store.state().unwrap().leaving.is_empty());
+
+        // With no secret to delete, the acknowledgement alone tells the removals apart.
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        held.remove(id).unwrap();
+        let stalled = store.begin_cleaning(id).unwrap().unwrap();
+        assert!(stalled.leaving.secrets.is_empty());
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
+        held.remove(id).unwrap();
+        let later = store.state().unwrap().leaving[id].clone();
+        store.finish_cleaning(id, stalled).unwrap();
+        assert_eq!(store.state().unwrap().leaving.get(id), Some(&later));
+        store.clean(id).unwrap();
+        store.install_now(&file, &hash, &Choice::default()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1686,7 +1772,7 @@ mod tests {
         store.secret_set(id, "token", crate::credentials::STUCK).unwrap();
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty());
-        assert_eq!(store.state().unwrap().leaving[id], ["token"]);
+        assert_eq!(store.state().unwrap().leaving[id].secrets, ["token"]);
         let file = dir.join(format!("{id}.fpplugin"));
         assert!(store.install_now(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
         // The system's store gives way.

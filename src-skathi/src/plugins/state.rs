@@ -119,7 +119,52 @@ pub struct State {
     pub plugins: BTreeMap<String, Record>,
     /// Plugins removed whose stores and secrets (by name) are not known to be deleted yet. Nothing new
     /// is installed under such an id.
-    pub leaving: BTreeMap<String, Vec<String>>,
+    pub leaving: BTreeMap<String, Leaving>,
+}
+
+/// One removal not finished yet: the names of the secrets it has to delete, and which removal it is.
+///
+/// The `generation` is new for every removal (`Leaving::new`), so a cleaner that stalled (on a keychain
+/// prompt) and finishes after another player completed this removal, installed a plugin under the id
+/// again and removed that one, finds another generation and leaves the later removal's record alone:
+/// the names alone would not tell, a successor keeps the same ones. A record written before there were
+/// generations reads as 0, which no new removal is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "LeavingOnDisk")]
+pub struct Leaving {
+    pub generation: u64,
+    pub secrets: Vec<String>,
+}
+
+impl Leaving {
+    pub fn new(secrets: Vec<String>) -> Leaving {
+        // Random rather than counted: a counter kept in the state starts again where the state was
+        // lost, and a stalled cleaner could then find its own number on somebody else's removal.
+        let generation = std::iter::repeat_with(rand::random::<u64>).find(|g| *g != 0).unwrap_or(1);
+        Leaving { generation, secrets }
+    }
+}
+
+/// A record as `state.json` may hold it: a bare list of names before there were generations.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LeavingOnDisk {
+    Names(Vec<String>),
+    Record {
+        #[serde(default)]
+        generation: u64,
+        #[serde(default)]
+        secrets: Vec<String>,
+    },
+}
+
+impl From<LeavingOnDisk> for Leaving {
+    fn from(on_disk: LeavingOnDisk) -> Leaving {
+        match on_disk {
+            LeavingOnDisk::Names(secrets) => Leaving { generation: 0, secrets },
+            LeavingOnDisk::Record { generation, secrets } => Leaving { generation, secrets },
+        }
+    }
 }
 
 impl State {
@@ -360,6 +405,22 @@ mod tests {
         std::fs::write(&file, r#"{"plugins":{}}"#).unwrap();
         State::load(&file).unwrap().save(&file).unwrap();
         assert!(std::fs::read_to_string(&file).unwrap().contains(&format!(r#""format": {FORMAT}"#)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_removal_keeps_its_generation_through_a_save_and_one_of_before_reads_as_none() {
+        let dir = super::super::package::tests::temp_dir("leaving-state");
+        let file = dir.join("state.json");
+        let mut state = State::default();
+        let leaving = Leaving::new(vec!["token".into()]);
+        assert_ne!(leaving.generation, 0);
+        assert_ne!(Leaving::new(Vec::new()).generation, leaving.generation, "each removal its own");
+        state.leaving.insert("org.example.shelf".into(), leaving.clone());
+        state.save(&file).unwrap();
+        assert_eq!(State::load(&file).unwrap().leaving["org.example.shelf"], leaving);
+        std::fs::write(&file, r#"{"format":1,"leaving":{"org.example.shelf":["token"]}}"#).unwrap();
+        assert_eq!(State::load(&file).unwrap().leaving["org.example.shelf"], Leaving { generation: 0, secrets: vec!["token".into()] });
         let _ = std::fs::remove_dir_all(dir);
     }
 
