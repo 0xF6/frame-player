@@ -428,6 +428,48 @@ describe('installing', () => {
     told.mockRestore();
   });
 
+  it('leaves an update switched off, and not resumed, when the host could not take the sheet’s switches', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [record({ manifest: manifest({ permissions: asks }) })];
+    await refreshPlugins();
+    openPluginSection(ID, 'home');
+    await settle();
+    const old = now();
+    next = record({ hash: 'h2', manifest: manifest({ version: '2.0.0', permissions: asks }) });
+    const work = installPluginFromFile();
+    await settle();
+    // Switched off on the sheet: the new code would have it still.
+    await failing('setPermission', async () => {
+      answerPluginAsk(true, { toast: false });
+      await work;
+    });
+    await settle();
+    expect(old.dead).toBe(true);
+    expect(isolator.alive).toHaveLength(0);
+    expect(plugins.error).toBe('the disk is full');
+    expect(pluginById(ID)).toMatchObject({ on: false, hash: 'h2' });
+    // Off with the host too, so a restart does not bring it back on.
+    expect(find(ID)).toMatchObject({ on: false, hash: 'h2' });
+  });
+
+  it('keeps a plugin off whose sheet’s switches the host could not take when it was switched on', async () => {
+    const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
+    disk = [record({ manifest: manifest({ permissions: asks }), on: false, approved: false })];
+    await refreshPlugins();
+    const work = setPluginEnabled(pluginById(ID) as PluginRecord, true);
+    await settle();
+    expect(plugins.ask?.kind).toBe('enable');
+    await failing('setPermission', async () => {
+      answerPluginAsk(true, { toast: false });
+      await work;
+    });
+    await settle();
+    expect(plugins.error).toBe('the disk is full');
+    expect(pluginById(ID)?.on).toBe(false);
+    expect(find(ID).on).toBe(false);
+    expect(isolator.alive).toHaveLength(0);
+  });
+
   it('loads a developer’s folder over the one that runs: its open page is the new code’s', async () => {
     disk = [record({ dev: true })];
     await refreshPlugins();
