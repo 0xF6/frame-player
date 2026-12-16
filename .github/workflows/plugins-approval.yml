@@ -2,22 +2,38 @@
 # request that names it (`Listing: #N`) runs again, so taking the label off blocks the merge and putting
 # it on clears it. The check itself reads the label (plugins/tools/check.mjs); this only re-runs it.
 # Nothing from a pull request is checked out or run here.
+#
+# The approval is of the issue as it was read: when an approved issue's description changes, the label
+# comes off here and the checks run again, so an id or a repository written in after the approval is
+# never approved by it. A maintainer reads the new text and approves again.
 name: Plugin catalog approval
 
 on:
   issues:
-    types: [labeled, unlabeled]
+    types: [labeled, unlabeled, edited]
 
 permissions:
   actions: write
+  issues: write
   pull-requests: read
 
 jobs:
   rerun:
-    if: github.event.label.name == 'plugin-approved'
+    if: >-
+      (github.event.action != 'edited' && github.event.label.name == 'plugin-approved') ||
+      (github.event.action == 'edited' && github.event.changes.body && contains(github.event.issue.labels.*.name, 'plugin-approved'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # A label taken off with this workflow's token starts no workflow, so the re-run below is this run's.
+      - name: Withdraw the approval of a description that changed
+        if: github.event.action == 'edited'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/plugin-approved" --silent
+
       - name: Re-run the checks that name this issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -26,18 +42,24 @@ jobs:
         run: |
           set -euo pipefail
           # The same lines `listingOf` (check.mjs) reads, or more: any case, spaces around, zeros before.
+          # Each pull request by its number, head commit, head repository and branch: two pull requests
+          # can share a head commit, and each one's check reads its own description.
           gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
-            --jq ".[] | select((.body // \"\") | ascii_downcase | test(\"(^|\\\\n)\\\\s*listing:\\\\s*#0*${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | .head.sha" > "$RUNNER_TEMP/heads"
+            --jq ".[] | select((.body // \"\") | ascii_downcase | test(\"(^|\\\\n)\\\\s*listing:\\\\s*#0*${ISSUE}\\\\s*(\\\\r?\\\\n|$)\")) | [.number, .head.sha, (.head.repo.full_name // \"-\"), .head.ref] | @tsv" > "$RUNNER_TEMP/heads"
           failed=0
-          while read -r sha; do
-            run=$(gh run list -R "$REPO" --workflow plugins.yml --commit "$sha" --json databaseId --jq '.[0].databaseId // empty')
+          while IFS=$'\t' read -r pr sha from branch; do
+            # The latest run of this pull request's own: a fork's run names no pull request, so its head
+            # repository and branch say whose it is.
+            run=$(gh api "repos/$REPO/actions/workflows/plugins.yml/runs?event=pull_request&head_sha=$sha&per_page=100" \
+              | jq -r --argjson pr "$pr" --arg from "$from" --arg branch "$branch" \
+                '[.workflow_runs[] | select(.head_repository.full_name == $from and .head_branch == $branch and ((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr)))] | .[0].id // empty')
             if [ -z "$run" ]; then
-              echo "::warning::no catalog check has run for $sha: nothing to re-run"
+              echo "::warning::no catalog check has run for #$pr at $sha: nothing to re-run"
             elif gh run rerun -R "$REPO" "$run"; then
-              echo "re-running $run for $sha"
+              echo "re-running $run for #$pr at $sha"
             else
               # A check that predates the label's change must not stand unseen.
-              echo "::error::could not re-run $run for $sha: its result predates the label's change"
+              echo "::error::could not re-run $run for #$pr at $sha: its result predates the label's change"
               failed=1
             fi
           done < "$RUNNER_TEMP/heads"

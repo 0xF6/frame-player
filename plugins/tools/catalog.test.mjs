@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, schemaProblems, sequenceOf } from './catalog.mjs';
-import { compareVersions, listingOf } from './check.mjs';
+import { compareVersions, issueFields, issueNames, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
 const files = {
@@ -202,6 +202,40 @@ test('an entry not of its shape gets its problems said, not a stack trace', () =
   }
   // Nor a listed entry of the wrong shape against a good one.
   assert.doesNotThrow(() => commentFor({ entry: entry(), was: { ...entry(), hosts: 'api.example.com' }, problems: [], notes: [] }));
+});
+
+test('values the schema refused are said, never made into text', () => {
+  const hostile = { toString: 0 };
+  for (const bad of [{ ...entry(), id: hostile }, { ...entry(), version: hostile }, { ...entry(), permissions: [hostile] }, { ...entry(), category: hostile, tag: hostile }]) {
+    const problems = entryProblems(bad, 'org.example.shelf.json');
+    assert.ok(problems.length > 0);
+    const text = commentFor({ entry: bad, was: null, problems, notes: [] });
+    assert.match(text, /not in order/);
+  }
+  assert.doesNotThrow(() => commentFor({ entry: entry(), was: { ...entry(), version: hostile, tag: hostile }, problems: ['x'], notes: [] }));
+});
+
+test("an id that is one of the site's own names in /plugins/ is refused", () => {
+  for (const id of ['index.json', 'index.json.sig', 'avatars']) assert.ok(entryProblems({ ...entry(), id }, `${id}.json`).some((p) => p.includes('/plugins/')), id);
+  assert.deepEqual(entryProblems(entry(), 'org.example.shelf.json'), []);
+});
+
+test('a folder never leaves the repository', () => {
+  for (const folder of ['plugin', 'packages/shelf', '.config', 'a..b']) assert.deepEqual(schemaProblems({ ...entry(), folder }), [], folder);
+  for (const folder of ['..', '.', '../src-other', 'a/../b', 'a/./b', 'a/..']) assert.ok(schemaProblems({ ...entry(), folder }).length > 0, folder);
+});
+
+test("the approved issue names the entry's id and repository whole, in its form's own answers", () => {
+  const body = (repository, id) => `### Repository\n\n${repository}\n\n### Plugin id\n\n${id}\n\n### Category\n\nown-server\n\n### Hosts it reaches\n\n\`\`\`text\n### Repository\n\`\`\``;
+  const e = entry();
+  assert.deepEqual(issueNames(body('https://github.com/example-author/shelf', 'org.example.shelf'), e), { id: true, repository: true });
+  assert.deepEqual(issueNames(body('https://github.com/Example-Author/shelf/', 'org.example.shelf'), e), { id: true, repository: true });
+  // A longer id or repository that begins with the entry's is another plugin.
+  assert.deepEqual(issueNames(body('https://github.com/example-author/shelf-extra', 'org.example.shelf-extra'), e), { id: false, repository: false });
+  // Named only in free text, not under the form's labels.
+  assert.deepEqual(issueNames(`See org.example.shelf at https://github.com/example-author/shelf`, e), { id: false, repository: false });
+  // A later heading of the same name, inside an answer, does not replace the form's.
+  assert.equal(issueFields(body('https://github.com/example-author/shelf', 'org.example.shelf')).Repository, 'https://github.com/example-author/shelf');
 });
 
 test('a version is SemVer as the kit reads it, build metadata included', () => {

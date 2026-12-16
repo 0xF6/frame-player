@@ -199,7 +199,8 @@ A viewer installs a package three ways:
 - **The catalog**, at frameplayer.app/plugins, whose button is `frameplayer2://plugin/install?catalog=<id>`.
 
 Every way refuses a version lower than the one installed (the viewer removes the plugin to go back), a link refuses to
-replace a plugin running from a developer's folder, and every installed plugin starts switched off.
+replace a plugin running from a developer's folder, and every new plugin starts switched off (an update keeps the
+switch it had).
 
 ## The catalog
 

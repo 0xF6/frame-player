@@ -11,6 +11,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 
+import { RESERVED_IDS } from './index-file.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 export const SCHEMA = JSON.parse(readFileSync(join(here, '..', 'schema', 'entry.schema.json'), 'utf8'));
 
@@ -69,7 +71,10 @@ export function schemaProblems(value, schema = SCHEMA, at = 'entry') {
 /** An entry read from its file: the schema, and the file's name is its id. */
 export function entryProblems(entry, fileName) {
   const out = schemaProblems(entry);
-  if (fileName !== undefined && fileName !== `${entry?.id}.json`) out.push(`the file of ${entry?.id} is ${entry?.id}.json, not ${fileName}`);
+  // An id the schema refused is said by the schema: a value that is not a string is never made into one.
+  const id = typeof entry?.id === 'string' ? entry.id : null;
+  if (id !== null && fileName !== undefined && fileName !== `${id}.json`) out.push(`the file of ${id} is ${id}.json, not ${fileName}`);
+  if (id !== null && RESERVED_IDS.includes(id)) out.push(`the id ${id} is a name the site publishes in /plugins/ itself`);
   if (typeof entry?.package === 'string' && typeof entry?.repository === 'string' && !entry.package.startsWith(`${entry.repository}/releases/download/`)) {
     out.push('the package is not an asset of a release of the repository');
   }
@@ -341,8 +346,10 @@ export const PERMISSION_WORDS = {
   browser: 'Opens web pages in the viewer’s browser when the viewer presses its buttons',
 };
 
+/** A value as text without asking it to say itself: `{"toString":0}` is shown as JSON, not called. */
+const shown = (v) => (typeof v === 'string' ? v : typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
 /** Contributor text as a code span on one line: nothing in it is the comment's own markup. */
-const code = (s) => `\`${String(s).replace(/[`\r\n]/g, ' ')}\``;
+const code = (s) => `\`${shown(s).replace(/[`\r\n]/g, ' ')}\``;
 const list = (items) => (items.length ? items.map(code).join(', ') : 'none');
 /**
  * One of the check's own sentences, which quote contributor text: one line, and no link, image, HTML,
@@ -375,7 +382,7 @@ export function commentFor({ entry, was, problems, notes }) {
   lines.push('', `**Category:** ${code(entry.category)}  **Licence:** ${code(entry.license)}  **Maintainers:** ${list(entry.maintainers)}`);
   lines.push('', `**What the source is, as the author says:** ${code(entry.content)}`);
   lines.push('', '**What the consent sheet will say:**', '');
-  for (const p of entry.permissions) lines.push(`- ${Object.hasOwn(PERMISSION_WORDS, p) ? PERMISSION_WORDS[p] : 'Unknown'} (${code(p)})`);
+  for (const p of entry.permissions) lines.push(`- ${typeof p === 'string' && Object.hasOwn(PERMISSION_WORDS, p) ? PERMISSION_WORDS[p] : 'Unknown'} (${code(p)})`);
   if (entry.userHosts) lines.push('- Connects to an address the viewer gives it, their home network included (each asked about separately)');
   lines.push(`- Hosts: ${list(entry.hosts)}`);
   const change = entryChange(was, entry);
@@ -385,7 +392,7 @@ export function commentFor({ entry, was, problems, notes }) {
     lines.push(`- Permissions added: ${list(change.added.permissions)}; removed: ${list(change.removed.permissions)}`);
     if (change.userHosts) lines.push('- ⚠️ Now asks for addresses the viewer gives');
     if (change.added.hosts.length || change.added.permissions.length || change.userHosts) lines.push('- ⚠️ It asks for more than the listed version: read the whole difference.');
-    if (was.repository === entry.repository && was.tag && entry.tag) lines.push(`- The source between the two: ${entry.repository}/compare/${encodeURIComponent(was.tag)}...${encodeURIComponent(entry.tag)}`);
+    if (was.repository === entry.repository && typeof was.tag === 'string' && typeof entry.tag === 'string') lines.push(`- The source between the two: ${entry.repository}/compare/${encodeURIComponent(was.tag)}...${encodeURIComponent(entry.tag)}`);
   }
   return lines.join('\n');
 }

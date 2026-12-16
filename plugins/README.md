@@ -38,7 +38,9 @@ Not listed, whatever the code is like:
    plugin's id, what the source is and why a viewer is entitled to use it, the category, every host
    the plugin reaches and the licence. The issue gets the label `plugin-request` by itself.
 2. **Wait for approval.** A maintainer of the player reads it and, if it fits the list above, adds
-   `plugin-approved`. Only maintainers can. The approval is of the source, not yet of the code.
+   `plugin-approved`. Only maintainers can. The approval is of the source, not yet of the code, and of
+   the issue as it was read: editing its description takes the label off again (`plugins-approval.yml`),
+   and a maintainer reads it once more.
 3. **Make a release** in your repository: a tag, and the package as one of its assets, made by
    `fp-plugin pack` from the tagged commit (`src-skathi/plugin-kit/README.md`, "Publishing"). The kit
    prints the hash, `sha256:…`.
@@ -66,13 +68,15 @@ player's runs for it. For each entry added or changed it
 
 - checks the entry against the schema and its file name against its id;
 - for a new entry, reads the issue named in `Listing: #N` and asks that it carries `plugin-approved`,
-  that the pull request's author opened it, and that it names the same id and repository; for an
+  that the pull request's author opened it, and that its form's own answers under "Plugin id" and
+  "Repository" are the entry's id and repository, whole (a longer id that begins with it is another
+  plugin); for an
   update, that the author is one of the entry's listed `maintainers` (anyone else's update fails, and
   a maintainer of the player decides);
 - downloads the package (HTTPS at every hop, at most 16 MiB) and compares its size, the hash of its
   files, and its `plugin.json` (id, version, API, hosts, permissions, and the name, description, author
   and glyph in every language of the package) with the entry; an update must be a later version;
-- clones the repository at `commit`, checks that `tag` points there, installs the dependencies
+- clones the repository at `commit`, checks that `tag` points there and that `folder` is inside it, installs the dependencies
   from the lockfile with no install scripts, rebuilds the package with the plugin kit and asks for the
   same hash;
 - writes one comment on the pull request: the permissions in the words the player will use, the hosts,

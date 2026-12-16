@@ -15,9 +15,9 @@
 // installs their dependencies with no install scripts. CI runs it on `pull_request`, with a token that
 // can read and nothing else, and no secrets.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -107,6 +107,36 @@ export function listingOf(body) {
   return new Set(found).size === 1 ? found[0] : null;
 }
 
+/**
+ * The answers of a "List a plugin" issue (.github/ISSUE_TEMPLATE/list-a-plugin.yml) by their labels, as
+ * GitHub writes a form into the issue: `### <label>`, a blank line, the answer.
+ */
+export function issueFields(body) {
+  const fields = {};
+  let label = null;
+  let lines = [];
+  const end = () => {
+    if (label !== null && !Object.hasOwn(fields, label)) fields[label] = lines.join('\n').trim();
+  };
+  for (const line of String(body ?? '').split(/\r?\n/)) {
+    const heading = /^###\s+(.+?)\s*$/.exec(line);
+    if (heading) {
+      end();
+      label = heading[1];
+      lines = [];
+    } else lines.push(line);
+  }
+  end();
+  return fields;
+}
+
+/** Whether the approved issue's form names exactly this id and this repository (any case, one slash after it at most). */
+export function issueNames(body, entry) {
+  const fields = issueFields(body);
+  const repository = (fields.Repository ?? '').replace(/\/$/, '').toLowerCase();
+  return { id: fields['Plugin id'] === entry.id, repository: repository === entry.repository.toLowerCase() };
+}
+
 /** Who may open this PR for this entry (plugins/README.md). Problems as lines. */
 async function approvalProblems(entry, was) {
   const author = process.env.PR_AUTHOR;
@@ -135,9 +165,10 @@ async function approvalProblems(entry, was) {
   if (issue.pull_request) problems.push(`#${number} is a pull request, not a "List a plugin" issue`);
   if (!(issue.labels ?? []).some((l) => (typeof l === 'string' ? l : l.name) === APPROVED)) problems.push(`issue #${number} is not approved (no \`${APPROVED}\` label)`);
   if (issue.user?.login?.toLowerCase() !== author.toLowerCase()) problems.push(`issue #${number} was opened by @${issue.user?.login}, the pull request by @${author}`);
-  const body = String(issue.body ?? '');
-  if (!body.includes(entry.id)) problems.push(`issue #${number} does not name the id ${entry.id}`);
-  if (!body.toLowerCase().includes(entry.repository.toLowerCase())) problems.push(`issue #${number} does not name the repository ${entry.repository}`);
+  // The form's own answers, compared whole: a longer id or repository that begins with this one is another.
+  const named = issueNames(issue.body, entry);
+  if (!named.id) problems.push(`issue #${number} does not name the id ${entry.id} under "Plugin id"`);
+  if (!named.repository) problems.push(`issue #${number} does not name the repository ${entry.repository} under "Repository"`);
   if (!(entry.maintainers ?? []).some((m) => m.toLowerCase() === author.toLowerCase())) problems.push(`@${author} is not among the entry's maintainers`);
   return { problems, notes };
 }
@@ -174,7 +205,11 @@ function rebuilt(entry, kit, work) {
   git(['init', '-q', src]);
   git(['-C', src, 'fetch', '-q', '--depth', '1', entry.repository, entry.commit]);
   git(['-C', src, 'checkout', '-q', 'FETCH_HEAD']);
-  const folder = join(src, entry.folder ?? '.');
+  // The folder is inside this checkout, links resolved: not another entry's checkout beside it, whose
+  // files are not at this entry's commit.
+  const root = realpathSync(src);
+  const folder = realpathSync(resolve(root, entry.folder ?? '.'));
+  if (folder !== root && !folder.startsWith(root + sep)) throw new Error('the folder is outside the repository at the commit');
   const manifest = existsSync(join(folder, 'package.json')) ? JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) : null;
   if (manifest && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length) {
     if (!existsSync(join(folder, 'package-lock.json'))) throw new Error('the plugin has dependencies and no package-lock.json: a rebuild cannot be the same bytes without it');
@@ -190,6 +225,9 @@ async function checkEntry(path, base, work) {
   const fileName = basename(path);
   const problems = [];
   const notes = [];
+  // A file of its own, not a link: what a link leads to can change in a commit that touches no entry,
+  // which this check never sees and the site would publish.
+  if (!lstatSync(path).isFile()) return { entry: { id: fileName, version: '?' }, was: null, problems: ['not a regular file: an entry is never a link'], notes };
   let entry;
   try {
     entry = JSON.parse(readFileSync(path, 'utf8'));

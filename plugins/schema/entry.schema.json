@@ -68,7 +68,7 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}$"
     },
-    "folder": { "description": "The plugin's folder inside the repository, when it is not the root.", "type": "string", "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$" },
+    "folder": { "description": "The plugin's folder inside the repository, when it is not the root: no part of it is `.` or `..`.", "type": "string", "pattern": "^(?!\\.\\.?(/|$))[A-Za-z0-9._-]+(/(?!\\.\\.?(/|$))[A-Za-z0-9._-]+)*$" },
     "package": {
       "description": "The .fpplugin file, an asset of the release.",
       "type": "string",

@@ -2,6 +2,12 @@
 // (src-skathi/src/plugins/index.rs): every entry, by id, without the fields that are only the
 // catalog's own bookkeeping. Pure, with no imports, because the site's build bundles it.
 
+/**
+ * Names the site publishes in `/plugins/` beside the plugins' pages (`/plugins/<id>`): an entry with one
+ * of them as its id would have its page shadowed by the index, its signature or the pictures' folder.
+ */
+export const RESERVED_IDS = ['index', 'index.json', 'index.json.sig', 'avatars'];
+
 /** Fields of an entry that stay in the repository. */
 const LOCAL = new Set(['$schema', 'listing']);
 
