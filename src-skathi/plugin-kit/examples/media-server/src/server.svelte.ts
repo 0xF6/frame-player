@@ -72,6 +72,17 @@ class Server {
     return { source: this.id, url: `${this.address}/stream/${key}`, headers: { authorization: `Bearer ${this.token}` } };
   }
 
+  /**
+   * The season an episode is in, for the player's queue: keys and names, never addresses, which the player asks
+   * `open` for just before each one plays. Nothing for a film.
+   */
+  async season(key: string): Promise<{ key: string; title: string }[] | undefined> {
+    const at = /^(s\d+)-(\d+)-\d+$/.exec(key);
+    if (!at) return undefined;
+    const { items } = await this.call<{ items: Episode[] }>(`/api/items/${at[1]}/seasons/${at[2]}`);
+    return items.map((e) => ({ key: e.id, title: `${e.number}. ${e.title}` }));
+  }
+
   async call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const answer = await fetch(this.address + path, { ...init, headers: { authorization: `Bearer ${this.token}`, ...(init.body ? { 'content-type': 'application/json' } : {}) } });
     if (!answer.ok) {

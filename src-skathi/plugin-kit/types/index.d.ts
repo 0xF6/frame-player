@@ -49,6 +49,21 @@ export interface Film {
   chapters?: { start: number; title?: string }[];
   /** Where the opening and the closing credits are, in seconds: the Skip button offers them over anything else. */
   skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
+  /**
+   * The season around the film, in its order, up to 300, this film among them: the player's queue, its Next and
+   * Previous, and the next episode when this one ends. Keys, never addresses: `open` is asked for each just before
+   * it plays, as for a film from the history. An episode whose answer names none keeps this list.
+   */
+  episodes?: QueuedFilm[];
+  /** The one before and the one after, when there is no list: used only when `episodes` does not hold this film. */
+  previous?: QueuedFilm;
+  next?: QueuedFilm;
+}
+
+/** A film of the queue: the key `open` is given when it plays, and the name the queue shows meanwhile. */
+export interface QueuedFilm {
+  key: string;
+  title?: string;
 }
 
 export interface PlaybackEvent {

@@ -22,16 +22,17 @@ import { opening } from '$lib/open.svelte';
 import { showOsd } from '$lib/osd.svelte';
 import type { Attempt } from '$lib/latest';
 import { beginOpen, loadFiles, player, watchOpens } from '$lib/player.svelte';
+import { queuePluginFilms } from '$lib/playlist.svelte';
 
 import { capabilitiesCopy } from './capabilities';
-import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen } from './film';
+import { addressesOf, asObject, loadOptions, loggedForms, mpvAddress, readOpen, seasonEntries, seasonOf, type FilmQueue } from './film';
 import { accessOf, may } from './grants';
 import { logLine } from './log';
 import { decideStart } from './resume-decision';
 import { forgetGestures, keepPress, manager, mayRun, noteGesture, pluginById, pressStands, setCall } from './runtime.svelte';
 import { leaveForAnotherFilm, parkPluginSection } from './section.svelte';
 import { seam } from './seam';
-import { addPluginSource, addressOfOpening, carriedSecrets, noteCarried, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
+import { addPluginSource, addressOfOpening, isPluginRef, carriedSecrets, noteCarried, noteQueuedTitle, onPluginTrackPicked, parsePluginRef, pluginRef, pluginSourceOf, setPluginOpener, type PickedTrack, type PluginSource, type RefOpened } from './sources';
 import type { PluginRecord } from './types';
 import { pluginName } from './words';
 
@@ -83,6 +84,17 @@ function neverLoaded(): void {
 /** mpv could not open what it was given (from the bridge): a plugin's film it was is over. */
 export function pluginLoadFailed(): void {
   neverLoaded();
+}
+
+/**
+ * mpv moved onto a queued reference by itself (the entry playing was removed from the queue), which it cannot
+ * open: its plugin is asked for the film instead, and the failure is nobody's to be told of. From the bridge.
+ */
+export function queuedRefFailed(): boolean {
+  const path = player.filePath;
+  if (!path || !isPluginRef(path)) return false;
+  void openFilm(path);
+  return true;
 }
 
 /** The opening each film came by: stale once something else is opened, loaded yet or not. */
@@ -298,6 +310,21 @@ function ownOpen(id: string): Attempt {
   return run;
 }
 
+/**
+ * The last season a plugin put in the queue. An episode opened from it whose answer names no season of its own
+ * keeps this one, so the queue does not shrink to one film at the first plugin that answers with less.
+ */
+let lastSeason: { plugin: string; source: string; films: FilmQueue['films'] } | null = null;
+
+/** The season around a film that is loading, in mpv's queue by reference (`queuePluginFilms`). */
+function queueSeason(source: PluginSource, season: FilmQueue, run: Attempt): void {
+  lastSeason = { plugin: source.plugin, source: source.source, films: season.films };
+  const entries = seasonEntries(source, source.url, season);
+  entries.forEach((entry, i) => i !== season.at && noteQueuedTitle(entry.path, entry.title));
+  const paths = entries.map((entry) => entry.path);
+  void queuePluginFilms(paths, season.at, run).catch((e) => logLine(source.plugin, 'warn', `its season was not queued: ${e instanceof Error ? e.message : String(e)}`));
+}
+
 /** The films asked for again from their cards, by reference: the plugin may open one itself before it answers. */
 const asked = new Map<string, Attempt>();
 
@@ -330,6 +357,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     still();
     noteCarried([proxy, ...Object.values(request.headers).flatMap(loggedForms), ...(cookies ? [cookies.file, ...cookies.values] : [])]);
     const pins = now.pins;
+    const season = seasonOf(film, request.queue, lastSeason);
     const source: PluginSource = {
       ...film,
       group: request.group,
@@ -343,6 +371,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
       ...(request.subtitles.length ? { subtitles: request.subtitles.map((file) => ({ ...file, url: mpvAddress(file.url, pins) })) } : {}),
       ...(request.chapters.length ? { chapters: request.chapters } : {}),
       ...(request.skip.intro || request.skip.credits ? { skip: request.skip } : {}),
+      ...(season ? { queue: season } : {}),
     };
     addPluginSource(source);
     runs.set(source, run);
@@ -369,6 +398,7 @@ async function open(plugin: PluginRecord, args: unknown): Promise<{ session: num
     } else {
       if (awaiting !== source) neverLoaded();
       awaiting = source;
+      if (season) queueSeason(source, season, run);
     }
     watchStart(source);
     return { session: source.session };

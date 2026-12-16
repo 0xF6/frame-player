@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addressesOf, cleanLine, headerList, loadOptions, loggedForms, mpvAddress, quoted, readOpen } from './film';
+import { addressesOf, cleanLine, headerList, loadOptions, loggedForms, mpvAddress, quoted, readOpen, seasonEntries, seasonOf } from './film';
 
 const access = { hosts: ['media.example.com'], origins: ['http://192.168.1.20:8420'] };
 const open = (over: Record<string, unknown> = {}) => readOpen({ key: 'k', url: 'https://media.example.com/a.mkv', title: 'A film', ...over }, access, 'Plugin');
@@ -10,7 +10,7 @@ describe('a film a plugin opens', () => {
     const r = open({ source: 'home', group: 'season-1', startAt: 12.5, audio: 2, subtitle: false, options: 'script=x', vo: 'null' });
     expect(r).toEqual({
       key: 'k', source: 'home', group: 'season-1', url: 'https://media.example.com/a.mkv', title: 'A film', headers: {},
-      startAt: 12.5, resume: null, audio: 2, subtitle: false, subtitles: [], chapters: [], skip: {},
+      startAt: 12.5, resume: null, audio: 2, subtitle: false, subtitles: [], chapters: [], skip: {}, queue: null,
     });
     expect(open({ title: ' \n ' }).title).toBe('Plugin');
   });
@@ -145,5 +145,58 @@ describe('a line of somebody else’s text', () => {
     expect(cleanLine('\u200b\u2060\ufeff\u{e0041}', 9)).toBe('');
     expect(cleanLine('👩‍👧', 9)).toBe('👩‍👧');
     expect(cleanLine({}, 5)).toBe('');
+  });
+});
+
+describe('the season a plugin puts around its film', () => {
+  it('is its episodes by key, with the film where it stands', () => {
+    const r = open({ episodes: [{ key: 'e1', title: 'One' }, { key: 'k' }, { key: 'e3', title: 'Three', url: 'https://media.example.com/3.mkv' }] });
+    expect(r.queue).toEqual({ films: [{ key: 'e1', title: 'One' }, { key: 'k', title: 'A film' }, { key: 'e3', title: 'Three' }], at: 1 });
+  });
+
+  it('keeps no address, queues a key once, and cleans the titles', () => {
+    const r = open({ episodes: [{ key: 'k' }, { key: 'e2', title: 'Two‮' }, { key: 'e2', title: 'again' }] });
+    expect(r.queue).toEqual({ films: [{ key: 'k', title: 'A film' }, { key: 'e2', title: 'Two' }], at: 0 });
+    expect(JSON.stringify(r.queue)).not.toContain('http');
+  });
+
+  it('is previous and next when the episodes do not hold the film', () => {
+    expect(open({ episodes: [{ key: 'x' }, { key: 'y' }], previous: { key: 'p' }, next: { key: 'n', title: 'Next' } }).queue).toEqual({
+      films: [{ key: 'p', title: '' }, { key: 'k', title: 'A film' }, { key: 'n', title: 'Next' }],
+      at: 1,
+    });
+    expect(open({ next: { key: 'n' } }).queue).toEqual({ films: [{ key: 'k', title: 'A film' }, { key: 'n', title: '' }], at: 0 });
+  });
+
+  it('is none for the film alone, or for one naming itself', () => {
+    expect(open().queue).toBeNull();
+    expect(open({ episodes: [{ key: 'k' }] }).queue).toBeNull();
+    expect(open({ next: { key: 'k' }, previous: { key: 'k' } }).queue).toBeNull();
+  });
+
+  it('refuses what is not one', () => {
+    expect(() => open({ episodes: 'e1,e2' })).toThrow(/episodes is a list/);
+    expect(() => open({ episodes: [{ title: 'no key' }] })).toThrow(/needs a key/);
+    expect(() => open({ episodes: Array.from({ length: 301 }, (_, i) => ({ key: `e${i}` })) })).toThrow(/no more than 300/);
+    expect(() => open({ next: { key: 'x'.repeat(201) } })).toThrow(/up to 200/);
+  });
+
+  it('carries the last season to an episode whose answer names none', () => {
+    const last = { plugin: 'org.example.p', source: 'home', films: [{ key: 'a', title: 'A' }, { key: 'b', title: 'B' }] };
+    expect(seasonOf({ plugin: 'org.example.p', source: 'home', key: 'b' }, null, last)).toEqual({ films: last.films, at: 1 });
+    expect(seasonOf({ plugin: 'org.example.p', source: 'home', key: 'c' }, null, last)).toBeNull();
+    expect(seasonOf({ plugin: 'org.example.p', source: 'away', key: 'b' }, null, last)).toBeNull();
+    expect(seasonOf({ plugin: 'org.example.q', source: 'home', key: 'b' }, null, last)).toBeNull();
+    const own = { films: [{ key: 'b', title: '' }, { key: 'z', title: '' }], at: 0 };
+    expect(seasonOf({ plugin: 'org.example.p', source: 'home', key: 'b' }, own, last)).toBe(own);
+  });
+
+  it('goes into mpv\'s queue by reference, the film playing alone by its address', () => {
+    const season = { films: [{ key: 'e 1', title: 'One' }, { key: 'k', title: 'A film' }, { key: 'e3', title: '' }], at: 1 };
+    expect(seasonEntries({ plugin: 'org.example.p', source: '', key: 'k' }, 'https://media.example.com/a.mkv#fp-film-x', season)).toEqual([
+      { path: 'plugin://org.example.p/_/e%201', title: 'One' },
+      { path: 'https://media.example.com/a.mkv#fp-film-x', title: 'A film' },
+      { path: 'plugin://org.example.p/_/e3', title: 'e3' },
+    ]);
   });
 });

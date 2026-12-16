@@ -26,6 +26,7 @@ import { raiseCurtain } from './curtain.svelte';
 import { baseName, displayName, extensionOf, normalizePath, samePath } from './format';
 import { latest } from './latest';
 import { queueInserts } from './queue-growth';
+import { isPluginRef, openPluginRef, queuedTitleOf } from './plugins/sources';
 import { type TrackNumber, albumOrder, naturalOrder } from './music';
 import {
   AUDIO_EXTENSIONS,
@@ -143,7 +144,7 @@ async function readPlaylist() {
     // has actually opened — so everything ahead of the playhead is unnamed
     // until it plays. `containerTitles` is the same answer fetched early.
     const title = await getStr(`${base}/title`);
-    const known = title || containerTitles.get(path) || null;
+    const known = title || containerTitles.get(path) || queuedTitleOf(path) || null;
     // `displayName`, not a bare basename: a path is written for sorting, not
     // for reading. Not `fileStem` either, which sanitises for use as a FILE
     // name and would turn "Show: Part 1" into "Show_ Part 1" on screen.
@@ -254,6 +255,13 @@ export function neighbour(offset: number): PlaylistEntry | null {
 /** Switch to a queue entry and play it. False: mpv refused to (the queue changed under the entry),
  * and the file it has is left as it was — not unpaused on the next one's account. */
 export async function playEntry(entry: PlaylistEntry): Promise<boolean> {
+  // A plugin's episode is queued by its reference, never by an address that may have expired: its plugin is asked
+  // for the film now (`openPluginRef`), and the queue is built again around what it answers (`queuePluginFilms`).
+  if (isPluginRef(entry.path)) {
+    if ((await openPluginRef(entry.path)) !== 'opened') return false;
+    await setProperty('pause', false).catch(() => {});
+    return true;
+  }
   // The previous picture goes dark before mpv is told, not while it is
   // already opening the next one — see curtain.svelte.ts.
   // A queue built from one folder shares one answer, but a selection dropped
@@ -285,7 +293,7 @@ let posterInFlight = false;
 export async function ensurePoster(path: string) {
   // A poster is decoded out of the file; a stream has none to decode, and
   // asking would mean pulling the video down a second time.
-  if (isNetworkSource(path)) return;
+  if (isNetworkSource(path) || isPluginRef(path)) return;
   if (playlist.posters[path] || posterInFlight) return;
   posterInFlight = true;
   try {
@@ -597,6 +605,17 @@ export async function queueChosen(paths: string[], openedPath: string, run: Atte
   await queueAround(paths, paths.indexOf(openedPath), 'the chosen list', paths.length, run);
 }
 
+/**
+ * A plugin's season around its film, already loading: the film at `at` by its address, the others by their
+ * references (`plugin://…`), which mpv never opens itself; `playEntry` asks the plugin for each when it is played.
+ * Chosen by the plugin, so it is queued whatever "Queue the folder" says, and never grows.
+ */
+export async function queuePluginFilms(paths: string[], at: number, run: Attempt) {
+  if (run.stale) return;
+  forgetFolder();
+  queueOrigin = 'chosen';
+  await queueAround(paths, at, 'the plugin’s season', QUEUE_LIMIT, run);
+}
 
 /// Drop an entry. mpv renumbers what follows, so the list is re-read rather
 /// than patched — and removing the entry that is playing is allowed, because

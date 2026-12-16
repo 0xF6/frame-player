@@ -11,7 +11,7 @@
  * Pure.
  */
 import { mayReach, originOf, type Access } from './origin';
-import { referable, type TrackChoice } from './sources';
+import { pluginRef, referable, type FilmId, type TrackChoice } from './sources';
 import type { ServiceRecord } from './resume-decision';
 
 export interface OpenRequest {
@@ -31,6 +31,20 @@ export interface OpenRequest {
   chapters: FilmChapter[];
   /** Where the service says the opening and the closing credits are: what the Skip button offers. */
   skip: FilmSkip;
+  /** The season around it, by keys (`Film.episodes`, or `previous` and `next`); null when the plugin named none. */
+  queue: FilmQueue | null;
+}
+
+/** One film of a plugin's queue: its key, never its address, which is asked for just before it plays. */
+export interface QueuedFilm {
+  key: string;
+  title: string;
+}
+
+/** The films around the one opened, in the season's order, and where the opened one stands among them. */
+export interface FilmQueue {
+  films: QueuedFilm[];
+  at: number;
 }
 
 export interface SubtitleFile {
@@ -62,6 +76,8 @@ const MAX_NAME = 200;
 /** A server lists every subtitle file it has beside a film: a release may carry dozens of languages. */
 const MAX_SUBTITLES = 32;
 const MAX_CHAPTERS = 500;
+/** As many as the player queues from a folder (`QUEUE_LIMIT`, `playlist.svelte.ts`). */
+export const MAX_EPISODES = 300;
 /** The connection's own, and the ones mpv writes itself to read a file in parts. */
 const REFUSED = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'upgrade', 'range', 'te', 'trailer', 'keep-alive', 'expect', 'icy-metadata']);
 
@@ -128,6 +144,57 @@ function skipOf(v: unknown): FilmSkip {
   return { ...(intro ? { intro } : {}), ...(credits ? { credits } : {}) };
 }
 
+function queued(v: unknown, what: string): QueuedFilm {
+  const o = asObject(v);
+  const key = name(o.key, `${what}'s key`) || fail(`${what} needs a key`);
+  return { key, title: cleanLine(o.title, 300) };
+}
+
+/**
+ * The season around the film: `episodes` when it holds the film's own key, else `previous` and `next`. Keys only:
+ * an address in them would be kept and played after it expired. A key named twice is queued once.
+ */
+export function queueOf(a: Record<string, unknown>, key: string, title: string): FilmQueue | null {
+  if (a.episodes !== undefined) {
+    const list = Array.isArray(a.episodes) ? a.episodes : fail('episodes is a list');
+    if (list.length > MAX_EPISODES) fail(`no more than ${MAX_EPISODES} episodes`);
+    const seen = new Set<string>();
+    const films = list.map((e) => queued(e, 'an episode')).filter((f) => !seen.has(f.key) && !!seen.add(f.key));
+    const at = films.findIndex((f) => f.key === key);
+    if (at >= 0 && films.length > 1) {
+      films[at] = { key, title: films[at].title || title };
+      return { films, at };
+    }
+  }
+  const previous = a.previous === undefined || a.previous === null ? null : queued(a.previous, 'previous');
+  const next = a.next === undefined || a.next === null ? null : queued(a.next, 'next');
+  const films = [...(previous && previous.key !== key ? [previous] : []), { key, title }, ...(next && next.key !== key && next.key !== previous?.key ? [next] : [])];
+  return films.length > 1 ? { films, at: films.findIndex((f) => f.key === key) } : null;
+}
+
+/** The season a film plays in: its own, or the last one when that holds its key. */
+export function seasonOf(
+  film: { plugin: string; source: string; key: string },
+  own: FilmQueue | null,
+  last: { plugin: string; source: string; films: QueuedFilm[] } | null,
+): FilmQueue | null {
+  if (own) return own;
+  if (!last || last.plugin !== film.plugin || last.source !== film.source) return null;
+  const at = last.films.findIndex((f) => f.key === film.key);
+  return at >= 0 ? { films: last.films, at } : null;
+}
+
+/**
+ * mpv's queue for a season: the film playing at its own address (`url`, the opening's), every other one by its
+ * reference, with the name it is shown under. No address of another episode is in it.
+ */
+export function seasonEntries(film: FilmId, url: string, season: FilmQueue): { path: string; title: string }[] {
+  return season.films.map((f, i) => ({
+    path: i === season.at ? url : pluginRef({ plugin: film.plugin, source: film.source, key: f.key }),
+    title: f.title || f.key,
+  }));
+}
+
 function track(v: unknown, none: boolean): TrackChoice | null {
   if (v === false) return none ? false : null;
   if (typeof v === 'number') return Number.isInteger(v) && v >= 1 && v <= 999 ? v : null;
@@ -156,6 +223,7 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
     seen.add(low);
     headers[header] = value as string;
   }
+  const title = cleanLine(a.title, 300) || fallbackTitle;
   const r = asObject(a.resume);
   const position = seconds(r.position);
   const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0 ? r.updatedAt : null;
@@ -165,7 +233,7 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
     group,
     // As the parser writes it, which is how mpv's own report of the path has to match.
     url: new URL(url).href,
-    title: cleanLine(a.title, 300) || fallbackTitle,
+    title,
     headers,
     startAt: seconds(a.startAt),
     resume: position === null ? null : { position, updatedAt },
@@ -174,6 +242,7 @@ export function readOpen(args: unknown, access: Access, fallbackTitle: string): 
     subtitles: subtitleFiles(a.subtitles, access),
     chapters: chapterList(a.chapters),
     skip: skipOf(a.skip),
+    queue: queueOf(a, key, title),
   };
 }
 

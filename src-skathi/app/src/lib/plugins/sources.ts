@@ -62,6 +62,8 @@ export interface PluginSource extends FilmId {
   skip?: { intro?: { start: number; end: number }; credits?: { start: number; end: number } };
   /** The plugin that opened it was removed: another one under its id hears nothing of it. */
   orphan?: boolean;
+  /** The season the plugin put around it, by keys (`Film.episodes`): mpv's queue holds their references. */
+  queue?: { films: { key: string; title: string }[]; at: number };
 }
 
 const REF = 'plugin://';
@@ -244,6 +246,26 @@ export function refOf(path: string | null | undefined): string | null {
 /** The scope of its group, when it has one. */
 export function groupOf(path: string | null | undefined): string | null {
   return known(path)?.group ?? null;
+}
+
+// ---- Its season in the queue ----
+
+/**
+ * The names of the films queued by reference (`plugin://…` in mpv's playlist, never an address): mpv has no title
+ * for an entry it has not opened, and a reference's own words are an encoded key. As many as a few queues hold.
+ */
+const QUEUED_TITLES = 1000;
+const queuedTitles = new Map<string, string>();
+
+export function noteQueuedTitle(ref: string, title: string): void {
+  queuedTitles.delete(ref);
+  queuedTitles.set(ref, title);
+  while (queuedTitles.size > QUEUED_TITLES) queuedTitles.delete(queuedTitles.keys().next().value as string);
+}
+
+/** What a queued reference is called; null for any other entry. */
+export function queuedTitleOf(path: string): string | null {
+  return isPluginRef(path) ? (queuedTitles.get(path) ?? parsePluginRef(path)?.key ?? null) : null;
 }
 
 // ---- Opening one from its card ----
