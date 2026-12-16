@@ -171,14 +171,15 @@ function addressOf(from: string): URL | null {
  *
  * Two download addresses (a link, the catalog) are the same place only on the same scheme, host and port,
  * digits and all (`cdn1` is not `cdn2`), with the same query but for the version itself (`?publisher=a` is not
- * `?publisher=b`; `?v=1.0.0` and `?v=1.1.0` are one place), and with the same path but for its last two parts,
+ * `?publisher=b`; `?v=1.0.0` and `?v=1.1.0` are one place, wherever and however often it is written), and with the same path but for its last two parts,
  * the release's folder and the file, which are compared as file names are.
  */
 export function sameFile(a: [string, string], b: [string, string]): boolean {
   const [from, to] = [addressOf(a[0]), addressOf(b[0])];
   if (!from && !to) return letters(a) === letters(b);
   if (!from || !to || from.origin !== to.origin) return false;
-  if (from.search.replace(a[1], '') !== to.search.replace(b[1], '')) return false;
+  // Every time the version is there (`?v=1.0.0&file=plugin-1.0.0.fpplugin`), not only the first.
+  if (from.search.replaceAll(a[1], '') !== to.search.replaceAll(b[1], '')) return false;
   const [was, now] = [from.pathname.split('/'), to.pathname.split('/')];
   if (was.length !== now.length) return false;
   const fixed = was.length - 2;

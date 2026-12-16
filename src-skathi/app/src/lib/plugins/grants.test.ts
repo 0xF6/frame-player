@@ -263,6 +263,9 @@ it('a download is from the same place only from the same host, digits and all, a
   expect(sameFile([at('?feed=1'), '1.0.0'], [at('?feed=2'), '1.0.0'])).toBe(false);
   expect(sameFile([at('?publisher=example-a'), '1.0.0'], [at(''), '1.0.0'])).toBe(false);
   expect(sameFile([at('?publisher=example-a&v=1.0.0'), '1.0.0'], [at('?publisher=example-a&v=1.1.0'), '1.1.0'])).toBe(true);
+  // The version written more than once is taken out every time, and another publisher is still another place.
+  expect(sameFile([at('?v=1.0.0&file=plugin-1.0.0.fpplugin'), '1.0.0'], [at('?v=1.1.0&file=plugin-1.1.0.fpplugin'), '1.1.0'])).toBe(true);
+  expect(sameFile([at('?v=1.0.0&file=a-1.0.0.fpplugin'), '1.0.0'], [at('?v=1.1.0&file=b-1.1.0.fpplugin'), '1.1.0'])).toBe(false);
   // A file of the same name is not a download of it.
   expect(sameFile(was, ['org.example.shelf-1.1.0.fpplugin', '1.1.0'])).toBe(false);
 });
