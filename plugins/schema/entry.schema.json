@@ -56,9 +56,9 @@
     },
     "listing": { "description": "The number of the approved \"List a plugin\" issue.", "type": "integer", "minimum": 1 },
     "version": {
-      "description": "The listed version, as its plugin.json says it.",
+      "description": "The listed version, as its plugin.json says it: SemVer as the player and the kit read it (no leading zero in a numeric pre-release part, no empty part, build metadata allowed).",
       "type": "string",
-      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?$"
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
     },
     "api": { "description": "The plugin API version, as its plugin.json says it.", "type": "integer", "minimum": 1 },
     "tag": { "description": "The release's tag in the repository.", "type": "string", "pattern": "^[A-Za-z0-9._/-]{1,100}$" },

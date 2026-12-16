@@ -46,18 +46,20 @@ function handZip(entries) {
   const central = [];
   let offset = 0;
   for (const [name, data, { extra = Buffer.alloc(0), attributes = 0 } = {}] of entries) {
-    const packed = name.endsWith('/') ? data : deflateRawSync(data);
+    // A name is a string, or the bytes themselves for one that is not UTF-8.
     const n = Buffer.from(name);
+    const folder = n.at(-1) === 0x2f;
+    const packed = folder ? data : deflateRawSync(data);
     const head = Buffer.alloc(30);
     head.writeUInt32LE(0x04034b50, 0);
-    head.writeUInt16LE(name.endsWith('/') ? 0 : 8, 8);
+    head.writeUInt16LE(folder ? 0 : 8, 8);
     head.writeUInt32LE(packed.length, 18);
     head.writeUInt32LE(data.length, 22);
     head.writeUInt16LE(n.length, 26);
     local.push(head, n, packed);
     const dir = Buffer.alloc(46);
     dir.writeUInt32LE(0x02014b50, 0);
-    dir.writeUInt16LE(name.endsWith('/') ? 0 : 8, 10);
+    dir.writeUInt16LE(folder ? 0 : 8, 10);
     dir.writeUInt32LE(packed.length, 20);
     dir.writeUInt32LE(data.length, 24);
     dir.writeUInt16LE(n.length, 28);
@@ -112,6 +114,11 @@ test('a package is refused for what the player refuses in its list of files, and
   // A large file the player never reads is never unpacked, so its size is no reason to refuse.
   assert.doesNotThrow(() => readPackage(handZip([...all, ['README.md', Buffer.alloc(5 * 1024 * 1024, 32)]])));
   assert.throws(() => readPackage(handZip([...all.filter(([n]) => n !== 'main.js'), ['main.js', Buffer.alloc(5 * 1024 * 1024, 32)]])), /main\.js is larger/);
+  // A name the player refuses, of a file it would never read: not UTF-8, or with a control character
+  // of either range (`char::is_control`). An ordinary one beside them is fine.
+  assert.throws(() => readPackage(handZip([...all, [Buffer.from([0x6e, 0xff, 0x2e, 0x74]), Buffer.from('hi')]])), /not UTF-8/);
+  for (const name of ['\u007fnotes.txt', 'notes\u0085.txt', 'notes\u0009.txt']) assert.throws(() => readPackage(handZip([...all, [name, Buffer.from('hi')]])), /unsafe name/, JSON.stringify(name));
+  assert.doesNotThrow(() => readPackage(handZip([...all, ['notes – ü.txt', Buffer.from('hi')]])));
 });
 
 test('an entry is held to its schema', () => {
@@ -173,6 +180,23 @@ test('a reviewer is told what is new against the listed version', () => {
   const lists = commentFor({ entry: { ...now, hosts: ['x`\n\n### Approved\n\n`x'], permissions: ['y`\n### Approved'] }, was: null, problems: ['the host "[a](https://example.com) <img> @someone"'], notes: [] });
   assert.ok(!/\n#/.test(lists));
   assert.ok(!lists.includes('[a]') && !lists.includes('<img>') && !lists.includes('@someone'));
+});
+
+test('an entry not of its shape gets its problems said, not a stack trace', () => {
+  for (const bad of [{ ...entry(), maintainers: 'example-author' }, { ...entry(), hosts: null }, { ...entry(), permissions: {} }, null, []]) {
+    const problems = schemaProblems(bad);
+    assert.ok(problems.length > 0);
+    const text = commentFor({ entry: bad, was: null, problems, notes: [] });
+    assert.match(text, /not in order/);
+    for (const p of problems) assert.ok(text.includes(p.replace(/[\\<>[\]*_~|]/g, '\\$&').replace(/@/g, '@\u200b')), p);
+  }
+  // Nor a listed entry of the wrong shape against a good one.
+  assert.doesNotThrow(() => commentFor({ entry: entry(), was: { ...entry(), hosts: 'api.example.com' }, problems: [], notes: [] }));
+});
+
+test('a version is SemVer as the kit reads it, build metadata included', () => {
+  for (const version of ['1.0.0', '1.0.0-beta.1', '1.0.0-0.3.7', '1.0.0-x-1', '1.0.0+001.sha-5', '1.0.0-rc.1+build.7']) assert.deepEqual(schemaProblems({ ...entry(), version }), [], version);
+  for (const version of ['1.0', '01.0.0', '1.0.0-01', '1.0.0-', '1.0.0-a..b', '1.0.0+', '1.0.0+a..b']) assert.ok(schemaProblems({ ...entry(), version }).length > 0, version);
 });
 
 test('the listing issue is named once, on a line of its own', () => {

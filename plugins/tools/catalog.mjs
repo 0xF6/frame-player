@@ -79,6 +79,7 @@ export function entryProblems(entry, fileName) {
 // ---- A package, as the player reads it ----
 
 const u16 = (b, at) => b.readUInt16LE(at);
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const u32 = (b, at) => b.readUInt32LE(at);
 
 /**
@@ -113,13 +114,19 @@ export function unzip(bytes) {
     const attributes = u32(buf, at + 38);
     const local = u32(buf, at + 42);
     const raw = buf.subarray(at + 46, at + 46 + nameLen);
-    const name = raw.toString('utf8');
+    // Refused, not mended: the player's reader refuses every name that is not UTF-8 (`package.rs`).
+    let name;
+    try {
+      name = UTF8.decode(raw);
+    } catch {
+      throw new Error('a file name in the package is not UTF-8');
+    }
     // The name the reader goes by when an extra field gives another (`package.rs` `other_name`).
     const other = otherName(buf.subarray(at + 46 + nameLen, at + 46 + nameLen + extra));
     if (other && !other.equals(raw)) throw new Error(`the package has a file with two names: ${JSON.stringify(name)}`);
     at += 46 + nameLen + extra + comment;
     const path = name.endsWith('/') ? name.slice(0, -1) : name;
-    if (!path || /[\\:]/.test(name) || /[\x00-\x1f]/.test(name) || path.split('/').some((p) => p === '' || p === '.' || p === '..')) {
+    if (!path || /[\\:]/.test(name) || /[\x00-\x1f\x7f-\x9f]/.test(name) || path.split('/').some((p) => p === '' || p === '.' || p === '..')) {
       throw new Error(`the package has a file with an unsafe name: ${JSON.stringify(name)}`);
     }
     // Every name, a folder's too, the way the player counts them (`package.rs` `check_names`).
@@ -338,17 +345,23 @@ export function entryChange(was, now) {
   };
 }
 
+/** An object whose lists the comment's details read are lists. */
+const shaped = (e) => !!e && typeof e === 'object' && !Array.isArray(e) && ['maintainers', 'hosts', 'permissions'].every((k) => Array.isArray(e[k]));
+
 /** The pull request's comment for one entry, in Markdown. `text` is GitHub's: everything from the entry is code-quoted. */
 export function commentFor({ entry, was, problems, notes }) {
-  const lines = [`### ${code(entry.id)} ${code(entry.version)} — ${problems.length ? '❌ not in order' : '✅ in order'}`, ''];
+  const lines = [`### ${code(entry?.id ?? '?')} ${code(entry?.version ?? '?')} — ${problems.length ? '❌ not in order' : '✅ in order'}`, ''];
   for (const p of problems) lines.push(`- ❌ ${sentence(p)}`);
   for (const n of notes) lines.push(`- ${sentence(n)}`);
-  lines.push('', `**Category:** ${code(entry.category)}  **Licence:** ${code(entry.license)}  **Maintainers:** ${list(entry.maintainers ?? [])}`);
+  // An entry not of the shape the details read (`maintainers` a string, no object at all) has only its
+  // problems said: the schema's own say what is wrong with it, where a stack trace would say nothing.
+  if (!shaped(entry) || (was && !shaped(was))) return lines.join('\n');
+  lines.push('', `**Category:** ${code(entry.category)}  **Licence:** ${code(entry.license)}  **Maintainers:** ${list(entry.maintainers)}`);
   lines.push('', `**What the source is, as the author says:** ${code(entry.content)}`);
   lines.push('', '**What the consent sheet will say:**', '');
-  for (const p of entry.permissions ?? []) lines.push(`- ${Object.hasOwn(PERMISSION_WORDS, p) ? PERMISSION_WORDS[p] : 'Unknown'} (${code(p)})`);
+  for (const p of entry.permissions) lines.push(`- ${Object.hasOwn(PERMISSION_WORDS, p) ? PERMISSION_WORDS[p] : 'Unknown'} (${code(p)})`);
   if (entry.userHosts) lines.push('- Connects to an address the viewer gives it, their home network included (each asked about separately)');
-  lines.push(`- Hosts: ${list(entry.hosts ?? [])}`);
+  lines.push(`- Hosts: ${list(entry.hosts)}`);
   const change = entryChange(was, entry);
   if (was) {
     lines.push('', `**Against the listed ${code(was.version)}:**`, '');

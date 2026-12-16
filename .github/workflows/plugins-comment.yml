@@ -2,8 +2,10 @@
 # before. This runs with a token that can comment, so it runs nothing from the pull request: it reads
 # the artifact as text, takes the number only if it is a number and only if that pull request's head
 # is the commit, the repository and the branch the check ran on. The body is the run's word and nothing
-# signs it, and a pull request can rewrite the check (plugins.yml, plugins/tools, plugins/schema): for
-# one that changes any of those, the verdict is not posted, only a line saying a person reads it.
+# signs it, and a pull request can rewrite the check or what its run executes (plugins.yml,
+# plugins/tools, plugins/schema, the plugin kit the tool tests import, the toolchain `.prototools`
+# installs): for one that changes any of those, the verdict is not posted, only a line saying a person
+# reads it.
 name: Plugin catalog comment
 
 on:
@@ -44,7 +46,7 @@ jobs:
           [ "$head" = "$RAN_ON $RAN_REPO $RAN_BRANCH" ] || { echo "pull request $number is not where the check ran ($RAN_ON)"; exit 0; }
           # Read whole before it is searched: under pipefail a `grep -q` that stops early fails the pipe.
           files=$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[].filename')
-          if grep -qE '^(\.github/|plugins/tools/|plugins/schema/)' <<< "$files"; then
+          if grep -qE '^(\.github/|plugins/tools/|plugins/schema/|src-skathi/plugin-kit/|\.prototools$)' <<< "$files"; then
             printf '<!-- plugin-catalog-check -->\nThis pull request changes the catalog check itself, so what the check says here is not posted: a maintainer reads the change and the run.\n' > "$RUNNER_TEMP/body.md"
           else
             [ -f "$IN/comment.md" ] || printf '<!-- plugin-catalog-check -->\nThe check stopped before it could say anything: see the run.\n' > "$IN/comment.md"
