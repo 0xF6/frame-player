@@ -231,12 +231,46 @@ pub(crate) fn intro_find_films(film: &crate::plugins::remote::Film, neighbour: &
     intro_find_sources(&Source::Film(film), &Source::Film(neighbour))
 }
 
-/// The fingerprints kept of a plugin's films go with the plugin: in memory and on disk, by their references.
+/// The fingerprints kept of a plugin's films go with the plugin: in memory and on disk, by their references. A
+/// reading already under way when this runs keeps nothing either (`Retired`): its write is made under the same
+/// lock and checked against this removal first.
 pub(crate) fn forget_references(prefix: &str) {
+    let mut retired = retired().lock().unwrap_or_else(|e| e.into_inner());
+    retired.count += 1;
+    let count = retired.count;
+    retired.prefixes.push_back((count, prefix.to_string()));
+    while retired.prefixes.len() > RETIRED_KEPT {
+        retired.prefixes.pop_front();
+    }
     if let Ok(mut cache) = cache().lock() {
         cache.retain(|key, _| !key.0.starts_with(prefix));
     }
     disk::forget_where(|source| source.starts_with(prefix));
+}
+
+/// The removals of plugins' fingerprints so far, the last `RETIRED_KEPT` of them by prefix: what a reading begun
+/// before one of them must not keep.
+struct Retired {
+    count: u64,
+    prefixes: std::collections::VecDeque<(u64, String)>,
+}
+
+const RETIRED_KEPT: usize = 64;
+
+impl Retired {
+    /// Whether a removal since `since` covers `reference`. A removal too old to be named any more counts as one.
+    fn covers(&self, since: u64, reference: &str) -> bool {
+        if self.count == since {
+            return false;
+        }
+        let oldest = self.prefixes.front().map_or(self.count + 1, |(n, _)| *n);
+        oldest > since + 1 || self.prefixes.iter().any(|(n, prefix)| *n > since && reference.starts_with(prefix.as_str()))
+    }
+}
+
+fn retired() -> &'static Mutex<Retired> {
+    static RETIRED: std::sync::OnceLock<Mutex<Retired>> = std::sync::OnceLock::new();
+    RETIRED.get_or_init(|| Mutex::new(Retired { count: 0, prefixes: std::collections::VecDeque::new() }))
 }
 
 /// The longest piece, grown by its neighbours at the same alignment — or
@@ -286,27 +320,39 @@ fn fingerprint_file(path: &str, config: &Configuration, epoch: u64, part: Part) 
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     let stamp = disk::Stamp::of(path, &meta);
     let private = crate::thumbs::is_private(path);
-    kept_or_made(stamp, private, epoch, part, || decode(path, config, part))
+    kept_or_made(stamp, private, epoch, part, None, || decode(path, config, part))
 }
 
-/// From memory, from the disk (unless `private`), or made by `make` and kept in both.
-fn kept_or_made(stamp: disk::Stamp, private: bool, epoch: u64, part: Part, make: impl FnOnce() -> Result<Option<Fingerprint>, String>) -> Result<Option<Arc<Fingerprint>>, String> {
+/// From memory, from the disk (unless `private`), or made by `make` and kept in both. `since`: a plugin's film,
+/// read from that count of removals on (`Retired`) — kept in neither store when its plugin was removed meanwhile.
+fn kept_or_made(stamp: disk::Stamp, private: bool, epoch: u64, part: Part, since: Option<u64>, make: impl FnOnce() -> Result<Option<Fingerprint>, String>) -> Result<Option<Arc<Fingerprint>>, String> {
     let key = (stamp.path.clone(), stamp.len, stamp.mtime_ns, part);
     if let Some(hit) = cache().lock().map_err(|e| e.to_string())?.get(&key) {
         return Ok(Some(hit.clone()));
     }
     let file = if private { None } else { disk::dir().map(|dir| disk::file_in(&dir, &stamp, part)) };
     let kept = file.as_deref().and_then(|file| disk::read(file, &stamp));
+    let fresh = kept.is_none();
     let made = match kept {
         Some(kept) => kept,
         None => {
             let Some(made) = make()? else { return Ok(None) };
-            if let Some(file) = &file {
-                disk::write(file, &stamp, epoch, &made);
-            }
             made
         }
     };
+    // Both stores are written under the removals' lock, after asking it: a removal either comes before and is
+    // seen here, or after and deletes what was written.
+    let retired = since.map(|_| retired().lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(since), Some(retired)) = (since, &retired) {
+        if retired.covers(since, &stamp.path) {
+            return Ok(None);
+        }
+    }
+    if fresh {
+        if let Some(file) = &file {
+            disk::write(file, &stamp, epoch, &made);
+        }
+    }
     let made = Arc::new(made);
     let mut cache = cache().lock().map_err(|e| e.to_string())?;
     if cache.len() >= CACHE_ENTRIES {
@@ -323,13 +369,14 @@ fn fingerprint_film(film: &crate::plugins::remote::Film, config: &Configuration,
     use crate::plugins::{gate, remote};
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let since = retired().lock().unwrap_or_else(|e| e.into_inner()).count;
     let store = crate::plugins::Store::of_app();
     let limits = remote::Limits { bytes: FILM_BUDGET_BYTES, deadline: std::time::Instant::now() + FILM_DEADLINE };
     let reading = remote::Reading::new(gate::film_grants(&store, &film.plugin), gate::OWN_JAR, film, limits);
     let (mut input, reader) = remote::open(film, reading.clone())?;
     let stamp = disk::Stamp::of_film(&film.reference, reader.ranged.then_some(reader.total).flatten(), &reader.stamp);
     let private = crate::thumbs::is_private(&film.reference);
-    let made = kept_or_made(stamp, private, epoch, part, || {
+    let made = kept_or_made(stamp, private, epoch, part, Some(since), || {
         let made = decode_input(input.get(), config, part, &|| reading.over(), true)?;
         // A reading that failed or ran out is part of a window: not a fingerprint of it.
         let failed = reading.failure.lock().map(|f| f.is_some()).unwrap_or(true);
@@ -345,7 +392,7 @@ fn fingerprint_film(film: &crate::plugins::remote::Film, config: &Configuration,
 fn fingerprint_pieces(present: &crate::torrent::Present, config: &Configuration, epoch: u64, part: Part) -> Result<Option<Arc<Fingerprint>>, String> {
     let stamp = disk::Stamp::of_film(&format!("{}#pieces", present.path), Some(present.len), "");
     let private = crate::thumbs::is_private(&present.path);
-    kept_or_made(stamp, private, epoch, part, || {
+    kept_or_made(stamp, private, epoch, part, None, || {
         let deadline = std::time::Instant::now() + DEADLINE;
         let (mut input, refused) = crate::torrent::present::open(present, move || std::time::Instant::now() >= deadline)?;
         let made = decode_input(input.get(), config, part, &|| std::time::Instant::now() >= deadline, false)?;
@@ -722,6 +769,22 @@ pub(crate) mod disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plugin_removed_during_a_reading_keeps_nothing_of_it() {
+        let mut retired = Retired { count: 0, prefixes: std::collections::VecDeque::new() };
+        assert!(!retired.covers(0, "plugin://a/_/k"), "nothing removed since");
+        retired.count = 1;
+        retired.prefixes.push_back((1, "plugin://a/".into()));
+        assert!(retired.covers(0, "plugin://a/_/k"));
+        assert!(!retired.covers(0, "plugin://b/_/k"), "another plugin's film is kept");
+        assert!(!retired.covers(1, "plugin://a/_/k"), "a reading begun after the removal is the reinstall's");
+        // Removals too old to be named: whatever was read across them is not kept.
+        retired.count = 100;
+        retired.prefixes = (37..=100).map(|n| (n, format!("plugin://x{n}/"))).collect();
+        assert!(retired.covers(10, "plugin://b/_/k"));
+        assert!(!retired.covers(100, "plugin://b/_/k"));
+    }
 
     fn piece(start1: f64, end1: f64, start2: f64) -> Piece {
         Piece { start1, end1, start2 }

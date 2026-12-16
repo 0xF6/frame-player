@@ -103,8 +103,15 @@ impl Reading {
         if self.over() {
             return Err(self.fail(if Instant::now() >= self.limits.deadline { "out of time".into() } else { "over its budget".into() }));
         }
+        // No request asks for more than the budget has left: a part, or the whole of a server without ranges.
+        let budget = self.limits.bytes.saturating_sub(self.spent.load(Ordering::Relaxed));
+        if budget == 0 {
+            return Err(self.fail("over its budget".into()));
+        }
+        let len = if len == 0 { 0 } else { len.min(budget) };
+        let whole = WHOLE_LIMIT.min(usize::try_from(budget).unwrap_or(usize::MAX));
         let left = self.limits.deadline.saturating_duration_since(Instant::now());
-        let fetch = gate::fetch_part(&self.grants, &self.plugin, address, &self.headers, (from, len), WHOLE_LIMIT, self.jar);
+        let fetch = gate::fetch_part(&self.grants, &self.plugin, address, &self.headers, (from, len), whole, self.jar);
         let part = crate::net_runtime::block_on(async { tokio::time::timeout(left, fetch).await })
             .map_err(|_| self.fail("out of time".into()))?
             .map_err(|e| self.fail(e))?;
@@ -166,6 +173,11 @@ impl Reader {
             if !part.ranged {
                 // A server that gave a range once and not now: what it sends is not the part asked for.
                 return Err(self.reading.fail("the server stopped giving parts".into()));
+            }
+            // Another representation under the same address (a new upload, another server behind it): its
+            // bytes are not the rest of the first one's, and a fingerprint of both would be kept under the first.
+            if part.stamp != self.stamp || matches!((self.total, part.total), (Some(a), Some(b)) if a != b) {
+                return Err(self.reading.fail("the film changed while it was read".into()));
             }
             if part.bytes.is_empty() {
                 return Ok(0);
@@ -451,9 +463,41 @@ mod tests {
         let (reading, _) = reading(&[&origin], CHUNK + 10);
         let mut r = Reader::open(reading.clone(), &format!("{origin}/film")).unwrap();
         r.seek(CHUNK * 2).unwrap();
-        let mut out = vec![0; 10];
+        // No request asks past the budget: what is left of it is fetched, and nothing after.
+        let mut out = vec![0; 64];
+        assert_eq!(r.read(&mut out).unwrap(), 10);
+        assert_eq!(reading.spent(), CHUNK + 10);
+        r.seek(CHUNK * 3).unwrap();
         assert!(r.read(&mut out).unwrap_err().contains("budget"));
-        assert!(reading.over());
+        assert!(reading.failure.lock().unwrap().is_some(), "a reading cut by its budget keeps no fingerprint");
+    }
+
+    #[test]
+    fn a_film_that_changes_while_it_is_read_is_no_film() {
+        let body = vec![3u8; CHUNK as usize * 3];
+        // The first part says one representation, every later one another.
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (origin, _) = server(Vec::new(), move |head| {
+            if head.split(' ').nth(1)? != "/swapped" {
+                return None;
+            }
+            let (from, tag) = if first.swap(false, Ordering::SeqCst) { (0, "v1") } else { (CHUNK, "v2") };
+            let part = &body[from as usize..(from + CHUNK) as usize];
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nETag: \"{tag}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                from + CHUNK - 1,
+                body.len(),
+                part.len()
+            );
+            Some([head.into_bytes(), part.to_vec()].concat())
+        });
+        let (reading, _) = reading(&[&origin], u64::MAX);
+        let mut r = Reader::open(reading.clone(), &format!("{origin}/swapped")).unwrap();
+        assert_eq!(r.stamp, "\"v1\"");
+        r.seek(CHUNK).unwrap();
+        let mut out = vec![0; 16];
+        assert!(r.read(&mut out).unwrap_err().contains("changed"));
+        assert!(reading.failure.lock().unwrap().is_some());
     }
 
     #[test]

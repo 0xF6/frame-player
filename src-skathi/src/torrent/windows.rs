@@ -13,12 +13,12 @@
 //! `torrent::present`, which refuses any byte outside them: an estimate that fell short ends that fingerprint,
 //! it does not read the hole.
 //!
-//! One pull at a time, the newest winning: an earlier one stops at its next look (`PULLS`).
+//! One search at a time, the newest winning: an earlier one's pulls stop at their next look (`PULLS`). A search
+//! takes its turn once (`take_turn`) and keeps it across its pulls, so an older search never takes it back.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::dirs::folder_for;
 use super::TorrentService;
 use crate::intro::{Part, HEAD_SECONDS, TAIL_SECONDS};
 
@@ -31,6 +31,15 @@ const EDGE: u64 = 8 * 1024 * 1024;
 const LOOK: Duration = Duration::from_secs(1);
 
 static PULLS: AtomicU64 = AtomicU64::new(0);
+
+/// A search's turn: every pull it makes is made under it, and a newer search's ends them.
+pub(crate) fn take_turn() -> u64 {
+    PULLS.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn has_turn(turn: u64) -> bool {
+    PULLS.load(Ordering::SeqCst) == turn
+}
 
 /// A file of a torrent as the page names it.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -127,8 +136,9 @@ impl TorrentService {
             })
             .ok()
             .flatten()?;
-        let dirs = Self::download_dir().ok()?;
-        let path = folder_for(&dirs, &info_hash, None).join(rel);
+        // Where this torrent writes, not where a fresh lookup would find a folder of the same hash: the download
+        // root may have changed under a running torrent, and the piece map is of the handle's own copy.
+        let path = handle.output_folder().join(rel);
         Some((have, piece_len, offset, len, path.to_string_lossy().into_owned()))
     }
 
@@ -144,21 +154,27 @@ impl TorrentService {
     }
 
     /// The file's windows for `parts`, asked of the swarm before anything else of it and waited for until
-    /// `deadline`. `None` when the time ran out, or a newer pull took over.
-    pub async fn pull(self: &Arc<Self>, file: &FileRef, duration: f64, parts: &[Part], deadline: Instant) -> Result<Option<Present>, String> {
-        let turn = PULLS.fetch_add(1, Ordering::SeqCst) + 1;
+    /// `deadline`, under the search's `turn` (`take_turn`). `None` when the time ran out, or a newer search took over.
+    pub async fn pull(self: &Arc<Self>, file: &FileRef, duration: f64, parts: &[Part], deadline: Instant, turn: u64) -> Result<Option<Present>, String> {
+        if !has_turn(turn) {
+            return Ok(None);
+        }
         if let Some(present) = self.present(file, duration, parts).await {
-            return Ok(Some(present));
+            return Ok(has_turn(turn).then_some(present));
         }
         // Selects the file and starts the torrent, as a prefetch does.
         let info_hash = file.info_hash.to_ascii_lowercase();
         let handle = self.select(&info_hash, file.index).await?;
         let mut stream = handle.clone().stream(file.index).await.map_err(|e| format!("stream: {e:#}"))?;
         loop {
-            if PULLS.load(Ordering::SeqCst) != turn || Instant::now() >= deadline {
+            if !has_turn(turn) || Instant::now() >= deadline {
                 return Ok(None);
             }
             let Some((have, piece_len, offset, len, path)) = self.pieces(&info_hash, file.index).await else { return Ok(None) };
+            // Asked again after the wait for the map: a newer search neither gets this window nor has its stream moved.
+            if !has_turn(turn) {
+                return Ok(None);
+            }
             let spans = window_spans(len, duration, parts);
             match first_missing(&have, piece_len, offset, &spans) {
                 None => return Ok(Some(Present { path, len, spans })),

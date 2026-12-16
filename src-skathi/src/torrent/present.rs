@@ -22,7 +22,8 @@ const EPERM: c_int = 1;
 const EIO: c_int = 5;
 const AVIO_BUFFER: usize = 64 * 1024;
 
-/// What a read was refused: the decoder asked for a byte outside the windows.
+/// What a read was refused or failed: the decoder asked for a byte outside the windows, or the file gave less
+/// than it should have (cut short since it was measured, an error of the disk). Either way no fingerprint.
 #[derive(Default)]
 pub(crate) struct Refused(AtomicBool);
 
@@ -51,8 +52,15 @@ impl Reader {
             self.refused.0.store(true, Ordering::SeqCst);
             return Err(());
         }
-        self.file.seek(SeekFrom::Start(self.pos)).map_err(|_| ())?;
-        let got = self.file.read(&mut out[..n]).map_err(|_| ())?;
+        // Nothing read inside a window before the length measured is a file cut short, not its end: a failure,
+        // so that it is told from a file read to its last byte.
+        let got = match self.file.seek(SeekFrom::Start(self.pos)).and_then(|_| self.file.read(&mut out[..n])) {
+            Ok(got) if got > 0 => got,
+            _ => {
+                self.refused.0.store(true, Ordering::SeqCst);
+                return Err(());
+            }
+        };
         self.pos += got as u64;
         Ok(got)
     }

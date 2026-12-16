@@ -814,7 +814,13 @@ pub(crate) async fn fetch_part(
         let mut answer = request.send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
         if answer.status().is_redirection() {
             let next = answer.headers().get("location").and_then(|v| v.to_str().ok()).and_then(|v| url.join(v).ok());
-            url = next.ok_or_else(|| format!("{} leads nowhere", host(&url)))?;
+            let next = next.ok_or_else(|| format!("{} leads nowhere", host(&url)))?;
+            // The plugin's headers and its cookies go with every hop, so a hop off an encrypted connection would
+            // send them in the clear: refused, whatever the plugin may reach.
+            if url.scheme() == "https" && next.scheme() != "https" {
+                return Err(format!("{} leads off an encrypted connection", host(&url)));
+            }
+            url = next;
             continue;
         }
         let ranged = answer.status().as_u16() == 206;
