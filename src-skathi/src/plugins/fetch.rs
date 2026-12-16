@@ -264,14 +264,23 @@ fn folder() -> Result<PathBuf, String> {
     Ok(own.as_ref().map(|o| o.dir.clone()).unwrap_or_default())
 }
 
+/// The longest wait for the root's lock ([`SWEEPING`]): another player holds it while it makes a folder
+/// or sweeps a few, and one that has held it this long is stopped (a debugger, a suspended copy).
+const SWEEP_WAIT: Duration = Duration::from_secs(2);
+
+/// The root's lock, or an error once [`SWEEP_WAIT`] is over: a blocking wait would hold the download
+/// sheet, which the viewer cannot close, for as long as the other player stays stopped.
 fn sweeping(root: &Path) -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(root)?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(SWEEPING))?;
-    lock.lock()?;
+    super::disk::lock_within(&lock, SWEEP_WAIT)?;
     Ok(lock)
 }
 
-/// A new folder in `root`, its owner's lock taken while no sweep runs.
+/// A new folder in `root`, its owner's lock taken while no sweep runs. Without the root's lock there is
+/// no folder: made beside a sweep that holds it, the folder could be deleted before its owner's file is
+/// locked, and this player would keep a folder that is gone for its life. The download is refused
+/// instead, and the next one claims again.
 fn claim(root: &Path) -> Result<Own, String> {
     let failed = |e: std::io::Error| format!("{}: {e}", root.display());
     let _sweeping = sweeping(root).map_err(failed)?;
@@ -292,6 +301,8 @@ fn claim(root: &Path) -> Result<Own, String> {
 /// another player's, on the same cache (a development build beside the installed one, a second copy
 /// the single instance did not catch: `SK_SINGLE_INSTANCE=0`, `open -n`), and its download may be
 /// waiting on a consent sheet: it stays, as does one whose lock the system cannot be asked about.
+/// No sweep while another player has held the root's lock past [`SWEEP_WAIT`]: what is left waits
+/// for the next download.
 fn sweep(root: &Path, own: &Path) {
     let Ok(_sweeping) = sweeping(root) else { return };
     let Ok(entries) = std::fs::read_dir(root) else { return };
@@ -573,6 +584,34 @@ mod tests {
         let error = fetched(Ask::Link { url: "http://plugins.example.com/a.fpplugin".into(), hash: format!("sha256:{}", "0".repeat(64)) }).unwrap_err();
         assert_eq!(error, Failure::new(Kind::NotHttps, "").wire());
         assert!(tickets().is_empty());
+    }
+
+    #[test]
+    fn a_player_stopped_while_it_holds_the_roots_lock_holds_up_neither_a_claim_nor_a_sweep() {
+        let root = super::super::package::tests::temp_dir("downloads-stopped");
+        let ended = {
+            let gone = claim(&root).unwrap();
+            gone.dir.clone()
+        };
+        // Another player, stopped in the middle of a sweep of its own: the root's lock stays held.
+        let stopped = std::fs::OpenOptions::new().write(true).open(root.join(SWEEPING)).unwrap();
+        stopped.lock().unwrap();
+        let (done, answer) = std::sync::mpsc::channel();
+        {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let claimed = claim(&root).map(|_| ());
+                sweep(&root, &root.join("none"));
+                let _ = done.send(claimed);
+            });
+        }
+        let claimed = answer.recv_timeout(SWEEP_WAIT * 4).expect("a claim and a sweep each give up after SWEEP_WAIT");
+        assert!(claimed.is_err(), "no folder without the root's lock");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "nothing made, nothing swept: {root:?}");
+        assert!(ended.exists());
+        drop(stopped);
+        assert!(claim(&root).is_ok(), "the next one claims");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

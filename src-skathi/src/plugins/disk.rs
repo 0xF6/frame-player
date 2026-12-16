@@ -32,6 +32,22 @@ fn patient<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     f()
 }
 
+/// Takes `file`'s lock between processes, waiting at most `wait` for another to let it go. Those
+/// locks are held for moments (a small file read and written, a folder made); one held longer is a
+/// process stopped while it holds it (a debugger, a suspended copy), and a blocking `lock()` would wait
+/// for it with nothing able to interrupt the wait: no async deadline reaches a thread blocked in it.
+pub fn lock_within(file: &std::fs::File, wait: Duration) -> Result<()> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(Error::new(ErrorKind::WouldBlock, format!("another process has held the lock for over {wait:?}"))),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 /// `path` with nothing left to resolve, in the form a person writes: Windows answers a verbatim one
 /// (`\\?\D:\plugins\shelf`), which this player would keep and show. The standard library takes the
 /// ordinary form of a long path too.

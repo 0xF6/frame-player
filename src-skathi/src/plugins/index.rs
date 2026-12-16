@@ -47,6 +47,8 @@ const MAX_AVATAR: u64 = 64 * 1024;
 const FRESH: Duration = Duration::from_secs(10 * 60);
 /// All of a catalog link's card, the picture included: as long as a download may take.
 const CARD_TIME: Duration = Duration::from_secs(90);
+/// The longest wait for another player's lock on the catalog's sequence ([`floor_lock`]).
+const FLOOR_WAIT: Duration = Duration::from_secs(5);
 
 /// One listed plugin, as the player needs it. The index carries more (the repository, the licence, the
 /// commit); a field this player does not know is ignored.
@@ -242,6 +244,9 @@ fn take(file: &Path, bytes: &[u8], sig: &str, keys: &[[u8; 32]]) -> Result<Index
 
 /// The lock between processes over the floor in `file`, held while the file is open. One that cannot be
 /// had refuses the catalog, as a floor that cannot be read does: unguarded, the floor could go down.
+/// Another player holds it for a read and a write of a few bytes; one that has held it for
+/// [`FLOOR_WAIT`] is stopped, and the catalog is refused well inside the viewer's deadline
+/// ([`CARD_TIME`], the download's) instead of waiting for it to go on.
 fn floor_lock(file: &Path) -> Result<std::fs::File, Failure> {
     let path = file.with_extension("lock");
     let unlocked = |e: String| Failure::new(Kind::CatalogUnavailable, format!("the plugin catalog's sequence cannot be locked: {e}"));
@@ -249,7 +254,7 @@ fn floor_lock(file: &Path) -> Result<std::fs::File, Failure> {
         std::fs::create_dir_all(dir).map_err(|e| unlocked(e.to_string()))?;
     }
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| unlocked(e.to_string()))?;
-    lock.lock().map_err(|e| unlocked(e.to_string()))?;
+    super::disk::lock_within(&lock, FLOOR_WAIT).map_err(|e| unlocked(e.to_string()))?;
     Ok(lock)
 }
 
@@ -442,6 +447,31 @@ mod tests {
         let taken = ours.join().unwrap();
         assert_eq!(taken.map(|i| i.sequence).map_err(|f| f.kind), Err(Kind::CatalogUnverified));
         assert_eq!(seen_at(&file), Ok(9), "the floor never goes down");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn another_process_stopped_while_it_holds_the_lock_refuses_the_catalog_in_time() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-stopped");
+        let file = dir.join("plugin-index.seq");
+        let key = test_key();
+        let sig = sign(&key, INDEX.as_bytes());
+        let keys = [public(&key)];
+        keep_seen(&file, 3).unwrap();
+        // Another player stopped (a debugger, a suspended copy) between its reading and its writing.
+        let stopped = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file.with_extension("lock")).unwrap();
+        stopped.lock().unwrap();
+        let (done, answer) = std::sync::mpsc::channel();
+        {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                let _ = done.send(take(&file, INDEX.as_bytes(), &sig, &keys).map(|i| i.sequence).map_err(|f| f.kind));
+            });
+        }
+        let taken = answer.recv_timeout(FLOOR_WAIT * 3).expect("the wait for the lock ends after FLOOR_WAIT");
+        assert_eq!(taken, Err(Kind::CatalogUnavailable));
+        assert_eq!(seen_at(&file), Ok(3), "nothing written without the lock");
+        drop(stopped);
         let _ = std::fs::remove_dir_all(dir);
     }
 
