@@ -41,6 +41,7 @@ use serde::Serialize;
 
 use manifest::{valid_id, Ask, Manifest, Permission, Section};
 use package::{Package, Texts};
+pub use state::Choice;
 use state::{normal_fingerprint, normal_origin, private_origin, valid_secret_key, Level, Record, Source, State, MAX_ADDRESSES, MAX_ORIGINS, MAX_SECRETS};
 use values::Values;
 
@@ -395,8 +396,9 @@ impl Store {
     /// Installs the package at `path`, which must still be the one the viewer was shown (`hash`,
     /// from [`Store::inspect`]). Installing is approving: the sheet they confirmed named its hosts
     /// and its permissions. A new plugin is installed switched off; an update keeps the switch, the
-    /// level, the store and the granted addresses. It takes the place of one in developer mode.
-    pub fn install(&self, path: &Path, hash: &str) -> Result<Info, String> {
+    /// level, the store and the granted addresses; the sheet's switches of optional permissions
+    /// (`choice`) are saved with the approval. It takes the place of one in developer mode.
+    pub fn install(&self, path: &Path, hash: &str, choice: &Choice) -> Result<Info, String> {
         let package = Package::read(path)?;
         if package.hash() != hash {
             return Err("the package changed since it was looked at".into());
@@ -410,7 +412,7 @@ impl Store {
             nothing_left(s, id)?;
             self.installed(id, s)?;
             package.write_to(&dir)?;
-            s.approve(&package.manifest, hash);
+            s.approve(&package.manifest, hash, choice);
             let record = s.plugins.entry(id.clone()).or_default();
             record.enabled &= record.dev().is_none();
             record.source = Some(Source::File { name });
@@ -437,7 +439,7 @@ impl Store {
             if s.plugins.get(&id).and_then(Record::dev).is_some_and(|from| from != path) {
                 return Err(format!("the plugin {id} runs from another folder: remove it to run it from this one"));
             }
-            s.approve(&package.manifest, &package.hash());
+            s.approve(&package.manifest, &package.hash(), &Choice::default());
             let record = s.plugins.entry(id).or_default();
             record.enabled = true;
             record.source = Some(Source::Dev { path });
@@ -448,8 +450,9 @@ impl Store {
 
     /// Switches a plugin on or off. On, `hash` is the package the viewer agreed to: the files on
     /// disk must still be it, and it becomes the approved one (a folder put there by hand is
-    /// approved here, by the same sheet an installation shows).
-    pub fn set_enabled(&self, id: &str, on: bool, hash: &str) -> Result<Info, String> {
+    /// approved here, by the same sheet an installation shows), with that sheet's switches of optional
+    /// permissions (`choice`) in the same record: an approval never stands without them. Off ignores it.
+    pub fn set_enabled(&self, id: &str, on: bool, hash: &str, choice: &Choice) -> Result<Info, String> {
         if !on {
             // Off whatever became of the files: a package that cannot be read is still switched off.
             let dir = self.dir_of(id)?;
@@ -470,7 +473,7 @@ impl Store {
             if package.hash() != hash && s.plugins.get(id).and_then(Record::dev).is_none() {
                 return Err("the plugin's files changed since they were looked at".into());
             }
-            s.approve(&package.manifest, &package.hash());
+            s.approve(&package.manifest, &package.hash(), choice);
             let record = s.plugins.entry(id.to_string()).or_default();
             record.enabled = true;
             let record = record.clone();
@@ -545,7 +548,7 @@ impl Store {
             speaks(&package.manifest)?;
             self.change(|s| {
                 allowed(s, id, None)?;
-                s.approve(&package.manifest, &hash);
+                s.approve(&package.manifest, &hash, &Choice::default());
                 Ok(())
             })?;
         }
@@ -828,8 +831,8 @@ mod tests {
         let hosts = if permissions.contains("\"net\"") { r#"["api.example.com"]"# } else { "[]" };
         let file = package_file(dir, &format!("{id}.fpplugin"), &manifest(id, hosts, user_hosts, permissions), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
-        store.install(&file, &hash).unwrap();
-        store.set_enabled(id, true, &hash).unwrap();
+        store.install(&file, &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         hash
     }
 
@@ -860,7 +863,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(store.list().unwrap_err().contains("later version"));
         assert!(store.ids().is_err() && store.source(id).is_err() && store.store_get(id, false, "a").is_err());
-        assert!(store.set_enabled(id, false, "").is_err() && store.remove(id).is_err());
+        assert!(store.set_enabled(id, false, "", &Choice::default()).is_err() && store.remove(id).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "kept as it was");
         assert!(store.root.join(id).exists() && store.root.join("org.example.other").exists() && store.data.join(id).exists());
         assert!(DROPPED.lock().unwrap().is_empty(), "no partition was deleted");
@@ -888,8 +891,8 @@ mod tests {
         let ru = &seen.plugin.labels["ru"];
         assert_eq!((ru.name.as_deref(), ru.sections["library"].as_str(), ru.reasons["why.storage"].as_str()), (Some("Polka"), "Biblioteka", "Dlya polki"));
 
-        assert!(store.install(&file, "not the hash").is_err());
-        let info = store.install(&file, &seen.plugin.hash).unwrap();
+        assert!(store.install(&file, "not the hash", &Choice::default()).is_err());
+        let info = store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.approved && !info.enabled);
         assert_eq!(info.source, Some(Source::File { name: "a.fpplugin".into() }));
         assert_eq!(info.fetch, ["https://api.example.com/*"]);
@@ -899,13 +902,13 @@ mod tests {
         assert!(store.secret_get(id, "token").is_err() && store.secret_set(id, "token", "x").is_err());
         assert!(store.may_reach(id, "https://api.example.com/").is_err());
 
-        let on = store.set_enabled(id, true, &info.hash).unwrap();
+        let on = store.set_enabled(id, true, &info.hash, &Choice::default()).unwrap();
         assert!(on.enabled && on.permissions.iter().all(|p| p.granted));
         assert_eq!(store.source(id).unwrap().main, "1");
         assert!(store.may_reach(id, "https://api.example.com/stream").is_ok());
         assert!(store.may_reach(id, "https://example.com/").is_err());
 
-        let off = store.set_enabled(id, false, "").unwrap();
+        let off = store.set_enabled(id, false, "", &Choice::default()).unwrap();
         assert!(!off.enabled && off.approved);
         assert!(store.source(id).is_err());
         let _ = std::fs::remove_dir_all(dir);
@@ -951,9 +954,33 @@ mod tests {
         assert!(store.set_permission(id, Permission::Storage, false).is_err(), "a required one is not switched");
         assert!(store.set_permission(id, Permission::Playback, true).is_err(), "nor one it never named");
         // Given on the sheet of its installation, while it is still off.
-        store.set_enabled(id, false, &hash).unwrap();
+        store.set_enabled(id, false, &hash, &Choice::default()).unwrap();
         store.set_permission(id, Permission::Secrets, true).unwrap();
         assert!(store.list().unwrap()[0].permissions.iter().all(|p| p.granted));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_permission_the_sheet_withholds_is_never_approved_with_the_files() {
+        let (store, dir) = store("withheld");
+        let id = "org.example.withheld";
+        let permissions = r#"[{"name":"storage"},{"name":"secrets","optional":true}]"#;
+        running(&store, &dir, id, false, permissions);
+        store.set_permission(id, Permission::Secrets, true).unwrap();
+        // Changed files are asked about again; the sheet takes the permission back, and the switch is saved with it.
+        std::fs::write(store.root.join(id).join("main.js"), "2").unwrap();
+        let hash = store.list().unwrap()[0].hash.clone();
+        let refuse = Choice { give: vec![], refuse: vec![Permission::Secrets] };
+        let on = store.set_enabled(id, true, &hash, &refuse).unwrap();
+        assert!(on.enabled && on.approved && on.permissions.iter().any(|p| p.ask.name == Permission::Secrets && !p.granted));
+        assert!(store.secret_set(id, "token", "x").is_err());
+        // An update's sheet likewise, in the one call that approves it.
+        let v2 = package_file(&dir, "v2.fpplugin", &manifest(id, "[]", false, permissions), "3");
+        let seen = store.inspect(&v2).unwrap().plugin.hash;
+        let info = store.install(&v2, &seen, &Choice { give: vec![Permission::Secrets], refuse: vec![] }).unwrap();
+        assert!(info.permissions.iter().all(|p| p.granted));
+        let info = store.install(&v2, &seen, &refuse).unwrap();
+        assert!(info.enabled && !info.permissions.iter().all(|p| p.granted));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -966,8 +993,8 @@ mod tests {
         let listed = &store.list().unwrap()[0];
         assert!(!listed.approved && !listed.enabled && listed.hash != hash && listed.fetch.is_empty());
         assert!(store.source(id).unwrap_err().contains("changed"));
-        assert!(store.set_enabled(id, true, &hash).is_err(), "the old approval is not for these files");
-        assert!(store.set_enabled(id, true, &listed.hash).unwrap().enabled);
+        assert!(store.set_enabled(id, true, &hash, &Choice::default()).is_err(), "the old approval is not for these files");
+        assert!(store.set_enabled(id, true, &listed.hash, &Choice::default()).unwrap().enabled);
         assert_eq!(store.source(id).unwrap().main, "2");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1018,7 +1045,7 @@ mod tests {
         let seen = store.inspect(&v2).unwrap();
         assert_eq!(seen.installed.as_ref().unwrap().hash, h1);
         assert_eq!(seen.plugin.hosts.len(), 2);
-        let info = store.install(&v2, &seen.plugin.hash).unwrap();
+        let info = store.install(&v2, &seen.plugin.hash, &Choice::default()).unwrap();
         assert!(info.enabled && info.approved);
         assert_eq!(info.level, Level::Process);
         assert_eq!(info.fetch, ["https://api.example.com/*", "https://*.example.net/*", "http://192.168.1.20:8420/*"]);
@@ -1036,9 +1063,9 @@ mod tests {
         assert!(store.grant_origin(closed, "http://192.168.1.20:8420", &[]).unwrap_err().contains("did not ask"));
         let open = "org.example.open";
         let hash = running(&store, &dir, open, true, ALL);
-        store.set_enabled(open, false, "").unwrap();
+        store.set_enabled(open, false, "", &Choice::default()).unwrap();
         assert!(store.grant_origin(open, "http://192.168.1.20:8420", &[]).is_err(), "off");
-        store.set_enabled(open, true, &hash).unwrap();
+        store.set_enabled(open, true, &hash, &Choice::default()).unwrap();
         assert!(store.grant_origin(open, "ftp://192.168.1.20", &[]).is_err());
         for n in 0..MAX_ORIGINS {
             store.grant_origin(open, &format!("http://192.168.1.{n}:8420"), &[]).unwrap();
@@ -1129,7 +1156,7 @@ mod tests {
 
         saves_fail(&store, true);
         let before = store.list().unwrap();
-        assert!(store.install(&v2, &hash).is_err());
+        assert!(store.install(&v2, &hash, &Choice::default()).is_err());
         assert_eq!((store.list().unwrap(), store.source(id).unwrap().main.as_str(), asides(&store)), (before.clone(), "1", 0));
         assert!(store.remove(id).is_err());
         assert_eq!((store.list().unwrap(), asides(&store)), (before, 0));
@@ -1137,7 +1164,7 @@ mod tests {
         assert_eq!(store.secret_get(id, "token").unwrap().as_deref(), Some("s3"));
 
         saves_fail(&store, false);
-        store.install(&v2, &hash).unwrap();
+        store.install(&v2, &hash, &Choice::default()).unwrap();
         assert_eq!((store.source(id).unwrap().main.as_str(), asides(&store)), ("2", 0));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1165,7 +1192,7 @@ mod tests {
         let aside = disk::set_aside(&place).unwrap().unwrap();
         v2.write_to(&place).unwrap();
         let mut state = store.state().unwrap();
-        state.approve(&v2.manifest, &v2.hash());
+        state.approve(&v2.manifest, &v2.hash(), &Choice::default());
         state.save(&store.state_file()).unwrap();
         store.tidy();
         assert!(!aside.exists() && store.source(id).unwrap().main == "2");
@@ -1193,7 +1220,7 @@ mod tests {
         saves_fail(&store, true);
         assert!(store.remove(id).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
-        assert!(store.install(&file, &hash).is_err());
+        assert!(store.install(&file, &hash, &Choice::default()).is_err());
         assert_eq!((script().as_str(), asides(&store)), ("by hand", 0));
         saves_fail(&store, false);
         // Ended in a removal, and in an installation over it.
@@ -1218,14 +1245,14 @@ mod tests {
         let file = package_file(&dir, "1.fpplugin", &manifest(id, "[]", false, "[]"), "1");
         let hash = store.inspect(&file).unwrap().plugin.hash;
         saves_fail(&store, true);
-        assert!(store.install(&file, &hash).is_err());
+        assert!(store.install(&file, &hash, &Choice::default()).is_err());
         assert!(!place.exists() && asides(&store) == 0);
         saves_fail(&store, false);
         // Ended before the state was saved.
         Package::read(&file).unwrap().write_to(&place).unwrap();
         store.tidy();
         assert!(store.list().unwrap().is_empty() && !place.exists() && asides(&store) == 0);
-        store.install(&file, &hash).unwrap();
+        store.install(&file, &hash, &Choice::default()).unwrap();
         assert!(store.list().unwrap()[0].approved && asides(&store) == 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1239,7 +1266,7 @@ mod tests {
         // Written, not saved, and held when it was to be undone.
         Package::read(&file).unwrap().write_to(&store.root.join(id)).unwrap();
         let hash = store.inspect(&file).unwrap().plugin.hash;
-        assert!(store.set_enabled(id, true, &hash).is_err());
+        assert!(store.set_enabled(id, true, &hash, &Choice::default()).is_err());
         assert!(store.state().unwrap().plugins.is_empty() && !store.root.join(id).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1258,20 +1285,20 @@ mod tests {
         let drops = store.drop_partition;
         store.drop_partition = |_| Err("held".into());
         // One that is here keeps its own.
-        store.install(&file, &hash).unwrap();
+        store.install(&file, &hash, &Choice::default()).unwrap();
         store.remove(id).unwrap();
         assert!(store.list().unwrap().is_empty() && store.state().unwrap().leaving.contains_key(id));
-        assert!(store.install(&file, &hash).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         by_hand(&store, id, "1");
-        assert!(store.set_enabled(id, true, &store.list().unwrap()[0].hash).unwrap_err().contains("held"));
+        assert!(store.set_enabled(id, true, &store.list().unwrap()[0].hash, &Choice::default()).unwrap_err().contains("held"));
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         // Nor where nothing says whose the partition was.
         std::fs::remove_file(store.state_file()).unwrap();
-        assert!(store.install(&file, &hash).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
+        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("held") && store.dev_folder(&work).is_err());
         assert!(store.list().unwrap().is_empty());
 
         store.drop_partition = drops;
-        store.install(&file, &hash).unwrap();
+        store.install(&file, &hash, &Choice::default()).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1305,8 +1332,8 @@ mod tests {
         // A developer's: its files are elsewhere, and only its values are left here.
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
         std::fs::remove_file(store.state_file()).unwrap();
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash).unwrap();
-        store.set_enabled(id, true, &hash).unwrap();
+        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1319,8 +1346,8 @@ mod tests {
         store.store_set(id, false, "a", "1".into()).unwrap();
         std::fs::write(store.state_file(), "{ not json").unwrap();
         assert!(store.root.join(id).exists());
-        store.install(&dir.join(format!("{id}.fpplugin")), &hash).unwrap();
-        store.set_enabled(id, true, &hash).unwrap();
+        store.install(&dir.join(format!("{id}.fpplugin")), &hash, &Choice::default()).unwrap();
+        store.set_enabled(id, true, &hash, &Choice::default()).unwrap();
         assert!(store.store_all(id, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1334,11 +1361,11 @@ mod tests {
         let v2 = package_file(&dir, "2.fpplugin", &manifest(id, "[]", true, ALL), "2");
         let hash = store.inspect(&v2).unwrap().plugin.hash;
         std::fs::remove_dir_all(store.root.join(id)).unwrap();
-        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install(&v2, &hash).is_err());
+        assert!(store.inspect(&v2).unwrap_err().contains("remove it first") && store.install(&v2, &hash, &Choice::default()).is_err());
         assert!(store.list().unwrap()[0].error.is_some(), "listed, to be removed");
         store.remove(id).unwrap();
         assert!(store.inspect(&v2).unwrap().installed.is_none());
-        let info = store.install(&v2, &hash).unwrap();
+        let info = store.install(&v2, &hash, &Choice::default()).unwrap();
         assert!(!info.enabled && info.origins.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1354,10 +1381,10 @@ mod tests {
         assert!(store.list().unwrap().is_empty());
         assert_eq!(store.state().unwrap().leaving[id], ["token"]);
         let file = dir.join(format!("{id}.fpplugin"));
-        assert!(store.install(&file, &hash).unwrap_err().contains("not deleted yet"));
+        assert!(store.install(&file, &hash, &Choice::default()).unwrap_err().contains("not deleted yet"));
         // The system's store gives way.
         crate::credentials::set(&secret_store(id), "token", "s3").unwrap();
-        store.install(&file, &hash).unwrap();
+        store.install(&file, &hash, &Choice::default()).unwrap();
         assert!(store.state().unwrap().leaving.is_empty() && !store.data.join(id).exists());
         assert_eq!(crate::credentials::get(&secret_store(id), "token").unwrap(), None);
         let _ = std::fs::remove_dir_all(dir);
@@ -1425,7 +1452,7 @@ mod tests {
         assert!(store.store_set(id, false, "a", "1".into()).is_err(), "not before the new files run");
         assert_eq!(store.source(id).unwrap().main, "2");
         store.store_set(id, false, "a", "1".into()).unwrap();
-        store.set_enabled(id, false, "").unwrap();
+        store.set_enabled(id, false, "", &Choice::default()).unwrap();
         assert!(store.source(id).is_err());
         assert!(store.dev_folder(&folder).unwrap().enabled);
         // Another folder under the same id would find what this one kept.
@@ -1453,7 +1480,7 @@ mod tests {
         let file = package_file(&dir, "a.fpplugin", &text, "1");
         let seen = store.inspect(&file).unwrap();
         assert_eq!(seen.plugin.api, 2);
-        assert!(store.install(&file, &seen.plugin.hash).unwrap_err().contains("API 2"));
+        assert!(store.install(&file, &seen.plugin.hash, &Choice::default()).unwrap_err().contains("API 2"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -48,12 +48,14 @@ function ask<T>(name: string, run: (host: Module) => Promise<T>): Promise<T> {
 export const listPlugins = (): Promise<PluginInfo[]> => (plugins ? ask('list', (h) => h.list()) : Promise.resolve([]));
 /** A package looked at, for the consent sheet: nothing is installed. */
 export const inspectPlugin = (path: string): Promise<PluginInspection> => ask('inspect', (h) => h.inspect(path));
-/** Installs the package whose sheet the viewer confirmed (`hash`). A new one is off. */
-export const installPlugin = (path: string, hash: string): Promise<PluginInfo> => ask('install', (h) => h.install(path, hash));
+/** Installs the package whose sheet the viewer confirmed (`hash`), with what its switches `give` and `refuse`. A new one is off. */
+export const installPlugin = (path: string, hash: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
+  ask('install', (h) => h.install(path, hash, give, refuse));
 /** Developer mode: a plugin run from its author's folder, on from the start, read again by `pluginCode`. */
 export const devPluginFolder = (path: string): Promise<PluginInfo> => ask('devFolder', (h) => h.devFolder(path));
-/** On approves the files `hash` names. */
-export const setPluginEnabled = (id: string, on: boolean, hash: string): Promise<PluginInfo> => ask('setEnabled', (h) => h.setEnabled(id, on, hash));
+/** On approves the files `hash` names, with what the sheet's switches `give` and `refuse`, in one change. */
+export const setPluginEnabled = (id: string, on: boolean, hash: string, give: PluginPermission[], refuse: PluginPermission[]): Promise<PluginInfo> =>
+  ask('setEnabled', (h) => h.setEnabled(id, on, hash, give, refuse));
 /** For the next isolate: the one that runs keeps its level. */
 export const setPluginLevel = (id: string, level: PluginLevel): Promise<void> => ask('setLevel', (h) => h.setLevel(id, level));
 /** The viewer's answer about a permission the plugin marked optional. A running isolate keeps its grants. */

@@ -82,17 +82,12 @@ export function sheetChoice(manifest: Manifest, was: Pick<PluginRecord, 'manifes
 }
 
 /**
- * What the host is told after an approval for the record to hold the sheet's choice, each as the settings'
- * switch tells it: `[permission, on]` for every optional permission of the record whose switch stands
- * otherwise than the record does. A permission the sheet did not show, or that is not optional, is left as it is.
+ * The sheet's switches as the host takes them with an approval (`install`, `setEnabled`): what they give and
+ * what they withhold. A permission the sheet did not show is in neither, and the host keeps it as it was.
  */
-export function choiceChanges(record: Pick<PluginRecord, 'manifest' | 'refused'>, choice: Choice): [Permission, boolean][] {
-  const out: [Permission, boolean][] = [];
-  for (const p of record.manifest.permissions) {
-    const on = Object.hasOwn(choice, p.name) ? choice[p.name] : undefined;
-    if (p.optional && typeof on === 'boolean' && on !== may(record, p.name)) out.push([p.name, on]);
-  }
-  return out;
+export function choiceLists(choice: Choice): { give: Permission[]; refuse: Permission[] } {
+  const named = (on: boolean) => (Object.keys(choice) as Permission[]).filter((p) => choice[p] === on);
+  return { give: named(true), refuse: named(false) };
 }
 
 /** The pattern of a declared host: https (a developer's own server also http), its own port, any path. */

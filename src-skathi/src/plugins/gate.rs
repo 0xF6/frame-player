@@ -1106,7 +1106,7 @@ mod tests {
         let port = port().unwrap();
         let ask = |origin: &str| { let (ticket, request) = (ticket.clone(), format!("GET {origin}/a.ts HTTP/1.1")); async move { through(port, Some(&ticket), &request).await[..12].to_string() } };
         assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 200".into()));
-        store.set_enabled(id, false, "").unwrap();
+        store.set_enabled(id, false, "", &crate::plugins::Choice::default()).unwrap();
         assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 200".into()));
         store.revoke_origin(id, &taken).unwrap();
         assert_eq!((ask(&kept).await, ask(&taken).await), ("HTTP/1.1 200".into(), "HTTP/1.1 403".into()));

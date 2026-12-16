@@ -6,6 +6,7 @@
  * says so ("this build cannot run plugins") and everything else of the player works; the tests hand
  * over their own.
  */
+import type { Choice } from './grants';
 import type { Locales, Level, Permission, PluginCode, PluginInspection, PluginRecord } from './types';
 
 // ---- native:plugins ----
@@ -20,8 +21,10 @@ export interface FilmCookies {
 export interface PluginHost {
   list(): Promise<unknown[]>;
   inspect(path: string): Promise<unknown>;
-  install(path: string, hash: string): Promise<unknown>;
-  setEnabled(id: string, on: boolean, hash: string): Promise<unknown>;
+  /** `choice`: the consent sheet's switches of optional permissions, saved with the approval. */
+  install(path: string, hash: string, choice: Choice): Promise<unknown>;
+  /** On approves the files `hash` names with the sheet's switches (`choice`) in the same change; off ignores them. */
+  setEnabled(id: string, on: boolean, hash: string, choice: Choice): Promise<unknown>;
   remove(id: string): Promise<void>;
   /** The code of a plugin that is on, of the files the viewer agreed to. */
   source(id: string): Promise<PluginCode>;

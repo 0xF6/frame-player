@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import VECTORS from '../../../../src/plugins/access-vectors.txt?raw';
 
-import { accessOf, choiceChanges, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES, sheetChoice } from './grants';
+import { accessOf, choiceLists, grantsOf, hostPattern, originPattern, pinsOf, PURE_MODULES, sheetChoice } from './grants';
 import { consentLines, sameFile, switchLines } from './permissions';
 import { readHost, readManifest, ManifestError } from './manifest';
 import { reach } from './origin';
@@ -259,14 +259,10 @@ describe('the switches of optional permissions on a consent sheet', () => {
     expect(sheetChoice(m, was)).toEqual({ net: false, toast: true, secrets: false });
   });
 
-  it('tell the host only what differs from the record, and only of optional permissions it asks for', () => {
-    const now = record({ permissions: asks }, { refused: ['net', 'toast', 'secrets'] });
-    expect(choiceChanges(now, { net: true, toast: false, secrets: true })).toEqual([['net', true], ['secrets', true]]);
-    expect(choiceChanges(now, {})).toEqual([]);
-    // A required one, or one the plugin does not ask for, is not the sheet's to change.
-    expect(choiceChanges(now, { storage: false, browser: true })).toEqual([]);
-    const given = record({ permissions: asks });
-    expect(choiceChanges(given, { toast: false, net: true })).toEqual([['toast', false]]);
+  it('go to the host with the approval as what they give and what they withhold', () => {
+    expect(choiceLists({ net: true, toast: false, secrets: true })).toEqual({ give: ['net', 'secrets'], refuse: ['toast'] });
+    // What the sheet did not show is in neither list: the host keeps it as it was.
+    expect(choiceLists({})).toEqual({ give: [], refuse: [] });
   });
 
   it('stand on the first line of each permission, however many lines it has', () => {
