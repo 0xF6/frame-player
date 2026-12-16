@@ -1,7 +1,8 @@
 // node --test plugins/tools/
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
@@ -10,6 +11,7 @@ import { test } from 'node:test';
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { SEQUENCE_FLOOR, cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, revisionsOf, schemaProblems, sequenceOf } from './catalog.mjs';
+import { MAX_INDEX_BYTES } from './index-file.mjs';
 import { compareVersions, hasDependencies, issueFields, issueNames, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
@@ -320,6 +322,43 @@ test('the index lists every entry by id and keeps the repository’s own fields 
   assert.deepEqual(index.plugins.map((p) => p.id), ['org.example.archive', 'org.example.shelf']);
   assert.ok(!('listing' in index.plugins[0]) && !('$schema' in index.plugins[0]));
   assert.equal(JSON.parse(indexOf([], 1, 'x')).plugins.length, 0);
+});
+
+test('an index longer than the player reads is never built nor signed', () => {
+  // The player's own number, from the line that sets it.
+  const rust = readFileSync(new URL('../../src-skathi/src/plugins/index.rs', import.meta.url), 'utf8');
+  const [, shift] = /^const MAX_INDEX: u64 = 1 << (\d+);$/m.exec(rust) ?? [];
+  assert.equal(MAX_INDEX_BYTES, 2 ** Number(shift), "the site's cap is the player's");
+  const filler = (n) => ({ ...entry(), id: `org.example.p${n}`, description: 'x'.repeat(900) });
+  const many = Array.from({ length: 1200 }, (_, n) => filler(n));
+  assert.throws(() => indexOf(many, 1, 'x'), /more than the 1048576 the player reads/);
+  // Just under the cap is built.
+  assert.ok(indexOf(many.slice(0, 500), 1, 'x').length <= MAX_INDEX_BYTES);
+  // The signer refuses a file over it, before it signs anything.
+  const dir = mkdtempSync(join(tmpdir(), 'fp-index-cap-'));
+  try {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const env = {
+      ...process.env,
+      PLUGINS_INDEX_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      PLUGINS_INDEX_KEY_FILE: '',
+      FPUI_PLUGIN_INDEX_KEY: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'),
+    };
+    const script = new URL('../../src-skathi/scripts/plugin-index.mjs', import.meta.url).pathname;
+    const signs = (bytes) => {
+      const file = join(dir, `index-${bytes}.json`);
+      writeFileSync(file, Buffer.alloc(bytes, 0x20));
+      const run = spawnSync(process.execPath, [script, 'sign', file], { env, encoding: 'utf8' });
+      return { ok: run.status === 0, sig: existsSync(`${file}.sig`), err: run.stderr };
+    };
+    assert.deepEqual({ ...signs(MAX_INDEX_BYTES), err: '' }, { ok: true, sig: true, err: '' });
+    const over = signs(MAX_INDEX_BYTES + 1);
+    assert.equal(over.ok, false);
+    assert.equal(over.sig, false);
+    assert.match(over.err, /more than the 1048576 the player reads/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the index's sequence is its revision's place on the branch, not its time and not its build's", () => {

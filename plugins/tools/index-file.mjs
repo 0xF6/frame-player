@@ -8,18 +8,33 @@
  */
 export const RESERVED_IDS = ['index', 'index.json', 'index.json.sig', 'avatars'];
 
+/**
+ * The most bytes of index the player reads (`MAX_INDEX`, src-skathi/src/plugins/index.rs). A longer file is
+ * refused whole, every entry with it, so the site does not build one; the tests hold the two to each other.
+ */
+export const MAX_INDEX_BYTES = 1 << 20;
+
 /** Fields of an entry that stay in the repository. */
 const LOCAL = new Set(['$schema', 'listing']);
 
 /**
  * The index's text. `sequence` only ever grows (the player refuses one lower than the last it took);
- * `generated` is an ISO time, for people.
+ * `generated` is an ISO time, for people. Throws for a text longer than `MAX_INDEX_BYTES`.
  */
 export function indexOf(entries, sequence, generated) {
   const plugins = [...entries]
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
     .map((entry) => Object.fromEntries(Object.entries(entry).filter(([k]) => !LOCAL.has(k))));
-  return `${JSON.stringify({ format: 1, sequence, generated, plugins }, null, 1)}\n`;
+  const text = `${JSON.stringify({ format: 1, sequence, generated, plugins }, null, 1)}\n`;
+  tooLong(new TextEncoder().encode(text).length);
+  return text;
+}
+
+/** Throws for an index of `bytes` the player would refuse for its length. */
+export function tooLong(bytes) {
+  if (bytes > MAX_INDEX_BYTES) {
+    throw new Error(`the catalog's index is ${bytes} bytes, more than the ${MAX_INDEX_BYTES} the player reads: it would refuse every entry`);
+  }
 }
 
 /**

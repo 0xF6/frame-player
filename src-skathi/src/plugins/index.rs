@@ -37,7 +37,8 @@ pub const DOMAIN: &[u8] = b"FramePlayer2 plugin index v1\n";
 /// `update-keys.txt`. Until the owner puts the key there, it has none, and no index verifies.
 const KEYS: &str = include_str!("../../plugin-index-keys.txt");
 
-/// An index is a few hundred bytes a plugin.
+/// An index is a few hundred bytes a plugin. The site refuses to build or sign a longer one
+/// (`MAX_INDEX_BYTES`, plugins/tools/index-file.mjs, whose tests read this line).
 const MAX_INDEX: u64 = 1 << 20;
 const MAX_SIG: u64 = 1024;
 /// An author's picture: a small square, published by the site beside the index.

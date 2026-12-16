@@ -11,12 +11,14 @@
 // The private key is a PKCS#8 PEM, from the environment (PLUGINS_INDEX_KEY, the secret of the same name
 // in CI) or a file (PLUGINS_INDEX_KEY_FILE). `sign` checks what it wrote against the public keys of
 // src-skathi/plugin-index-keys.txt, the list the players are built with, so a secret that does not match
-// them stops the deploy before an index the players would refuse goes out.
+// them stops the deploy before an index the players would refuse goes out, as does a file longer than the
+// players read (`MAX_INDEX_BYTES`, plugins/tools/index-file.mjs).
 import { createPrivateKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { tooLong } from '../../plugins/tools/index-file.mjs';
 import { parseKeys } from './feed-sign.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -57,6 +59,7 @@ function main([cmd, path]) {
     }
     case 'sign': {
       const bytes = readFileSync(path);
+      tooLong(bytes.length);
       const sig = sign(null, message(bytes), privateKey()).toString('hex');
       if (!verifyIndex(bytes, sig, trusted())) {
         throw new Error('the signing key is not one of plugin-index-keys.txt: installed players would refuse this index');
