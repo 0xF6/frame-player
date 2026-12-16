@@ -101,6 +101,15 @@ async function github(path) {
   return answer.json();
 }
 
+/**
+ * Whether the rebuild installs dependencies first: any kind npm ci installs, optional and peer ones
+ * included, since a plugin may import a package it lists only there.
+ */
+export function hasDependencies(manifest) {
+  if (!manifest || typeof manifest !== 'object') return false;
+  return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some((kind) => Object.keys(manifest[kind] ?? {}).length > 0);
+}
+
 /** The listing issue a pull request names in its description: `Listing: #12`. */
 export function listingOf(body) {
   const found = [...String(body ?? '').matchAll(/^\s*Listing:\s*#(\d{1,7})\s*$/gim)].map((m) => Number(m[1]));
@@ -211,7 +220,7 @@ function rebuilt(entry, kit, work) {
   const folder = realpathSync(resolve(root, entry.folder ?? '.'));
   if (folder !== root && !folder.startsWith(root + sep)) throw new Error('the folder is outside the repository at the commit');
   const manifest = existsSync(join(folder, 'package.json')) ? JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) : null;
-  if (manifest && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length) {
+  if (hasDependencies(manifest)) {
     if (!existsSync(join(folder, 'package-lock.json'))) throw new Error('the plugin has dependencies and no package-lock.json: a rebuild cannot be the same bytes without it');
     execFileSync('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: folder, stdio: 'inherit' });
   }

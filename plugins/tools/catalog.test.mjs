@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { SEQUENCE_FLOOR, cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, revisionsOf, schemaProblems, sequenceOf } from './catalog.mjs';
-import { compareVersions, issueFields, issueNames, listingOf } from './check.mjs';
+import { compareVersions, hasDependencies, issueFields, issueNames, listingOf } from './check.mjs';
 
 const manifest = { id: 'org.example.shelf', name: 'Shelf', version: '1.2.0', api: 1, author: 'Example Author', description: 'Films from a server at home.', hosts: ['api.example.com'], permissions: [{ name: 'net' }, { name: 'storage' }] };
 const files = {
@@ -170,6 +170,14 @@ test('a locale is held to the player\'s limits: languages, texts, key bytes, tex
   const langs = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`locales/${String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26))}.json`, Buffer.from('{}')]));
   assert.doesNotThrow(() => readPackage(zip({ ...files, ...langs(31) })));
   assert.throws(() => readPackage(zip({ ...files, ...langs(33) })), /more than 32 languages/);
+});
+
+test('the rebuild installs every kind of dependency npm ci installs', () => {
+  assert.equal(hasDependencies(null), false);
+  assert.equal(hasDependencies({ name: 'x', dependencies: {} }), false);
+  for (const kind of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    assert.equal(hasDependencies({ [kind]: { lib: '1.0.0' } }), true, kind);
+  }
 });
 
 test('an entry is held to its schema', () => {
