@@ -19,9 +19,10 @@
 //!   the viewer was shown, as for a file (`Store::install_fetched`).
 //!
 //! One download at a time, and one waiting to be installed: a second link while one is on its way is
-//! refused, and a new download drops the one before it.
+//! refused, and a new download drops the one before it. Another player on the same cache keeps its own:
+//! each waits in its player's folder, held by a lock for that player's life ([`sweep`]).
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -231,9 +232,92 @@ fn waiting() -> MutexGuard<'static, Option<Waiting>> {
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// Where downloads wait: emptied at each new one, so nothing outlives a crash for long.
-fn folder() -> PathBuf {
+/// Where downloads wait: a folder per player under it, emptied at each of that player's new downloads, so
+/// nothing outlives a crash for long.
+fn root() -> PathBuf {
     crate::commands::cache_dir().join("plugin-downloads")
+}
+
+/// In a player's folder: the file whose lock that player holds for its life.
+const OWNER: &str = ".owner";
+/// In the root: the lock held while a folder is made and claimed, and while the root is swept, so a
+/// sweep never finds a folder between the two.
+const SWEEPING: &str = ".sweep";
+
+/// A folder of this process's own, and the open file that holds its lock.
+struct Own {
+    dir: PathBuf,
+    _owner: std::fs::File,
+}
+
+fn own() -> MutexGuard<'static, Option<Own>> {
+    static OWN: Mutex<Option<Own>> = Mutex::new(None);
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// This process's folder, made and claimed at its first download.
+fn folder() -> Result<PathBuf, String> {
+    let mut own = own();
+    if own.is_none() {
+        *own = Some(claim(&root())?);
+    }
+    Ok(own.as_ref().map(|o| o.dir.clone()).unwrap_or_default())
+}
+
+fn sweeping(root: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(root)?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(SWEEPING))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// A new folder in `root`, its owner's lock taken while no sweep runs.
+fn claim(root: &Path) -> Result<Own, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", root.display());
+    let _sweeping = sweeping(root).map_err(failed)?;
+    let dir = root.join(format!("{:016x}", rand::rng().random::<u64>()));
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let owner = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(OWNER)).and_then(|f| f.lock().map(|()| f));
+    match owner {
+        Ok(owner) => Ok(Own { dir, _owner: owner }),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(failed(e))
+        }
+    }
+}
+
+/// Empties `own` and deletes what players that no longer run left in `root`: a folder whose owner's
+/// lock can be had, and a loose file of the layout before folders. A folder whose lock is held is
+/// another player's, on the same cache (a development build beside the installed one, a second copy
+/// the single instance did not catch: `SK_SINGLE_INSTANCE=0`, `open -n`), and its download may be
+/// waiting on a consent sheet: it stays, as does one whose lock the system cannot be asked about.
+fn sweep(root: &Path, own: &Path) {
+    let Ok(_sweeping) = sweeping(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == own {
+            for file in std::fs::read_dir(own).into_iter().flatten().flatten() {
+                if file.file_name() != OWNER {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+        } else if entry.file_name() == SWEEPING {
+        } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            // Under the sweep's lock no folder is between made and claimed: one without an owner's file
+            // was left by a player that ended there.
+            let ended = match std::fs::OpenOptions::new().write(true).open(path.join(OWNER)) {
+                Ok(owner) => owner.try_lock().is_ok(),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            };
+            if ended {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 /// Downloads what `ask` names, checks it is the file promised and reads it as a package, for the
@@ -285,8 +369,7 @@ async fn fetch_now(store: &Store, ask: Ask) -> Result<Fetched, String> {
             .and_then(|e| parse_hash(&e.hash))
             .is_some_and(|listed| listed == hash);
     let ticket = format!("{:032x}", rand::rng().random::<u128>());
-    let dir = folder();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = folder()?;
     let file = dir.join(format!("{ticket}.fpplugin"));
     // A write that fails can leave part of the file, which no ticket names: it goes now, not at the next download.
     if let Err(e) = std::fs::write(&file, &bytes) {
@@ -358,11 +441,8 @@ pub fn forget(ticket: &str) {
 
 fn forget_all() {
     waiting().take();
-    let dir = folder();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    if let Ok(dir) = folder() {
+        sweep(&root(), &dir);
     }
 }
 
@@ -493,6 +573,35 @@ mod tests {
         let error = fetched(Ask::Link { url: "http://plugins.example.com/a.fpplugin".into(), hash: format!("sha256:{}", "0".repeat(64)) }).unwrap_err();
         assert_eq!(error, Failure::new(Kind::NotHttps, "").wire());
         assert!(tickets().is_empty());
+    }
+
+    #[test]
+    fn a_download_another_player_waits_on_outlives_this_ones_sweep() {
+        let root = super::super::package::tests::temp_dir("downloads-shared");
+        // Another player on the same cache, its download waiting on its consent sheet.
+        let theirs = claim(&root).unwrap();
+        let staged = theirs.dir.join("t1.fpplugin");
+        std::fs::write(&staged, b"theirs").unwrap();
+        // A player that ended with a download waiting, and a file of the layout before folders.
+        let ended = {
+            let gone = claim(&root).unwrap();
+            std::fs::write(gone.dir.join("t2.fpplugin"), b"left").unwrap();
+            gone.dir.clone()
+        };
+        let loose = root.join("t3.fpplugin");
+        std::fs::write(&loose, b"old").unwrap();
+        let ours = claim(&root).unwrap();
+        let mine = ours.dir.join("t4.fpplugin");
+        std::fs::write(&mine, b"mine").unwrap();
+        sweep(&root, &ours.dir);
+        assert!(staged.exists(), "a live player's download stays");
+        assert!(!ended.exists(), "an ended player's folder goes");
+        assert!(!loose.exists(), "a loose file goes");
+        assert!(!mine.exists() && ours.dir.join(OWNER).exists(), "ours is emptied and still ours");
+        drop(theirs);
+        sweep(&root, &ours.dir);
+        assert!(!staged.exists(), "once that player has ended, its folder goes too");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
