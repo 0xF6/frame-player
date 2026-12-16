@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { pack } from '../../src-skathi/plugin-kit/lib/build.mjs';
 import { crc32, zip } from '../../src-skathi/plugin-kit/lib/zip.mjs';
 import { SEQUENCE_FLOOR, cardOf, commentFor, entryChange, entryProblems, indexOf, manifestProblems, readPackage, revisionsOf, schemaProblems, sequenceOf } from './catalog.mjs';
+import { afterEdit } from './approval.mjs';
 import { MAX_INDEX_BYTES } from './index-file.mjs';
 import { compareVersions, hasDependencies, issueFields, issueNames, listingOf } from './check.mjs';
 
@@ -322,6 +323,22 @@ test('the index lists every entry by id and keeps the repository’s own fields 
   assert.deepEqual(index.plugins.map((p) => p.id), ['org.example.archive', 'org.example.shelf']);
   assert.ok(!('listing' in index.plugins[0]) && !('$schema' in index.plugins[0]));
   assert.equal(JSON.parse(indexOf([], 1, 'x')).plugins.length, 0);
+});
+
+test("an edit's late job withdraws only an approval given before the edit", () => {
+  const edited = '2026-12-16T10:00:05Z';
+  // Approved, then edited: the approval predates the new text.
+  assert.equal(afterEdit(['2026-12-16T09:00:00Z'], edited), 'withdraw');
+  // Approved, edited, taken off and put back by a maintainer before the edit's job ran: the newer stays.
+  assert.equal(afterEdit(['2026-12-16T09:00:00Z', '2026-12-16T10:03:00Z'], edited), 'keep');
+  // In the same second as the edit, or with no time to read, it may predate the text.
+  assert.equal(afterEdit([edited], edited), 'withdraw');
+  assert.equal(afterEdit([], edited), 'withdraw');
+  assert.equal(afterEdit(['soon'], edited), 'withdraw');
+  assert.throws(() => afterEdit([], ''), /not a time/);
+  // The workflow's own call: the times on its input, the verdict on its output.
+  const run = spawnSync(process.execPath, [new URL('./approval.mjs', import.meta.url).pathname, edited], { input: '2026-12-16T09:00:00Z\n2026-12-16T10:03:00Z\n', encoding: 'utf8' });
+  assert.equal(run.stdout.trim(), 'keep');
 });
 
 test('an index longer than the player reads is never built nor signed', () => {

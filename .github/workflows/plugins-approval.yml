@@ -5,7 +5,8 @@
 #
 # The approval is of the issue as it was read: when an approved issue's description changes, the label
 # comes off here and the checks run again, so an id or a repository written in after the approval is
-# never approved by it. A maintainer reads the new text and approves again.
+# never approved by it. A maintainer reads the new text and approves again; an approval given after the
+# edit is never the one its late job takes off.
 name: Plugin catalog approval
 
 on:
@@ -25,16 +26,42 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # The default branch's tools, never a pull request's (an `issues` event runs on the default branch).
+      - uses: actions/checkout@v7
+        if: github.event.action == 'edited'
+        with:
+          persist-credentials: false
+          sparse-checkout: plugins/tools
+          sparse-checkout-cone-mode: true
+
       # A label taken off with this workflow's token starts no workflow, so the re-run below is this run's.
+      # The job runs late, and the label it finds may be a newer approval than the one the edit's event
+      # saw: a maintainer who read the new text and took the label off and put it back. That one was
+      # given after the edit (plugins/tools/approval.mjs), so it stays, and its own `labeled` run re-runs
+      # the checks.
       - name: Withdraw the approval of a description that changed
+        id: withdraw
         if: github.event.action == 'edited'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
-        run: gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/plugin-approved" --silent
+          EDITED_AT: ${{ github.event.issue.updated_at }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$REPO/issues/$ISSUE/events?per_page=100" \
+            --jq '.[] | select(.event == "labeled" and .label.name == "plugin-approved") | .created_at' > "$RUNNER_TEMP/labeled"
+          verdict=$(node plugins/tools/approval.mjs "$EDITED_AT" < "$RUNNER_TEMP/labeled")
+          if [ "$verdict" = keep ]; then
+            echo "plugin-approved was put back after the edit at $EDITED_AT: that approval is of the new text, and stays"
+            echo "rerun=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/plugin-approved" --silent
+          echo "rerun=true" >> "$GITHUB_OUTPUT"
 
       - name: Re-run the checks that name this issue
+        if: steps.withdraw.outputs.rerun != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
