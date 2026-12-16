@@ -242,12 +242,25 @@ fn want() -> u64 {
 
 /// `{ source, tail, total, shown }` of mpv's log, or null when there is no file to read: mpv has not
 /// started, writes no log, or could not open the one it was given.
+///
+/// Since a plugin's film was opened (the mark beside our log), what is read is blanked first, as the next
+/// blanking would: a report collected between two blankings does not carry what mpv wrote in between. A
+/// log of the viewer's own (`mpv.conf`) is not blanked, so it is not read at all then.
 pub fn diag_mpv_tail() -> Value {
     // Opened under the lock: the unload renames the file under the same one (`mpv_log_unloaded`).
     let recorded = MPV_LOG.lock().unwrap_or_else(|p| p.into_inner());
     let Some((path, source)) = mpv_log_in_force(recorded.as_deref(), &mpv_log_dir().join("mpv.log")) else {
         return Value::Null;
     };
+    let dir = mpv_log_dir();
+    if dir.join(PRIVATE_FROM).exists() {
+        if source != "player" {
+            return json!({ "source": source, "tail": "", "total": 0, "shown": 0, "withheld": "a plugin's film was opened: a log of the viewer's own is not read" });
+        }
+        if path == dir.join("mpv.log") && blank_in(&dir, &[]).is_err() {
+            return Value::Null;
+        }
+    }
     let file = std::fs::File::open(&path);
     drop(recorded);
     match file.ok().and_then(|f| tail_of(f, want())) {
@@ -320,12 +333,20 @@ fn private_ranges(text: &[u8], values: &[String], from: usize) -> Vec<std::ops::
     while at < text.len() {
         if PRIVATE.iter().any(|word| starts(at, word)) {
             let end = text[at..].iter().position(|b| matches!(b, b'\r' | b'\n')).map_or(text.len(), |n| at + n);
-            // A cookie's name and value stand before its path.
-            let start = if text[at] == b';' { text[from..at].iter().rposition(|b| b.is_ascii_whitespace()).map_or(from, |n| from + n + 1) } else { at };
+            let headers = starts(at, HEADERS);
+            // A cookie's name and value stand before its path. The headers' own words stay: a pass that
+            // runs before their last line is written leaves the next pass what tells it those lines apart.
+            let start = if text[at] == b';' {
+                text[from..at].iter().rposition(|b| b.is_ascii_whitespace()).map_or(from, |n| from + n + 1)
+            } else if headers {
+                at + HEADERS.len()
+            } else {
+                at
+            };
             found.push(start..end);
             at = end;
             // The headers but the first have a line each, and the last of them a line with the quote alone.
-            while starts(start, HEADERS) && at < text.len() {
+            while headers && at < text.len() {
                 let line = at + 1..text[at + 1..].iter().position(|b| *b == b'\n').map_or(text.len(), |n| at + 1 + n);
                 if text[line.clone()].trim_ascii_end().ends_with(b"] '") {
                     break;
@@ -445,6 +466,25 @@ mod tests {
             assert!(!after.contains(gone), "{gone}: {after}");
         }
         assert!(after.starts_with(before) && after.contains("hls: HLS request for url '*") && after.contains("192.0.2.1 port 8977\n") && after.ends_with("\nOpening done"), "{after}");
+    }
+
+    /// A blanking that runs between the headers' first line and their last leaves the next one what it needs.
+    #[test]
+    fn headers_written_after_a_blanking_are_blanked_by_the_next() {
+        let dir = scratch("headers");
+        let log = dir.join("mpv.log");
+        std::fs::write(&log, "").unwrap();
+        mark_in(&dir).unwrap();
+        let first = "[lavf] AVOption headers 'X-One: firstsecret\n";
+        std::fs::write(&log, first).unwrap();
+        blank_in(&dir, &[]).unwrap();
+        let rest = "[lavf] X-Two: latersecret\n[lavf] '\nOpening done\n";
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str(rest);
+        std::fs::write(&log, &text).unwrap();
+        blank_in(&dir, &[]).unwrap();
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(!after.contains("firstsecret") && !after.contains("latersecret") && after.ends_with("Opening done\n"), "{after}");
     }
 
     #[test]

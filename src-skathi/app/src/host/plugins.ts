@@ -115,7 +115,8 @@ export const pluginCode = (id: string): Promise<PluginCode> => ask('source', (h)
 /** The plugin's addresses with one more. Grants are fixed when an isolate is made: the next one has it. */
 export const grantPluginOrigin = (id: string, address: string, addresses: string[]): Promise<string[]> => ask('grantOrigin', (h) => h.grantOrigin(id, address, addresses));
 /** What a name leads to on this network that is a private address, in digits: shown to the viewer before it may. */
-export const privateAddresses = (origin: string): Promise<string[]> => ask('privateAddresses', (h) => h.privateAddresses(origin));
+export const privateAddresses = (origin: string): Promise<string[]> =>
+  started<string[]>('privateAddresses', (h, job) => h.privateAddresses(job, origin));
 /** The certificate the viewer accepted for a granted `https` origin. Grants are fixed for an isolate: the next one has it. */
 export const pinPluginOrigin = (id: string, origin: string, fingerprint: string): Promise<void> => ask('pinOrigin', (h) => h.pinOrigin(id, origin, fingerprint));
 export const revokePluginOrigin = (id: string, origin: string): Promise<string[]> => ask('revokeOrigin', (h) => h.revokeOrigin(id, origin));

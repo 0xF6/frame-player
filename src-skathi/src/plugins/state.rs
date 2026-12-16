@@ -196,7 +196,21 @@ impl State {
     /// [`FORMAT`], a kind of source or a permission this one does not know) and the viewer went back to
     /// this one. It stays where it is, as it is, and every call that needs the state fails with the
     /// reason: nothing runs, and nothing is tidied, swept or removed on the word of an empty state.
+    ///
+    /// The file that is not JSON is moved aside only here, by a caller holding the turn between
+    /// processes (`Store::turn`); [`State::peek`] reads without it and moves nothing, or a reader could
+    /// put aside a state another player repaired and saved since it read the broken one.
     pub fn load(file: &Path) -> Result<State, String> {
+        Self::read(file, true)
+    }
+
+    /// [`State::load`] for a reader outside the turn: a file that is not JSON reads as the empty state
+    /// and stays where it is, for the next writer, who reads it again under the turn, to put aside.
+    pub fn peek(file: &Path) -> Result<State, String> {
+        Self::read(file, false)
+    }
+
+    fn read(file: &Path, keep: bool) -> Result<State, String> {
         let Some(bytes) = disk::read(file).map_err(|e| format!("reading the plugins' state: {e}"))? else {
             return Ok(State::default());
         };
@@ -211,6 +225,7 @@ impl State {
                     later.to_string()
                 })
             }
+            Err(_) if !keep => Ok(State::default()),
             Err(e) => {
                 eprintln!("[plugins] the state was not readable and begins empty: {e}");
                 disk::keep_broken(file).map_err(|e| format!("the plugins' state is broken and could not be put aside: {e}"))?;
@@ -392,6 +407,9 @@ mod tests {
         assert!(text.contains(r#""level": "process""#) && text.contains(r#""kind": "file""#), "{text}");
         assert_eq!(State::load(&file).unwrap(), State { format: FORMAT, ..state.clone() });
         std::fs::write(&file, "{ not json").unwrap();
+        // A reader outside the turn moves nothing.
+        assert_eq!(State::peek(&file).unwrap(), State::default());
+        assert!(file.exists() && !dir.join("state.json.broken").exists());
         assert_eq!(State::load(&file).unwrap(), State::default());
         assert_eq!(std::fs::read_to_string(dir.join("state.json.broken")).unwrap(), "{ not json");
         // What cannot be kept is not replaced: a folder is where it would go.

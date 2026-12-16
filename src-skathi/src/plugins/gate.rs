@@ -258,9 +258,13 @@ pub fn forget(id: &str) {
 
 /// FFmpeg leaves the proxy out for the hosts of `no_proxy`, in small letters only; everything else here
 /// that reads it (reqwest, yt-dlp) reads the large ones as well. Called before any thread is.
+///
+/// Only where FFmpeg has no proxy of the environment to leave out (`http_proxy`, in small letters, the
+/// one it reads): with one, `no_proxy` is what keeps an ordinary stream to a host of the viewer's network
+/// off that proxy, so it stays, and a plugin's film is refused instead ([`film`] says why).
 pub fn at_start() {
     #[cfg(unix)]
-    if let Some(value) = std::env::var_os("no_proxy") {
+    if let Some(value) = std::env::var_os("no_proxy").filter(|_| std::env::var_os("http_proxy").is_none_or(|p| p.is_empty())) {
         if std::env::var_os("NO_PROXY").is_none() {
             std::env::set_var("NO_PROXY", value);
         }
@@ -281,8 +285,10 @@ fn port() -> Result<u16, String> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(failed)?;
     listener.set_nonblocking(true).map_err(failed)?;
     let bound = listener.local_addr().map_err(failed)?.port();
+    // Registered here, not in the task: a listener the reactor refused (out of resources) is no port to
+    // hand out, and the next ticket tries again.
+    let listener = crate::net_runtime::within(|| TcpListener::from_std(listener)).map_err(failed)?;
     crate::net_runtime::spawn(async move {
-        let Ok(listener) = TcpListener::from_std(listener) else { return };
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => drop(crate::net_runtime::spawn(serve(stream))),
@@ -552,15 +558,15 @@ fn forwarded(head: &Head, url: &Url) -> String {
 struct Picture {
     kind: &'static str,
     bytes: Arc<[u8]>,
-    /// Every address it was asked of, with the cookies that went there.
+    /// Every address it was asked of, with the cookies that went there and the certificates it was held to.
     way: Arc<[Hop]>,
 }
 
-type Hop = (Url, Option<String>);
+type Hop = (Url, Option<String>, Option<Vec<String>>);
 
 impl Picture {
     fn size(&self) -> usize {
-        self.bytes.len() + self.way.iter().map(|(url, cookies)| url.as_str().len() + cookies.as_ref().map_or(0, String::len)).sum::<usize>()
+        self.bytes.len() + self.way.iter().map(|(url, cookies, _)| url.as_str().len() + cookies.as_ref().map_or(0, String::len)).sum::<usize>()
     }
 }
 
@@ -734,7 +740,7 @@ async fn fetch_picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Re
         if let Some(cookies) = &cookies {
             request = request.header("cookie", cookies);
         }
-        way.push((url.clone(), cookies));
+        way.push((url.clone(), cookies, access.pins_of(&url).map(<[String]>::to_vec)));
         // Without the address: reqwest's own words carry it whole.
         let mut answer = request.send().await.map_err(|e| format!("{}: {}", host(&url), cause(&e)))?;
         if answer.status().is_redirection() {
@@ -904,9 +910,10 @@ fn measure(b: &[u8]) -> Option<(&'static str, u32, u32)> {
         return Some(("image/webp", w, h));
     }
     if b.get(4..8)? == b"ftyp" && matches!(b.get(8..12)?, b"avif" | b"avis" | b"mif1") {
-        // Every size the file names ("ispe": a box of a version and two numbers): the largest is judged.
+        // Every size the file names ("ispe": a box of a version and two numbers): the widest and the
+        // tallest are judged, so no one image of the file is over a limit the largest by area is within.
         let sizes = b.windows(4).enumerate().filter(|(_, w)| *w == b"ispe").filter_map(|(at, _)| Some((be(at + 8)?, be(at + 12)?)));
-        let (w, h) = sizes.max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))?;
+        let (w, h) = sizes.fold(None, |most: Option<(u32, u32)>, (w, h)| Some(most.map_or((w, h), |(mw, mh)| (mw.max(w), mh.max(h)))))?;
         return Some(("image/avif", w, h));
     }
     None
@@ -935,8 +942,8 @@ async fn serve_picture(mut stream: TcpStream, head: &Head) {
 }
 
 /// One kept, or fetched and kept. What is kept is given out only while the whole way to it is the one it
-/// would be fetched by now: every address still the plugin's, with the same cookies. A sign-out, another
-/// account or an address taken back asks the server anew.
+/// would be fetched by now: every address still the plugin's, with the same cookies and the same accepted
+/// certificate. A sign-out, another account, an address taken back or a certificate replaced asks the server anew.
 async fn picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<Picture, String> {
     let (found, removals) = {
         let mut kept = kept();
@@ -945,8 +952,9 @@ async fn picture(grants: &Grants, id: &str, address: &str, jar: Jar) -> Result<P
     if let Some(found) = found {
         let access = now(grants).await?;
         let mut same = true;
-        for (url, cookies) in found.way.iter() {
-            same = same && access.check(url).is_ok() && cookies_for(id, url, jar).await == *cookies;
+        for (url, cookies, pins) in found.way.iter() {
+            // A certificate accepted in place of another is a server the kept picture did not come from.
+            same = same && access.check(url).is_ok() && access.pins_of(url).map(<[String]>::to_vec) == *pins && cookies_for(id, url, jar).await == *cookies;
         }
         if same {
             return Ok(found);
@@ -1173,7 +1181,7 @@ mod tests {
         assert!(kept.pictures.is_empty(), "a picture of the removed plugin is not kept");
         let removals = kept.removals_of("a");
         // Small pictures by long addresses, and with large cookies.
-        let way = |n: usize| -> Arc<[Hop]> { [(Url::parse(&format!("https://example.org/{n}")).unwrap(), Some("c".repeat(KEPT_BYTES / 8)))].into() };
+        let way = |n: usize| -> Arc<[Hop]> { [(Url::parse(&format!("https://example.org/{n}")).unwrap(), Some("c".repeat(KEPT_BYTES / 8)), None)].into() };
         for n in 0..20 {
             kept.put("a", &"x".repeat(KEPT_BYTES / 8 + n), Picture { kind: "image/png", bytes: [0].into(), way: way(n) }, removals);
             assert!(kept.size() <= KEPT_BYTES);
