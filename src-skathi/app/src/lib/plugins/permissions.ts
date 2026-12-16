@@ -154,9 +154,31 @@ export function covered(hosts: readonly string[], host: string): boolean {
 
 const letters = ([name, version]: [string, string]): string => name.replace(version, '').replace(/[^\p{L}]/gu, '').toLowerCase();
 
+/** A download's address, or null for a file's name or a folder. */
+function addressOf(from: string): URL | null {
+  if (!/^https?:\/\//i.test(from)) return null;
+  try {
+    return new URL(from);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether two files are named as two versions of one: everything but the version, the digits (a browser's
  * "(1)") and the signs between them is the same. Each version of a plugin comes in a file of another name,
  * which is not "from another place".
+ *
+ * Two download addresses (a link, the catalog) are the same place only on the same scheme, host and port,
+ * digits and all (`cdn1` is not `cdn2`), and with the same path but for its last two parts, the release's
+ * folder and the file, which are compared as file names are.
  */
-export const sameFile = (a: [string, string], b: [string, string]): boolean => letters(a) === letters(b);
+export function sameFile(a: [string, string], b: [string, string]): boolean {
+  const [from, to] = [addressOf(a[0]), addressOf(b[0])];
+  if (!from && !to) return letters(a) === letters(b);
+  if (!from || !to || from.origin !== to.origin) return false;
+  const [was, now] = [from.pathname.split('/'), to.pathname.split('/')];
+  if (was.length !== now.length) return false;
+  const fixed = was.length - 2;
+  return was.every((part, i) => (i < fixed ? part === now[i] : letters([part, a[1]]) === letters([now[i], b[1]])));
+}

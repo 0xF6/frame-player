@@ -248,6 +248,18 @@ it('an update in a file of another version is from the same place', () => {
   for (const name of ['other.example.shelf-1.1.0.fpplugin', 'download.fpplugin']) expect(sameFile(was, [name, '1.1.0']), name).toBe(false);
 });
 
+it('a download is from the same place only from the same host, digits and all, and the same path but for its release', () => {
+  const release = (owner: string, version: string, host = 'github.com') => `https://${host}/${owner}/shelf/releases/download/v${version}/org.example.shelf-${version}.fpplugin`;
+  const was: [string, string] = [release('example-author', '1.0.0'), '1.0.0'];
+  expect(sameFile(was, [release('example-author', '1.1.0'), '1.1.0'])).toBe(true);
+  // Another owner or host that differs only in its digits is another place.
+  expect(sameFile([release('author1', '1.0.0'), '1.0.0'], [release('author2', '1.0.0'), '1.0.0'])).toBe(false);
+  expect(sameFile(['https://cdn1.example.com/plugin.fpplugin', '1.0.0'], ['https://cdn2.example.com/plugin.fpplugin', '1.0.0'])).toBe(false);
+  expect(sameFile(['https://plugins.example.com:8443/plugin.fpplugin', '1.0.0'], ['https://plugins.example.com/plugin.fpplugin', '1.0.0'])).toBe(false);
+  // A file of the same name is not a download of it.
+  expect(sameFile(was, ['org.example.shelf-1.1.0.fpplugin', '1.1.0'])).toBe(false);
+});
+
 describe('the switches of optional permissions on a consent sheet', () => {
   const asks = [{ name: 'net', optional: true }, { name: 'toast', optional: true }, { name: 'storage' }, { name: 'secrets', optional: true }];
 

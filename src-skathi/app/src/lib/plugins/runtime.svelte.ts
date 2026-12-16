@@ -434,8 +434,11 @@ async function installOffered(offer: (host: PluginHost) => Promise<Offered>): Pr
     if (!host) return;
     await clearedOfRemoved();
     // What is installed is known before the package is looked at: read against an empty list, an update
-    // would be asked about as a new plugin (a file opened as the player starts).
-    if (!plugins.loaded) await refreshPlugins();
+    // would be asked about as a new plugin (a file opened as the player starts). A list that could not be
+    // read is not one: `loaded` says only that it was tried, so it is read again, and not asked about
+    // without it.
+    if (!everRead) await refreshPlugins();
+    if (!everRead && plugins.unreadable) throw new Error(plugins.unreadable);
     const offered = await offer(host);
     // A download is the host's to delete unless it was handed to the installation, which takes it
     // whatever comes of it: a no, and a stop before the installation (an old isolate that does not end).

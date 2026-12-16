@@ -25,10 +25,10 @@ vi.mock('./runtime.svelte', () => ({
     state.installed.push('link');
     return 'installed';
   },
-  installPlugin: async (path: string) => {
+  installPlugin: vi.fn(async (path: string) => {
     state.installed.push(path);
     return 'installed';
-  },
+  }),
 }));
 
 const { linkInstall, offerPluginLink, takePluginFile, takePluginLink } = await import('./link-install.svelte');
@@ -155,5 +155,31 @@ describe('a package file and a link', () => {
     await vi.waitFor(() => expect(state.plugins.ask).not.toBeNull());
     state.answer?.(false);
     vi.useRealTimers();
+  });
+
+  it('a file that arrives while another fails waits until the first failure is said', async () => {
+    const { installPlugin } = await import('./runtime.svelte');
+    let finish: (ended: string) => void = () => {};
+    vi.mocked(installPlugin).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve as (ended: string) => void)));
+    let told: () => void = () => {};
+    vi.mocked(tellAboutLink).mockImplementationOnce(() => new Promise<boolean>((resolve) => (told = () => resolve(true))));
+    linkInstall.file = '/films/a.fpplugin';
+    takePluginFile();
+    linkInstall.file = '/films/b.fpplugin';
+    // The first is being installed: the second waits, though the runtime is not busy (it was in no guard yet).
+    takePluginFile();
+    expect(linkInstall.file).toBe('/films/b.fpplugin');
+    state.plugins.error = 'a is broken';
+    finish('failed');
+    await vi.waitFor(() => expect(tellAboutLink).toHaveBeenCalledWith('a is broken'));
+    // While the notice is up the second still waits, and the first's error stands.
+    takePluginFile();
+    expect(linkInstall.file).toBe('/films/b.fpplugin');
+    expect(state.plugins.error).toBe('a is broken');
+    told();
+    await vi.waitFor(() => expect(linkInstall.filing).toBe(false));
+    takePluginFile();
+    expect(linkInstall.file).toBeNull();
+    state.plugins.error = null;
   });
 });

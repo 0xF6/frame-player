@@ -767,16 +767,18 @@ fn allowed(state: &State, id: &str, permission: Option<Permission>) -> Result<Re
 
 /// A package is never installed over a later version of its plugin, by any way in: an older one may
 /// have a hole the later one closed, and a link or a file that puts it back would reopen it. Going back
-/// is removing the plugin and installing the older one, which the viewer does on purpose.
+/// is removing the plugin and installing the older one, which the viewer does on purpose. Refused as a
+/// kind of its own ([`failure::Kind::Older`]) by every way in, a file included: the viewer is owed which
+/// versions, and what to do, in their language.
 fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> {
     let Some(installed) = installed else { return Ok(()) };
     let (Ok(have), Ok(new)) = (semver::Version::parse(&installed.version), semver::Version::parse(&package.manifest.version)) else { return Ok(()) };
     // By precedence: build metadata says nothing of which is later (`1.0.0+a` is not older than `1.0.0+z`).
     if new.cmp_precedence(&have).is_lt() {
-        return Err(format!(
-            "{} {} is older than the {} installed: remove the plugin first to go back to it",
-            package.manifest.id, package.manifest.version, installed.version
-        ));
+        let manifest = &package.manifest;
+        let kind = failure::Kind::Older { id: manifest.id.clone(), version: manifest.version.clone(), installed: installed.version.clone() };
+        let detail = format!("{} {} is older than the {} installed: remove the plugin first to go back to it", manifest.id, manifest.version, installed.version);
+        return Err(failure::Failure::new(kind, detail).into());
     }
     Ok(())
 }

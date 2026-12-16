@@ -234,6 +234,16 @@
        own settings asked for): where the settings are. -->
   {#if plugins.ask && overlays.settings}
     {@render pluginQuestion(plugins.ask)}
+  {:else if overlays.settings}
+    {@render pluginFetching()}
+  {/if}
+{/snippet}
+
+<!-- A plugin link's package on its way, between "Look at it" and the sheet; or a catalog link's card being
+     read: where its question was, so in the settings' own window while the settings are open. -->
+{#snippet pluginFetching()}
+  {#if linkInstall.fetching !== null || linkInstall.reading}
+    <PluginFetching host={linkInstall.fetching ?? ''} reading={linkInstall.reading} />
   {/if}
 {/snippet}
 
@@ -292,9 +302,8 @@
 <!-- A plugin asks to reach an address the viewer gave it, from its section: it waits on the answer. -->
 {#if plugins.ask && !overlays.settings}
   {@render pluginQuestion(plugins.ask)}
-{:else if (linkInstall.fetching !== null || linkInstall.reading) && !plugins.ask}
-  <!-- A plugin link's package on its way, between "Look at it" and the sheet; or a catalog link's card being read. -->
-  <PluginFetching host={linkInstall.fetching ?? ''} reading={linkInstall.reading} />
+{:else if !plugins.ask && !overlays.settings}
+  {@render pluginFetching()}
 {/if}
 
 {#if net.ask}
