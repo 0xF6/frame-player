@@ -210,7 +210,7 @@ src-skathi/scripts/build-macos.sh               # packages, payload, exe
 MPV_LIB_DIR=$PWD/src-skathi/lib src-skathi/scripts/run-macos.sh NAME clip.mp4
 ```
 
-`--v2` builds mpv (PR #18845 + `patches/`), libplacebo, glslang, the Vulkan headers and
+`--v2` builds mpv (master with PR #18845, + `patches/`), libplacebo, glslang, the Vulkan headers and
 loader, FFmpeg (version 1's configuration), libass and the rest of mpv's dependencies from
 pinned, checksummed sources, and takes MoltenVK from KhronosGroup's release; nothing is
 linked from Homebrew, every library is `@rpath/<name>` with `@loader_path` as its only run
@@ -511,7 +511,7 @@ error and no warning; `cargo clippy` warns 8 times (KNOWN-ISSUES.md).
    builds and stops with a message naming the variables; it does not fall back to version 1's folders.
    The release exe is a GUI-subsystem program with `icons/icon.ico` (`src/windows/app.rc`).
 4. A folder laid out as an install, `scripts/layout-windows.sh`: `target/release/frameplayer.exe` as
-   `FramePlayer2.exe`, and everything in the set's `lib-win/`: `libmpv-2.dll` (PR #18845 +
+   `FramePlayer2.exe`, and everything in the set's `lib-win/`: `libmpv-2.dll` (mpv master with PR #18845 +
    `patches/mpv-d3d11-overlay.diff`), the seven FFmpeg DLLs it and the thumbnail decoder share,
    `ffmpeg.exe` (casting prepares a file with it; it loads those DLLs from its own folder), and the
    MSVC runtime they link dynamically (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`);

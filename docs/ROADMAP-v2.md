@@ -1545,6 +1545,36 @@ of the dialog's wording, and of what the project itself answers for, before this
 of networks connect (a home router, a phone's hotspot, a VPN, a provider's shared address), the speed against the
 sender's upload, whether seeking stays usable, and whether the engine can stay. The rest is sized after it.
 
+### V2-38. Blu-ray menus and disc images (.iso) (planned, 2026-12-15; a pull request of its own)
+
+**Asked for by the owner, 2026-12-15, when the library sets moved to mpv master (0.42 and after). Size: medium.**
+
+mpv 0.42 navigates disc menus (DVD-Video, Blu-ray HDMV and BD-J), shows their still frames, plays an `.iso` of a
+disc directly, and gives a disc a synthetic "Disc Menu" edition (the `discnav` command, the `disc-menu` option, the
+`disc-menu-active` property, an input section `{discnav}` it switches on while a menu is up). None of it reaches the
+viewer by itself here:
+
+- **Licensing decides what is possible.** mpv requires a GPL build for `dvdnav` (DVD-Video menus) and `dvda`
+  (DVD-Audio, libdvdread): both are refused by its meson with `-Dgpl=false`, which both library sets keep. libbluray
+  is LGPL-2.1, so Blu-ray HDMV menus and Blu-ray images can be built; BD-J needs libbluray's Java half and a Java
+  runtime, which the player does not ship. So the scope is Blu-ray (HDMV) and `.iso` images of it; DVD menus stay
+  out unless the licence decision of the sets changes (docs/rules/build-and-release.md). Each set adds libbluray
+  to its build (neither has it today) and to `licenses/v2.json`.
+- **A Blu-ray has menus only in menu mode.** mpv gives a `bd://` disc navigation only when playback started in its
+  menu (`disc-menu=yes`, or a `bd://menu` path); a plain `bd://` plays the longest title and `discnav` does nothing.
+  So a disc or an image is opened in menu mode, and everything below depends on it.
+- **The page is on top of the picture.** mpv's mouse bindings for a menu never see a click: the page has to send
+  `discnav mouse-move x y` and `discnav mouse-click x y` itself, `x` and `y` normalised to 0..1 over the source
+  picture (top left 0,0; the same mapping the picture's crop and pan use), and the arrows, Enter and Escape (and
+  Backspace) as `discnav up|down|left|right|select|prev` while `disc-menu-active` is true, ahead of the hotkey table:
+  mpv's own `{discnav}` section, which binds the same, is never reached. The control bar has to say that a menu is up
+  and give a way back to it (`discnav menu`, the root menu; `discnav popup`, the Blu-ray popup menu).
+- **Opening one.** `.iso` in the open dialogs, the file types, drag and drop and the start screen's history; a
+  folder holding `BDMV/` opened as a disc. The seekbar and chapters of a disc title, and what the preview core
+  (V2-12) does with a disc, are to be checked.
+
+Not started: this item records the plan, and it lands as its own pull request after the library sets move.
+
 ### V2-34. The torrent buffer ahead sized by the film, not by a fixed 32 MiB (planned, 2026-12-13)
 
 **Size: small to medium.** From a measured report, #201.

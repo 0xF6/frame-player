@@ -2,8 +2,9 @@
 # Version 2's macOS library set: `scripts/build-macos-libs.sh --v2` runs this.
 #
 # Version 2 (src-skathi/) draws through mpv's render API with gpu-next on
-# Vulkan, through MoltenVK, so its libmpv is not version 1's: it is mpv PR
-# #18845 with src-skathi/patches/mpv-vulkan-render-api.diff on top, against a
+# Vulkan, through MoltenVK, so its libmpv is not version 1's: it is mpv master
+# (with PR #18845, gpu-next in the render API) with
+# src-skathi/patches/mpv-vulkan-render-api.diff on top, against a
 # libplacebo newer than any release. Until this script it existed only as a
 # developer build linked against Homebrew.
 #
@@ -44,14 +45,14 @@ set -euo pipefail
 
 # ---------------------------------------------------------------------------
 # Pins. Changing any line here changes what the set is.
-MPV_COMMIT="aade20e8cd7cbe43e39f4ffc4e00da8e044119c1"   # PR #18845 head, v0.42.0-110
-MPV_SHA256="a2b4f4646904915b1fb2e1a6d9409a2349cfd69717956a099a514cfc56dd8003"
+MPV_COMMIT="412645e6e2cec228d6f3360e0e88f1f6bcdeddb1"   # master after PR #18845, v0.42.0-281
+MPV_SHA256="d06fbd0721ab5ce7b2375a685f5cfbc2e9d94870244e2028423c060e8199e690"
 # A commit, not a release: the overlay target needs `pl_render_image(NULL, …)`
 # behaviour and the shaders of 7.398, which no tag carries yet. Fetched with git
 # because its build needs four submodules; the commit hash is the checksum.
 LIBPLACEBO_COMMIT="f2e04cb1840ef1f1586b71050bff40b04cbd8d91" # v7.387.0-132, API 398
-FFMPEG_VERSION="8.1.2"   # version 1's, same flags
-FFMPEG_SHA256="464beb5e7bf0c311e68b45ae2f04e9cc2af88851abb4082231742a74d97b524c"
+FFMPEG_VERSION="9.1"     # version 1's flags (version 1 stays on 8.1)
+FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 VULKAN_SDK="1.4.357.0"   # Vulkan-Headers, Vulkan-Loader and glslang move together
 VULKAN_HEADERS_SHA256="e87dce08116151f6b6d7de6b6faf41498e87e6cf848ff16fa3bd5402190ad4a3"
 VULKAN_LOADER_SHA256="54f2537df22313768da0317dda2abdaaab7711b4081c48c869a79db343d0ae70"
@@ -159,6 +160,11 @@ meson_common=(
 # fetch NAME URL SHA256 — downloads once, refuses a file that does not match.
 fetch() {
   local name="$1" url="$2" sum="$3" f="$dl/$1"
+  # A file kept from a run with another pin (the archive names carry no version) is
+  # downloaded again; only a fresh download that does not match stops the build.
+  if [ -f "$f" ] && [ "$(shasum -a 256 "$f" | cut -c1-64)" != "$sum" ]; then
+    rm -f "$f"
+  fi
   if [ ! -f "$f" ]; then
     curl -fsSL --retry 3 -o "$f.part" "$url"
     mv "$f.part" "$f"
