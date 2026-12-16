@@ -38,7 +38,7 @@ import { cast, castSeek } from './cast.svelte';
 import { previewWidth } from './floating';
 import { formatTime } from './format';
 import { frameStepBeforeSeek } from './frame-step.svelte';
-import { gateChapterSeeks } from './player/chapters';
+import { forgetPendingChapter, gateChapterSeeks } from './player/chapters';
 import { t } from './i18n.svelte';
 import { osdSeq, showOsd } from './osd.svelte';
 import { player, soundOnly, waitPlaybackSettled } from './player.svelte';
@@ -198,6 +198,7 @@ function noteSeekCost(startedAt: number) {
 }
 
 export function issueSeek(pos: number, exact: boolean): Promise<unknown> {
+  forgetPendingChapter();
   // A frame-stepping session has to hand mpv back first (forward, hardware
   // decoder) — and before the seek is sent, or the seek is lost to the one the
   // turn queues. Null outside a session, which keeps this synchronous.
@@ -659,6 +660,7 @@ function seekRelativeNow(delta: number, exact: boolean) {
   // where that is free, keyframes where it is not.
   const wantsExact = exact || !fileSlowSeek;
   const startedAt = performance.now();
+  forgetPendingChapter();
   const seek = command('seek', [delta, wantsExact ? 'relative+exact' : 'relative+keyframes'])
     .catch(() => {})
     .finally(() => {

@@ -287,7 +287,9 @@ export function closeTopmost() {
     answerPluginAsk(false);
     return;
   }
-  if (fetching) return;
+  // The download sheet holds Escape while it is the top layer; a conversion offer raised over the settings
+  // is painted above it (`Dialogs.svelte`) and is answered first.
+  if (fetching && !(overlays.settings && cast.offer)) return;
   // "Convert for the TV?" waits on its answer as the VPN question does; Escape is "no".
   if (cast.offer) {
     declineConversion();

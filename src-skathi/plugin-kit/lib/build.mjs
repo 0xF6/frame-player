@@ -1,6 +1,6 @@
 // From a plugin's folder to its package's files: `plugin.json`, `main.js` (one ES module with the
 // plugin, Svelte and the kit in it) and `locales/`.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -277,8 +277,21 @@ export async function build(dir, { dev = false, minify = false } = {}) {
   return { manifest, files, map: Buffer.from(map.contents), warnings, inputs: own };
 }
 
+const lstatOr = (path) => {
+  try {
+    return lstatSync(path);
+  } catch {
+    return null;
+  }
+};
+
 /** Writes a build into a folder the player can be pointed at. The map stands beside it and is never packed. */
 export function writeBuild(built, out) {
+  // A link would have the build delete and overwrite files of wherever it points.
+  for (const name of ['locales', ...Object.keys(built.files), 'main.js.map']) {
+    const at = join(out, name);
+    if (lstatOr(at)?.isSymbolicLink()) throw new BuildError([`${at} is a link: the build writes into a folder of its own`]);
+  }
   // A language the plugin dropped would stay behind in the folder, so the last build's are taken out first —
   // but only where a build stands (its map, which nobody writes by hand), and only its own `*.json`: `--out`
   // may name a folder of the author's.

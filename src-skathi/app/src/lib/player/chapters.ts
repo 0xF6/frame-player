@@ -173,6 +173,11 @@ export function gateChapterSeeks(gate: () => Promise<void> | null): void {
 let pendingChapter: { path: string | null; index: number; at: number } | null = null;
 const PENDING_CHAPTER_MS = 2000;
 
+/** Any other seek supersedes a chapter asked for: a press after it goes on from where the position is. */
+export function forgetPendingChapter() {
+  pendingChapter = null;
+}
+
 /**
  * Jump to the start of a chapter, by index.
  *
@@ -217,6 +222,8 @@ export function jumpChapter(delta: number): Chapter | null {
   // The mirror can be stale (a dropped property-change), and it is -1 until mpv
   // reports the first one — derive the current chapter from the position.
   const reported = chapterAt(player.timePos)?.index ?? 0;
+  // Reached: the request is answered, and a seek back later does not make it count again.
+  if (pendingChapter?.index === reported) pendingChapter = null;
   // A service's chapter just asked for, before the position says it was reached: a second press goes on from it.
   const pending = pendingChapter && pendingChapter.path === player.filePath && pendingChapter.index !== reported && performance.now() - pendingChapter.at < PENDING_CHAPTER_MS ? pendingChapter.index : null;
   const current = player.chapterIndex >= 0 && !player.chaptersFromService

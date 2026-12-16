@@ -485,6 +485,8 @@ syncCoverGate();
 /// Only the newest search may write — a slow first query landing after a
 /// narrower second one would leave the grid permanently showing the wrong list.
 const searches = latest();
+/** A search of the viewer's was on its way when the panel closed. */
+let searchCut = false;
 const releaseReads = latest();
 
 /// The words in the field are not the viewer's own: something else named a title
@@ -801,7 +803,17 @@ export async function openCatalog() {
   // its way does not replace the panel the viewer opened themselves, also when the trending list is in hand.
   const run = searches.begin();
   await readService();
-  if (run.stale) return;
+  // A search closing the panel cut short is asked again for the query it left: its answer was dropped.
+  if (searchCut) {
+    searchCut = false;
+    if (!run.stale && catalog.query.trim()) {
+      void runSearch();
+      return;
+    }
+  }
+  // A search typed meanwhile makes this run stale, and the trending list is still wanted for when the
+  // query is cleared: fetched whatever happened, only the phase is this run's to set.
+  if (run.stale && (!catalog.hasMeta || catalog.trending.length)) return;
   if (!catalog.hasMeta || catalog.trending.length) {
     // Unconditionally, because the phase set above is now `loading` rather than
     // `idle` — the old guard tested for `idle` and would leave the skeletons up
@@ -811,14 +823,14 @@ export async function openCatalog() {
     catalog.phase = 'ready';
     return;
   }
-  catalog.phase = 'loading';
+  if (!run.stale) catalog.phase = 'loading';
   try {
     const list = await viaProxy(
       (proxy) => catalogTrending<CatalogItem[]>({ proxy, locale: locale() }),
       networkFailure,
     );
-    if (run.stale) return;
     catalog.trending = list;
+    if (run.stale) return;
     catalog.phase = 'ready';
   } catch (e) {
     if (run.stale) return;
@@ -1134,7 +1146,9 @@ export async function reloadReleases() {
  * an answer already in hand. The trending list is cached for the same reason.
  */
 export function closeCatalog() {
-  // A lookup still on its way (a title named for a plugin, a search) does not bring the panel back.
+  // A lookup still on its way (a title named for a plugin, a search) does not bring the panel back. A search
+  // of the viewer's that this cuts short is run again at the next opening, for the query the panel keeps.
+  if (catalog.phase === 'loading' && catalog.query.trim() && !foreignQuery) searchCut = true;
   searches.begin();
   catalog.open = false;
   catalog.direct = false;

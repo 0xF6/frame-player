@@ -707,10 +707,11 @@ async function endedFor(id: string, write: () => Promise<unknown> | undefined): 
     await settled(stopPlugin(id).then(write));
     written = true;
   } finally {
-    if (was) await resume(id);
     // One started while the host was asked has the reduced grants; the host refused, the list gave them back,
-    // and an isolate's grants are fixed for its life: it starts again with what the record has now.
-    else if (!written && runs(id)) await again(id);
+    // and an isolate's grants are fixed for its life: it starts again with what the record has now. Whether
+    // or not it ran before: `resume` would find that replacement running and leave it as it is.
+    if (!written && runs(id)) await again(id);
+    else if (was) await resume(id);
   }
 }
 
@@ -820,10 +821,17 @@ setCall('requestOrigin', async (plugin, address) => {
   if (!origins.includes(origin)) return false;
   // This one alone: another may have been taken back while the host wrote.
   const led = addresses.map((a) => privateOrigin(origin, a));
+  const grantedOrigins = [...new Set([...now.origins, origin])];
+  const grantedAddresses = led.length ? { ...now.addresses, [origin]: joined(now.addresses?.[origin] ?? [], led) } : now.addresses;
+  // As the host does (`prune_pins`): an address the name no longer keeps takes its accepted certificate with it,
+  // so the next isolate is not handed one the host has let go of.
+  const still = new Set([...grantedOrigins, ...Object.values(grantedAddresses ?? {}).flat()]);
+  const pins = now.pins && Object.fromEntries(Object.entries(now.pins).filter(([o]) => still.has(o)));
   put({
     ...now,
-    origins: [...new Set([...now.origins, origin])],
-    ...(led.length ? { addresses: { ...now.addresses, [origin]: joined(now.addresses?.[origin] ?? [], led) } } : {}),
+    origins: grantedOrigins,
+    ...(grantedAddresses ? { addresses: grantedAddresses } : {}),
+    ...(pins ? { pins } : {}),
   });
   // The grant is of the next isolate. This one ends here, this call with it, and the new one is told
   // at its start which address it was (`init.granted`), with its surfaces drawn again.

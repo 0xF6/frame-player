@@ -41,9 +41,12 @@ class Harness {
 
   /** Takes a built plugin from `from`, starts it and draws `target`. */
   async run(from: string, level: keyof typeof LEVELS, target: Target, locale = 'en', granted?: string) {
-    await this.stop();
+    // Read before the wait: a `stop` called while this one runs moves it on, and this start is then over.
+    const stopping = this.stop();
     const mine = this.#generation;
     const stale = () => mine !== this.#generation;
+    await stopping;
+    if (stale()) return {};
     this.#start = { from, level, target, locale };
     const times: Record<string, number> = {};
     let at = performance.now();

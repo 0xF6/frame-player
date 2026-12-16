@@ -86,7 +86,7 @@ its rules one paragraph each, and the commands that exercise it.
 # with no pull request it skips what the PR's check compares against the base (maintainer, version, approval)
 node --test plugins/tools/catalog.test.mjs && node plugins/tools/check.mjs --no-rebuild plugins/<id>.json
 # a link in the player (a built copy, never the installed one, and never on its data: a folder of its own)
-open -a <test .app> --env FPUI_DATA_DIR=$PWD/src-skathi/runs/link/data --env FPUI_MUTE=1 'frameplayer2://plugin/install?catalog=org.example.x'
+open -n -a <test .app> --env FPUI_DATA_DIR=$PWD/src-skathi/runs/link/data --env FPUI_MUTE=1 'frameplayer2://plugin/install?catalog=org.example.x'
 # in the player: the steps are at the top of app/src/dev/plugin-seq.ts, the hostile plugin in plugin-kit/test/hostile/README.md
 FPUI_GLASS_SEQ='plugin:log@5000' MPV_LIB_DIR=$PWD/src-skathi/lib src-skathi/scripts/run-macos.sh NAME
 ```

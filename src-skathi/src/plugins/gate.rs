@@ -910,10 +910,12 @@ fn measure(b: &[u8]) -> Option<(&'static str, u32, u32)> {
         return Some(("image/webp", w, h));
     }
     if b.get(4..8)? == b"ftyp" && matches!(b.get(8..12)?, b"avif" | b"avis" | b"mif1") {
-        // Every size the file names ("ispe": a box of a version and two numbers): the widest and the
-        // tallest are judged, so no one image of the file is over a limit the largest by area is within.
+        // Every size the file names ("ispe": a box of a version and two numbers), each judged as one
+        // image: one that is over a limit is the size given, else the largest by area. The widest side of
+        // one and the tallest of another are no picture's.
+        let over = |w: u32, h: u32| w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS;
         let sizes = b.windows(4).enumerate().filter(|(_, w)| *w == b"ispe").filter_map(|(at, _)| Some((be(at + 8)?, be(at + 12)?)));
-        let (w, h) = sizes.fold(None, |most: Option<(u32, u32)>, (w, h)| Some(most.map_or((w, h), |(mw, mh)| (mw.max(w), mh.max(h)))))?;
+        let (w, h) = sizes.max_by_key(|&(w, h)| (over(w, h), u64::from(w) * u64::from(h)))?;
         return Some(("image/avif", w, h));
     }
     None
@@ -1294,6 +1296,23 @@ mod tests {
         let mut jpeg = Vec::new();
         image::RgbImage::new(20, 30).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
         assert_eq!(measure(&jpeg), Some(("image/jpeg", 20, 30)));
+    }
+
+    /// Each `ispe` of an AVIF is one image: two within the limits pass, and one over them is the size given.
+    #[test]
+    fn an_avif_is_judged_by_each_of_its_sizes() {
+        let avif = |sizes: &[(u32, u32)]| {
+            let mut b = b"\0\0\0\x1cftypavif\0\0\0\0".to_vec();
+            for (w, h) in sizes {
+                b.extend_from_slice(b"\0\0\0\x14ispe\0\0\0\0");
+                b.extend_from_slice(&w.to_be_bytes());
+                b.extend_from_slice(&h.to_be_bytes());
+            }
+            b
+        };
+        assert_eq!(measure(&avif(&[(6000, 5000), (5000, 6000)])), Some(("image/avif", 5000, 6000)));
+        assert_eq!(measure(&avif(&[(9000, 10), (100, 100)])), Some(("image/avif", 9000, 10)));
+        assert_eq!(measure(&avif(&[(100, 100), (5000, 7000)])), Some(("image/avif", 5000, 7000)));
     }
 
     #[test]

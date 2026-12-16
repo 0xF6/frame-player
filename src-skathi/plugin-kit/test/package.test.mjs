@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -118,4 +118,13 @@ test('a build takes out the languages its last build wrote, and nothing of a fol
   mkdirSync(join(out, 'locales', 'sub'));
   writeBuild(built, out);
   assert.ok(existsSync(join(out, 'locales', 'sub')));
+});
+
+test('a build refuses to write through a link in its folder', async () => {
+  const elsewhere = folder({ 'en.json': '{"mine":"kept"}' });
+  const out = folder({ 'main.js.map': '{}' });
+  symlinkSync(elsewhere, join(out, 'locales'), 'dir');
+  const built = await build(folder({ ...Section, 'locales/en.json': '{"a":"b"}' }));
+  assert.throws(() => writeBuild(built, out), (e) => e instanceof BuildError && /is a link/.test(String(e.message)));
+  assert.equal(readFileSync(join(elsewhere, 'en.json'), 'utf8'), '{"mine":"kept"}');
 });

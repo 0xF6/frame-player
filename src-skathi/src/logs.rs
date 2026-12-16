@@ -219,7 +219,18 @@ fn tail_of(mut file: std::fs::File, want: u64) -> Option<(String, u64, u64)> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(want).read_to_end(&mut bytes).ok()?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    Some(tail_text(&bytes, start, total))
+}
+
+/// The end of a text already read whole.
+fn tail_of_bytes(all: &[u8], want: u64) -> (String, u64, u64) {
+    let total = all.len() as u64;
+    let start = total.saturating_sub(want);
+    tail_text(&all[start as usize..], start, total)
+}
+
+fn tail_text(bytes: &[u8], start: u64, total: u64) -> (String, u64, u64) {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
     if start > 0 {
         match text.find('\n') {
             Some(nl) => drop(text.drain(..=nl)),
@@ -227,7 +238,7 @@ fn tail_of(mut file: std::fs::File, want: u64) -> Option<(String, u64, u64)> {
         }
     }
     let shown = text.len() as u64;
-    Some((text, total, shown))
+    (text, total, shown)
 }
 
 /// 256 KiB is the last few minutes of a debug-level log; with the verbose log on it is a megabyte,
@@ -257,8 +268,15 @@ pub fn diag_mpv_tail() -> Value {
         if source != "player" {
             return json!({ "source": source, "tail": "", "total": 0, "shown": 0, "withheld": "a plugin's film was opened: a log of the viewer's own is not read" });
         }
-        if path == dir.join("mpv.log") && blank_in(&dir, &[]).is_err() {
-            return Value::Null;
+        // The tail is of the very bytes that were blanked: read again, the file may have more that were not.
+        if path == dir.join("mpv.log") {
+            return match blank_in(&dir, &[]) {
+                Ok(Some(text)) => {
+                    let (text, total, shown) = tail_of_bytes(&text, want());
+                    json!({ "source": source, "tail": text, "total": total, "shown": shown })
+                }
+                _ => Value::Null,
+            };
         }
     }
     let file = std::fs::File::open(&path);
@@ -371,23 +389,25 @@ pub fn blank_in_mpv_log(values: &[String]) -> Result<(), String> {
     if recorded.as_deref() != Some(&dir.join("mpv.log")) {
         return Ok(());
     }
-    blank_in(&dir, values).map_err(|e| format!("mpv's log: {e}"))
+    blank_in(&dir, values).map(drop).map_err(|e| format!("mpv's log: {e}"))
 }
 
-fn blank_in(dir: &Path, values: &[String]) -> std::io::Result<()> {
+/// The text as it is now on disk, blanked; `None` when there is no log.
+fn blank_in(dir: &Path, values: &[String]) -> std::io::Result<Option<Vec<u8>>> {
     let path = dir.join("mpv.log");
     // No mark, or one that is not a number: the whole file.
     let from = std::fs::read_to_string(dir.join(PRIVATE_FROM)).ok().and_then(|at| at.parse().ok()).unwrap_or(0);
-    let text = match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let mut text = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         text => text?,
     };
     let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
     for range in private_ranges(&text, values, from) {
         file.seek(SeekFrom::Start(range.start as u64))?;
         std::io::Write::write_all(&mut file, &vec![b'*'; range.len()])?;
+        text[range].fill(b'*');
     }
-    Ok(())
+    Ok(Some(text))
 }
 
 // ---- The host's own log

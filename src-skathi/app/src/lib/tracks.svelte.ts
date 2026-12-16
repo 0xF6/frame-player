@@ -560,7 +560,17 @@ export async function addSecondSubFile() {
 /// shell (`withFileDialog`); what is ours is that the result becomes a track of
 /// this file.
 export async function addTrackFile(kind: 'sub' | 'audio') {
+  viewerAttaches();
   await withFileDialog(() => pickAndAttachTrack(kind));
+}
+
+/**
+ * A track the viewer attached themselves (a file, a drop, a download) is selected by mpv as it comes: a choice
+ * of theirs, which ends a restore still waiting, a plugin's subtitles included, as a pick from the menu does.
+ */
+export function viewerAttaches() {
+  pending = null;
+  subPicks++;
 }
 
 // ---- Delays ---------------------------------------------------------------

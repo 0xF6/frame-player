@@ -70,7 +70,7 @@ import { playlistReordered, slideTitle, title } from './title.svelte';
 import { noteFilmFailed, noteFilmLeaving, noteFilmOpened, noteFilmUp, noteSeekLanded } from './undo-log';
 import { upNextFileLoaded } from './up-next';
 import { attachTorrentSubtitles, releaseTorrent, torrent } from './torrent.svelte';
-import { applyTiming, restoreTrackChoice } from './tracks.svelte';
+import { applyTiming, restoreTrackChoice, viewerAttaches } from './tracks.svelte';
 import { restoreUpscale, upscaleSourceChanged } from './upscale.svelte';
 import { exitMini, scheduleShape } from './window-prefs.svelte';
 import { resetZoom } from './zoom.svelte';
@@ -112,6 +112,7 @@ function releaseUnlessReplaced(hash: string) {
 
 /// What `initPlayer` is handed: the page's side of every mpv event.
 export const playerHooks: PlayerHooks = {
+  viewerAttaches,
   beforeLoad: async (path, run) => {
     // First: the lines below let go of the queue and end the cast it reads.
     noteFilmLeaving(run);
