@@ -677,6 +677,34 @@ describe('a plugin link', () => {
     fetch.mockRestore();
   });
 
+  it('refuses a plugin’s address question for now while the link downloads, and asks it at the next request', async () => {
+    const HOME = 'http://192.168.1.20:8420';
+    await manager.ensure(ID);
+    const real = host.fetchLink;
+    let arrive = () => {};
+    const fetch = vi.spyOn(host, 'fetchLink').mockImplementationOnce((u, h) => new Promise((resolve) => (arrive = () => resolve(real(u, h)))));
+    const work = offerPluginLink({ kind: 'url', url, hash });
+    await settle();
+    answerPluginAsk(true);
+    await settle();
+    // While the package downloads, the viewer presses in the plugin and it asks for an address.
+    noteGesture(ID);
+    expect(await playerOf(now()).requestOrigin(HOME)).toBe(false);
+    expect(plugins.ask).toBeNull();
+    arrive();
+    await settle();
+    // The link still gets its sheet.
+    expect(plugins.ask?.kind).toBe('install');
+    answerPluginAsk(false);
+    await work;
+    // Asked for again, it is asked about.
+    noteGesture(ID);
+    void playerOf(now()).requestOrigin(HOME);
+    await settle();
+    expect(plugins.ask).toMatchObject({ kind: 'origin', origin: HOME });
+    fetch.mockRestore();
+  });
+
   it('saves what the sheet withholds with the approval of the download, and nothing after it', async () => {
     const asks = [{ name: 'net' }, { name: 'toast', optional: true }] as Manifest['permissions'];
     disk = [];

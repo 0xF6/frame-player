@@ -285,10 +285,11 @@ const askViewer = async (ask: PluginAsk): Promise<boolean> => (await askConsent(
 let installing = 0;
 
 /**
- * Holds the questions a plugin's own work puts (a certificate) from an installation's start to its end:
- * a link's first question, its download, a picked file's look. One put meanwhile would take the slot the
- * installation's sheet needs, and the installation would end as a silent no. A held question is not lost:
- * it is put at the plugin's next press. Returns the release, which counts once.
+ * Holds the questions a plugin's own work puts (a certificate, an address it asks for) from an
+ * installation's start to its end: a link's first question, its download, a picked file's look. One put
+ * meanwhile would take the slot the installation's sheet needs, and the installation would end as a silent
+ * no. A held question is not lost: a certificate's is put at the plugin's next press, and an address is
+ * refused for now, which the plugin asks for again. Returns the release, which counts once.
  */
 export function holdQuestions(): () => void {
   installing += 1;
@@ -761,6 +762,9 @@ setCall('requestOrigin', async (plugin, address) => {
   if (mayReach(accessOf(plugin), origin) && !fresh.length) return true;
   const id = plugin.manifest.id;
   if (!pressedLately(id)) return false;
+  // Not while an installation holds the questions (`holdQuestions`): this one would take the slot its sheet
+  // needs. Nothing is granted, and the plugin asks again at the viewer's next press.
+  if (installing > 0 || plugins.picking) return false;
   if (!(await askViewer({ kind: 'origin', plugin, origin, addresses }))) return false;
   const origins = (await seam.host?.grantOrigin(id, origin, addresses)) ?? [];
   const now = pluginById(id);
