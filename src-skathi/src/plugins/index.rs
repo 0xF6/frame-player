@@ -196,11 +196,25 @@ fn cached() -> MutexGuard<'static, Option<(Instant, Index)>> {
     CACHED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The index, verified: the one read in the last minutes, or a new one.
+/// Whether the index held since `at` may still be used: read in the last minutes, and not below the
+/// floor in `file`. Another player on the same data folder may have taken a later index meanwhile (one
+/// with an entry withdrawn) and raised the floor; the copy held here would then go on offering, and
+/// calling the catalog's, what the profile has already seen withdrawn, until it went stale. A floor that
+/// cannot be read is no reason to trust the copy either: the index is fetched, and refused as `take`
+/// refuses it.
+fn still_current(at: Instant, index: &Index, file: &Path) -> bool {
+    at.elapsed() < FRESH && seen_at(file).is_ok_and(|floor| floor <= index.sequence)
+}
+
+/// The index, verified: the one read in the last minutes, unless another player took a later one since,
+/// or a new one.
 pub async fn current() -> Result<Index, Failure> {
-    if let Some((at, index)) = cached().as_ref() {
-        if at.elapsed() < FRESH {
-            return Ok(index.clone());
+    let held = cached().as_ref().map(|(at, index)| (*at, index.clone()));
+    if let Some((at, index)) = held {
+        // Off the runtime: a read of the plugins folder tries again for a while (`disk::read`).
+        let file = seen_file();
+        if let Ok(Some(index)) = tokio::task::spawn_blocking(move || still_current(at, &index, &file).then_some(index)).await {
+            return Ok(index);
         }
     }
     fn address(e: impl std::fmt::Display) -> Failure {
@@ -430,6 +444,28 @@ mod tests {
         assert_eq!(seen_at(&file), Ok(6));
         std::fs::write(&file, "six").unwrap();
         assert!(seen_at(&file).is_err(), "a sequence that is not a number is not 0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_held_index_goes_once_another_player_took_a_later_one() {
+        let dir = crate::plugins::package::tests::temp_dir("seq-held");
+        let file = dir.join("plugin-index.seq");
+        let key = test_key();
+        let index = read(INDEX.as_bytes(), &sign(&key, INDEX.as_bytes()), &[public(&key)], 0).unwrap();
+        let now = Instant::now();
+        assert!(still_current(now, &index, &file), "no floor written yet");
+        keep_seen(&file, 5).unwrap();
+        assert!(still_current(now, &index, &file), "the floor this copy wrote");
+        // Another player on the same data folder took sequence 6, with an entry withdrawn.
+        keep_seen(&file, 6).unwrap();
+        assert!(!still_current(now, &index, &file), "held below the profile's floor");
+        std::fs::write(&file, "six").unwrap();
+        assert!(!still_current(now, &index, &file), "a floor that cannot be read");
+        keep_seen(&file, 5).unwrap();
+        if let Some(old) = now.checked_sub(FRESH) {
+            assert!(!still_current(old, &index, &file), "stale");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
