@@ -262,6 +262,11 @@
     margin: 0;
   }
 
+  /* Never squeezed below their lines (Skathi shrinks a flex item past its content). */
+  .pcard.row .pcard-text > * {
+    flex-shrink: 0;
+  }
+
   .pcard.row .pcard-title,
   .pcard.row .pcard-sub {
     width: auto;

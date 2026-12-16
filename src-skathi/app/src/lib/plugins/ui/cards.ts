@@ -62,7 +62,9 @@ const LARGE: Record<Shape, { width: number; height: number }> = {
 /** A row: the picture 72 high at its left, 8 around it; `large` (`size="l"`), the picture of `LARGE`. */
 export function listCells(room: number, shape: Shape, large = false): Cells {
   const picture = large ? LARGE[shape] : { width: Math.round(72 * RATIO[shape]), height: 72 };
-  const height = picture.height + 16;
+  // A large row's words (title 22, marks 2+18, subtitle 19, two lines of text 6+40) need 107: a picture lower
+  // than that (wide 90, square 96) would squeeze them onto the progress line at the row's foot.
+  const height = Math.max(picture.height, large ? 112 : 72) + 16;
   return { columns: 1, width: Math.max(0, Math.floor(room)), height, picture, stepX: room, stepY: height + 4 };
 }
 
