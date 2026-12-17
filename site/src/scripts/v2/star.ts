@@ -317,7 +317,11 @@ export function mountStar(canvas: HTMLCanvasElement, renderer: Renderer, opts: S
   return animateSun(canvas, opts, {
     scale: () => quality.scale,
     onSlow() {
-      if (drawn >= 15 && level < LADDER.length - 1) setLevel(level + 1)
+      if (drawn < 15) return
+      // Late frames hold quality down even at the bottom of the ladder: a fast
+      // GPU median alone must not step back up while delivery is still slow.
+      if (level < LADDER.length - 1) setLevel(level + 1)
+      else lastDown = performance.now()
     },
     frame(w, h, still) {
       const real = (performance.now() - born) / 1000
