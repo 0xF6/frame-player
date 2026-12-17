@@ -151,8 +151,9 @@ export function fill(text: string, values: Record<string, string | number> = {})
  * every language, and still out of the index and the sitemap.
  */
 const EVERY_LANGUAGE = new Set(['/', '/updates', '/support', '/v2', V2_ALT_PATH, '/plugins'])
-/** A listed plugin's page is one of them too: the catalog is the same in every language. */
-const everyLanguage = (path: string): boolean => EVERY_LANGUAGE.has(path) || /^\/plugins\/[a-z0-9.-]+$/.test(path)
+/** A listed plugin's page is one of them too: the catalog is the same in every language. The plugin documentation
+    (`/plugins/docs`, src/plugin-docs.ts) is not: it is in English only. */
+const everyLanguage = (path: string): boolean => EVERY_LANGUAGE.has(path) || (/^\/plugins\/[a-z0-9.-]+$/.test(path) && path !== '/plugins/docs')
 
 /*
   Which guides are translated, known without loading one: a translation is the

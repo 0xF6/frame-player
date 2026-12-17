@@ -146,8 +146,10 @@ export function consentOf(p: Entry): { group: Group; lines: Line[] }[] {
     package from the signed index. */
 export const installLink = (id: string): string => `frameplayer2://plugin/install?catalog=${id}`
 
-export const KIT = `${GITHUB}/tree/v2/src-skathi/plugin-kit#readme`
-export const LISTING = `${GITHUB}/blob/v2/plugins/README.md`
+/** The documentation for authors, on this site (src/plugin-docs.ts). */
+export const KIT = '/plugins/docs'
+/** The catalog's policy (plugins/README.md), as a page of that documentation. */
+export const LISTING = '/plugins/docs/catalog'
 export const LIST_ISSUE = `${GITHUB}/issues/new?template=list-a-plugin.yml`
 /** Not the project's list: plugins whose authors put this topic on their repository. */
 export const UNOFFICIAL = 'https://github.com/topics/frameplayer2-plugin'
