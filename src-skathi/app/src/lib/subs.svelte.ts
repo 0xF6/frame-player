@@ -35,7 +35,7 @@ import { languageName, openSubtitlesLanguages, parseLangList } from '$lib/langua
 import { showOsd } from '$lib/osd.svelte';
 import { attachSecondSub, attachTrack, player, removeSubTrack, type Track } from '$lib/player.svelte';
 import { subSpeedFactor } from '$lib/sub-speed';
-import { rememberSecondTrack, setSubSpeedHere } from '$lib/tracks.svelte';
+import { rememberSecondTrack, setSubSpeedHere, viewerAttaches } from '$lib/tracks.svelte';
 
 /// Told of a search answered by a hash match: the cover lookup takes the title's id from it
 /// (covers.svelte.ts registers itself, so this module does not import it).
@@ -400,6 +400,7 @@ export async function downloadSub(hit: SubHit) {
         if (added) rememberSecondTrack(added);
       }
     } else {
+      viewerAttaches();
       await attachTrack('sub', result.path);
     }
     // Not offered for the second slot: `sub-speed` is one option for both

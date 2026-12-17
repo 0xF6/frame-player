@@ -50,12 +50,14 @@ impl Access {
 
     /// Whether a name of `scheme`, `port` may lead to `ip`, an address of a private network: only when the
     /// viewer granted that very address for the same scheme and port. Skathi's rule for an isolate (#444).
+    /// Both sides are compared as canonical addresses: a grant written as an IPv4-mapped IPv6 literal
+    /// is the same address as its IPv4 spelling in an answer, and the other way round.
     pub fn private_allowed(&self, scheme: &str, ip: IpAddr, port: u16) -> bool {
-        let host = match ip.to_canonical() {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => format!("[{v6}]"),
-        };
-        self.origins.contains(&format!("{scheme}://{host}:{port}"))
+        let ip = ip.to_canonical();
+        self.origins.iter().filter_map(|o| Url::parse(o).ok()).any(|url| {
+            let granted = url.host_str().and_then(|h| h.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().ok());
+            url.scheme() == scheme && url.port_or_known_default() == Some(port) && granted.is_some_and(|g| g.to_canonical() == ip)
+        })
     }
 
     /// The fingerprints accepted for the `https` origin of `url`; none for a certificate the system is to judge.
@@ -92,13 +94,16 @@ mod tests {
         let a = Access { hosts: words("hosts ").iter().map(|h| parse_host_rule(h, false).unwrap()).collect(), origins: words("origins "), ..Access::default() };
         let mut cases = 0;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let Some((want, address)) = line.split_once(' ') else { continue };
+            // Every other line is a case: a misspelt one fails here instead of being skipped.
+            let (want, address) = line.split_once(' ').unwrap_or((line, ""));
             let want = match want {
+                "hosts" | "origins" => continue,
                 "declared" => Some(Via::Declared),
                 "granted" => Some(Via::Granted),
                 "refused" => None,
-                _ => continue,
+                _ => panic!("not a case: {line}"),
             };
+            assert!(!address.trim().is_empty(), "a case without an address: {line}");
             let got = Url::parse(address).ok().and_then(|url| a.check(&url).ok());
             assert_eq!(got, want, "{address}");
             cases += 1;
@@ -130,6 +135,8 @@ mod tests {
         assert!(!a.private_allowed("http", ip("192.168.1.20"), 8920), "another scheme");
         assert!(!a.private_allowed("https", ip("192.168.1.20"), 443), "another port");
         assert!(!a.private_allowed("https", ip("192.168.1.21"), 8920), "another address");
+        let mapped = Access { origins: vec!["https://[::ffff:192.168.1.30]:8920".into()], ..Access::default() };
+        assert!(mapped.private_allowed("https", ip("192.168.1.30"), 8920), "a grant written as IPv6 is the same address");
     }
 
     #[test]

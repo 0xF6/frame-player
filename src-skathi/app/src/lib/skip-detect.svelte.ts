@@ -701,7 +701,9 @@ export function initSkipDetect() {
     void playlist.entries.length;
     void player.playlistPos;
     void creditsRetry;
-    if (untrack(() => serviceMarked(path))) return;
+    // Asked here too, not only through what the opening's effect put up: whichever effect runs first, a film
+    // the service gave marks for (the opening's alone included) has nothing searched.
+    if (untrack(() => serviceMarked(path) || markedByService(path))) return;
     if (untrack(() => pluginSourceOf(path))) {
       followAdmission();
       return untrack(() => filmCredits(path));

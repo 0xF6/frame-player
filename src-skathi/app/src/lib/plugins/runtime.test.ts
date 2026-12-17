@@ -1776,7 +1776,10 @@ it('keeps its own words over a change of the language', async () => {
     await manager.ensure(ID);
     setLocale('ru');
     await settle();
-    expect(now().calls.filter(([n]) => n === 'fpLocale').at(-1)?.[1]).toEqual(['ru', { hi: 'Привет' }]);
+    // One change, one word of it, however many times the suite started the plugins.
+    const heard = now().calls.filter(([n]) => n === 'fpLocale');
+    expect(heard).toHaveLength(1);
+    expect(heard[0][1]).toEqual(['ru', { hi: 'Привет' }]);
   } finally {
     host.source = before;
     setLocale('en');

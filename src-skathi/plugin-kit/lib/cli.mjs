@@ -97,17 +97,23 @@ try {
     // A build that failed does not say what it read: until one ends well, everything beside those files counts.
     let failed = false;
     const follows = (files) => {
+      let added = false;
       for (const folder of new Set(files.filter((file) => !within(join(dir, 'src'), file)).map(dirname))) {
         if (outside.has(folder)) continue;
         outside.add(folder);
+        added = true;
         watch(folder, (_, name) => (failed || used.has(join(folder, name ?? ''))) && again()).on('error', () => outside.delete(folder));
       }
+      // The build read these files before they were watched: a save in between was heard by nobody, so once more.
+      if (added) again();
     };
     const make = async () => {
       let broken = [];
       const built = await intoFolder(true).catch((error) => {
         broken = error?.files ?? [];
-        return problems(error);
+        if (error instanceof BuildError) return problems(error);
+        // Not the plugin's fault (an output folder in the way, a file being replaced): said, and the next save tries again.
+        console.error(`error: ${error?.message ?? error}`);
       });
       failed = !built;
       // The file a failed build stopped at is followed too, or mending it, before any build ended well, is not heard.

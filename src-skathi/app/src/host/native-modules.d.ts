@@ -492,7 +492,7 @@ declare module 'native:plugins' {
   export function fetchCatalog(job: number, id: string, hash: string, package_: string): void;
   /** What the signed catalog index says of `id`, and its author's picture from beside the index (`{mime, data}`, base64): the first question of a catalog link. Nothing but the site is asked. Started: the `CatalogCard` comes as `done` for `job`. */
   export function catalogCard(job: number, id: string): void;
-  /** The answer to a started call (`fetchLink`, `fetchCatalog`, `catalogCard`). */
+  /** The answer to a started call (`fetchLink`, `fetchCatalog`, `catalogCard`, `privateAddresses`). */
   export function on(event: 'done', handler: (answer: { id: number; ok: boolean; value?: unknown; error?: string }) => void): () => void;
   /** Installs a download whose sheet the viewer confirmed (`hash`); off when new. `give` and `refuse`: the
    *  sheet's switches of optional permissions, saved with the approval. */
@@ -511,8 +511,8 @@ declare module 'native:plugins' {
   export function source(id: string): Promise<{ main: string; locales: Record<string, Record<string, string>>; hash: string }>;
   /** The addresses the plugin has after one more is granted; for a name, with the private `addresses` it was shown to lead to. */
   export function grantOrigin(id: string, address: string, addresses: string[]): Promise<string[]>;
-  /** What the name of `origin` resolves to that is an address of a private network, in digits; nothing for digits. */
-  export function privateAddresses(origin: string): Promise<string[]>;
+  /** What the name of `origin` resolves to that is an address of a private network, in digits; nothing for digits. Started: the `string[]` comes as `done` for `job`. */
+  export function privateAddresses(job: number, origin: string): void;
   /** The certificate the viewer accepted for a granted `https` origin: its SHA-256 fingerprint. */
   export function pinOrigin(id: string, origin: string, fingerprint: string): Promise<void>;
   export function revokeOrigin(id: string, origin: string): Promise<string[]>;

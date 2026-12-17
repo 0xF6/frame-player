@@ -76,8 +76,10 @@ pub fn drop_partition(id: &str) -> Result<(), String> {
 /// state that was lost knew of them. With an unreadable one nothing is known to be gone, and nothing goes.
 fn sweep_partitions(store: &Store) {
     let (Ok(kept), Ok(found)) = (store.ids(), skathi::isolate_partitions()) else { return };
+    // The list is a first look only: each is asked again in the turn that deletes it, so a plugin installed
+    // under the id since keeps its partition.
     for id in found.iter().filter(|id| !kept.contains(*id)) {
-        drop_partition(id).unwrap_or_else(|e| eprintln!("[plugins] {id}: its partition is left for later: {e}"));
+        store.drop_orphan_partition(id).unwrap_or_else(|e| eprintln!("[plugins] {id}: its partition is left for later: {e}"));
     }
 }
 
@@ -309,11 +311,16 @@ impl PluginsModule {
     }
 
     /// What the name of `origin` resolves to on this network that is a private address, in digits; nothing
-    /// for digits. The viewer is shown them before the name may lead there.
-    #[task]
-    pub fn private_addresses(&self, caller: skathi::Caller, origin: String) -> Result<Vec<String>, String> {
+    /// for digits. The viewer is shown them before the name may lead there. Started: the system's
+    /// resolver can wait as long as it likes, so the lookup runs on the host's blocking pool, never on a
+    /// worker of Skathi's, and the answer is the `done` event.
+    pub fn private_addresses(&self, caller: skathi::Caller, job_id: f64, origin: String) -> Result<(), String> {
         page_only(&caller)?;
-        plugins::Store::private_addresses(&origin)
+        job(job_id, async move {
+            let found = crate::net_runtime::spawn_blocking(move || plugins::Store::private_addresses(&origin)).await.map_err(|e| e.to_string())??;
+            Ok(value(found))
+        });
+        Ok(())
     }
 
     /// The certificate the viewer accepted for a granted `https` origin: its SHA-256 fingerprint.

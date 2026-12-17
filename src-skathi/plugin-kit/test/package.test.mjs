@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build, BuildError, pack } from '../lib/build.mjs';
+import { build, BuildError, pack, writeBuild } from '../lib/build.mjs';
 import { folder } from './run.mjs';
 
 const Section = { 'src/Section.svelte': '<fp-text>hi</fp-text>' };
@@ -49,6 +49,12 @@ test('what the player would refuse at the install is refused here', async () => 
   await refused({ ...Section, 'locales/en.json': '{"7":"why"}' }, { permissions: [{ name: 'toast', reason: 7 }] }, /reason of "toast"/);
   for (const version of ['1.0.0-01', '1.0.0+.', '1.0.0+a..b', '1.0.0-']) await refused(Section, { version }, /"version"/);
   for (const version of ['1.0.0-beta.1', '1.0.0-0.3.7', '1.0.0-x-1', '1.0.0+001.sha-5']) await build(folder(Section, { version }));
+  // Each number up to u64::MAX, as the player's parser takes it.
+  await build(folder(Section, { version: '18446744073709551615.0.0' }));
+  for (const version of ['18446744073709551616.0.0', '1.99999999999999999999.0']) await refused(Section, { version }, /"version"/);
+  await refused(Section, { permissions: [{ name: ['toast'] }] }, /there is no permission/);
+  await refused({ ...Section, locales: 'not a folder' }, {}, /locales: is a file/);
+  await refused({ 'src/Section.svelte': '<fp-text lines={1.5}>hi</fp-text>' }, {}, /whole number/);
   // A key is held to 100 bytes, as the player counts it.
   const key = 'ключ'.repeat(13);
   await refused({ ...Section, 'locales/en.json': JSON.stringify({ [key]: 'a' }) }, {}, /is too long/);
@@ -98,4 +104,27 @@ test('the script carries the notices of the kit and of Svelte, and the kit ships
   const kit = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(kit.license, 'MIT');
   assert.ok(kit.files.includes('LICENSE') && !kit.files.includes('harness'));
+});
+
+test('a build takes out the languages its last build wrote, and nothing of a folder no build wrote', async () => {
+  const out = folder({ 'locales/de.json': '{}', 'locales/notes.txt': 'mine' });
+  const built = await build(folder({ ...Section, 'locales/en.json': '{"a":"b"}' }));
+  writeBuild(built, out);
+  // No build stood there: the author's files stay.
+  assert.ok(existsSync(join(out, 'locales/de.json')));
+  writeFileSync(join(out, 'locales/fr.json'), '{}');
+  writeBuild(built, out);
+  assert.deepEqual(readdirSync(join(out, 'locales')).sort(), ['en.json', 'notes.txt']);
+  mkdirSync(join(out, 'locales', 'sub'));
+  writeBuild(built, out);
+  assert.ok(existsSync(join(out, 'locales', 'sub')));
+});
+
+test('a build refuses to write through a link in its folder', async () => {
+  const elsewhere = folder({ 'en.json': '{"mine":"kept"}' });
+  const out = folder({ 'main.js.map': '{}' });
+  symlinkSync(elsewhere, join(out, 'locales'), 'dir');
+  const built = await build(folder({ ...Section, 'locales/en.json': '{"a":"b"}' }));
+  assert.throws(() => writeBuild(built, out), (e) => e instanceof BuildError && /is a link/.test(String(e.message)));
+  assert.equal(readFileSync(join(elsewhere, 'en.json'), 'utf8'), '{"mine":"kept"}');
 });

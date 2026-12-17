@@ -44,9 +44,10 @@ export function compareVersions(a, b) {
   };
   const [ma, pa] = split(a);
   const [mb, pb] = split(b);
-  const na = ma.split('.').map(Number);
-  const nb = mb.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (na[i] !== nb[i]) return na[i] - nb[i];
+  // As BigInt: a Number takes 1.0.9007199254740992 and 1.0.9007199254740993 for one version.
+  const na = ma.split('.').map(BigInt);
+  const nb = mb.split('.').map(BigInt);
+  for (let i = 0; i < 3; i++) if (na[i] !== nb[i]) return na[i] < nb[i] ? -1 : 1;
   if (pa === null || pb === null) return pa !== null ? -1 : pb !== null ? 1 : 0;
   const ia = pa.split('.');
   const ib = pb.split('.');
@@ -248,16 +249,24 @@ function kitAt(commit, work) {
   if (existsSync(dir)) return dir;
   git(['-C', repo, 'cat-file', '-e', `${commit}^{commit}`]);
   execFileSync('sh', ['-c', `git -C "$0" archive "$1" src-skathi/plugin-kit | tar -x -C "$2"`, repo, commit, work], { stdio: 'inherit' });
-  execFileSync('mv', [join(work, 'src-skathi', 'plugin-kit'), dir]);
-  execFileSync('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: dir, stdio: 'inherit' });
+  const unpacked = join(work, 'src-skathi', 'plugin-kit');
+  try {
+    execFileSync('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: unpacked, stdio: 'inherit' });
+  } catch (error) {
+    // Nothing is left under the name the next entry would take for a kit ready to use: it tries again.
+    rmSync(join(work, 'src-skathi'), { recursive: true, force: true });
+    throw error;
+  }
+  execFileSync('mv', [unpacked, dir]);
   return dir;
 }
 
 /** The package rebuilt from the entry's commit with the kit; its hash. */
 function rebuilt(entry, kit, work) {
   const tags = git(['ls-remote', entry.repository, `refs/tags/${entry.tag}`, `refs/tags/${entry.tag}^{}`]);
+  // A pattern of ls-remote also matches a ref that only ends in it (refs/tags/x/refs/tags/v1): the exact names only.
   const lines = tags.split('\n').filter(Boolean).map((l) => l.split('\t'));
-  const peeled = lines.find(([, ref]) => ref.endsWith('^{}')) ?? lines[0];
+  const peeled = lines.find(([, ref]) => ref === `refs/tags/${entry.tag}^{}`) ?? lines.find(([, ref]) => ref === `refs/tags/${entry.tag}`);
   if (!peeled) throw new Error(`the repository has no tag ${entry.tag}`);
   if (peeled[0] !== entry.commit) throw new Error(`the tag ${entry.tag} is at ${peeled[0].slice(0, 12)}, the entry says ${entry.commit.slice(0, 12)}`);
   const src = join(work, `src-${entry.id}`);
@@ -365,7 +374,8 @@ async function main() {
   if (base) {
     // Every path that is there after the change, whatever git would call it: with rename detection a
     // renamed entry is an `R` and a filter of `AM` passes it unchecked. Only a deletion is left out.
-    const changed = git(['-C', repo, 'diff', '--name-only', '--no-renames', '--diff-filter=d', `${base}...HEAD`, '--', 'plugins/*.json']).split('\n').filter(Boolean);
+    // NUL-separated: a name with a character outside ASCII is otherwise quoted, and the quoted name is in no folder.
+    const changed = git(['-C', repo, 'diff', '-z', '--name-only', '--no-renames', '--diff-filter=d', `${base}...HEAD`, '--', 'plugins/*.json']).split('\0').filter(Boolean);
     paths = changed.filter((p) => dirname(p) === 'plugins').map((p) => join(repo, p));
   }
   const work = mkdtempSync(join(tmpdir(), 'fp-catalog-'));

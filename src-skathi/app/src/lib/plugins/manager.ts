@@ -177,12 +177,14 @@ export class PluginManager {
 
   /** Null when one more isolate fits, else what to wait for: the one unheld longest goes. With none to spare the engine has the last word. */
   #full(id: string, level: Level): Promise<unknown> | null {
-    // One that was ended has its room until it is gone.
-    const others = [...this.#entries].filter(([other, e]) => other !== id && e.level === level && (e.session || e.last?.going));
+    // One that was ended has its room until it is gone, and one that did not go (`stuck`) keeps it: its isolate
+    // still runs, and the engine counts it.
+    const others = [...this.#entries].filter(([other, e]) => other !== id && e.level === level && (e.session || e.last?.going || e.last?.stuck));
     if (others.length < AT_ONCE[level]) return null;
-    const going = others.filter(([, e]) => !e.session);
+    // Waited for while its end may still come; a stuck one's wait is over already, and is not waited on again.
+    const going = others.filter(([, e]) => !e.session && e.last?.going && !e.last.stuck);
     if (going.length) return Promise.race(going.map(([, e]) => e.gone));
-    const idle = others.filter(([, e]) => !e.holds.size).sort(([, a], [, b]) => a.used - b.used);
+    const idle = others.filter(([, e]) => e.session && !e.holds.size).sort(([, a], [, b]) => a.used - b.used);
     const spare = idle.find(([, e]) => !e.starting);
     if (spare) return this.stop(spare[0]);
     // Whoever is still starting was asked for a moment ago: its turn first.

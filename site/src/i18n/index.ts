@@ -184,8 +184,10 @@ export function pageLocales(path: string): Locale[] {
  * the hreflang links and the sitemap. A page in one language has no alternates
  * worth printing, and gets back a single entry.
  */
-export function alternatesOf(pathname: string): Partial<Record<Locale, string>> {
-  const base = basePath(pathname)
+export function alternatesOf(pathname: string, { address = false } = {}): Partial<Record<Locale, string>> {
+  // `address`: the path is an English address already, as the sitemap writes it, and nothing is taken off —
+  // a plugin's id may end in `.html` itself (`/plugins/org.example.html`).
+  const base = address ? pathname : basePath(pathname)
   const out: Partial<Record<Locale, string>> = {}
   for (const l of pageLocales(base)) out[l] = localePath(l, base)
   return out

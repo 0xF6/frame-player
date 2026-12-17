@@ -264,14 +264,14 @@ impl Store {
     /// An error where it cannot be read now: nobody may act, and nobody is taken for removed.
     fn state(&self) -> Result<State, String> {
         let _held = locked();
-        State::load(&self.state_file())
+        State::peek(&self.state_file())
     }
 
     /// Every plugin with a record or a folder here, for deciding what else may go: an error where
     /// either cannot be read, and a folder counts because a broken state begins empty.
     pub fn ids(&self) -> Result<BTreeSet<String>, String> {
         let _held = locked();
-        let mut ids: BTreeSet<String> = State::load(&self.state_file())?.plugins.into_keys().collect();
+        let mut ids: BTreeSet<String> = State::peek(&self.state_file())?.plugins.into_keys().collect();
         match std::fs::read_dir(&self.root) {
             Ok(entries) => {
                 for entry in entries {
@@ -365,6 +365,11 @@ impl Store {
             std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
         }
         disk::set_aside(&self.data.join(id)).map_err(|e| failed(e.to_string()))?;
+        // Moved aside is not deleted: this id's data, also what an earlier try moved aside, must be
+        // gone before the removal is acknowledged, or the next plugin under the id is installed beside it.
+        for (_, aside) in disk::asides(&self.data).into_iter().filter(|(of, _)| of == id) {
+            std::fs::remove_dir_all(aside).map_err(|e| failed(e.to_string()))?;
+        }
         disk::sweep(&self.data);
         Ok(Some(Cleaning { leaving, partition }))
     }
@@ -417,6 +422,17 @@ impl Store {
         (self.drop_partition)(id).map_err(|e| format!("the cookies of an earlier plugin {id} are not deleted yet: {e}"))
     }
 
+    /// Deletes the partition of a plugin that is not here (no record, no folder), asked in the turn that
+    /// deletes it: an installation under the id between a sweep's first look and this keeps its own.
+    pub fn drop_orphan_partition(&self, id: &str) -> Result<(), String> {
+        let dir = self.dir_of(id)?;
+        let _turn = self.turn()?;
+        if State::load(&self.state_file())?.plugins.contains_key(id) || dir.exists() {
+            return Ok(());
+        }
+        (self.drop_partition)(id)
+    }
+
     fn dir_of(&self, id: &str) -> Result<PathBuf, String> {
         // The id becomes a path and the name of a keychain service: nothing but a checked id gets that far.
         valid_id(id).then(|| self.root.join(id)).ok_or_else(|| format!("not a plugin id: {id}"))
@@ -455,7 +471,7 @@ impl Store {
     /// where the state or the folder cannot be read now, which says nothing of any plugin.
     pub fn list(&self) -> Result<Vec<Info>, String> {
         let _held = locked();
-        let state = State::load(&self.state_file())?;
+        let state = State::peek(&self.state_file())?;
         let mut names: BTreeSet<String> = state.plugins.keys().cloned().collect();
         match std::fs::read_dir(&self.root) {
             Ok(entries) => names.extend(entries.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned())),
@@ -616,6 +632,9 @@ impl Store {
             if package.hash() != hash && s.plugins.get(id).and_then(Record::dev).is_none() {
                 return Err("the plugin's files changed since they were looked at".into());
             }
+            // A folder put there by hand owns nothing kept under its id (a state that was lost may have
+            // known an earlier plugin's store): the same room an installation makes.
+            self.make_room(id, s)?;
             s.approve(&package.manifest, &package.hash(), choice);
             let record = s.plugins.entry(id.to_string()).or_default();
             record.enabled = true;
@@ -694,7 +713,14 @@ impl Store {
             }
             speaks(&package.manifest)?;
             self.change(|s| {
-                allowed(s, id, None)?;
+                // Still the developer's folder these files were read from, as approved when they were:
+                // another player may have replaced it with a package meanwhile, whose approval this
+                // reading must not overwrite.
+                let now = allowed(s, id, None)?;
+                if now.dev() != record.dev() || now.approved != record.approved {
+                    let detail = format!("the plugin {id} changed while its files were read");
+                    return Err(failure::Failure::new(failure::Kind::Changed { id: id.to_string() }, detail).into());
+                }
                 s.approve(&package.manifest, &hash, &Choice::default());
                 Ok(())
             })?;
@@ -732,6 +758,7 @@ impl Store {
                 kept.extend(found.iter().cloned());
                 let over = kept.len().saturating_sub(MAX_ADDRESSES);
                 kept.drain(..over);
+                prune_pins(record);
             }
             Ok(record.origins.clone())
         })
@@ -741,8 +768,8 @@ impl Store {
         self.change(|s| {
             let record = s.plugins.get_mut(id).ok_or("no such plugin")?;
             record.origins.retain(|o| o != origin);
-            let led_to = record.addresses.remove(origin).unwrap_or_default();
-            record.pins.retain(|o, _| o != origin && !led_to.contains(o));
+            record.addresses.remove(origin);
+            prune_pins(record);
             Ok(record.origins.clone())
         })
     }
@@ -793,10 +820,13 @@ impl Store {
         self.allowed(id, Permission::Net)?.access().check(&url).map(|_| ())
     }
 
-    /// Reads or changes one of the plugin's stores, the record asked under the same lock: a plugin
-    /// removed meanwhile does not get its folder back.
+    /// Reads or changes one of the plugin's stores, the record asked in the same turn ([`Store::turn`],
+    /// between processes too): a plugin removed meanwhile, by this player or another on the folder,
+    /// does not get its folder back, and two players setting different keys both keep theirs — a
+    /// store is read and written back whole. A read takes the turn as well, since reading a broken
+    /// store puts it aside.
     fn values<R>(&self, who: Who, synced: bool, change: bool, f: impl FnOnce(&mut Values) -> Result<R, String>) -> Result<R, String> {
-        let _held = locked();
+        let _turn = self.turn()?;
         let id = who.id;
         who.allowed(&State::load(&self.state_file())?, Some(if synced { Permission::StorageSynced } else { Permission::Storage }))?;
         self.dir_of(id)?;
@@ -867,7 +897,14 @@ impl Store {
         let kept = crate::credentials::set(&store, key, value);
         // The name of one that was not kept takes no place, once nothing is known to be under it.
         if kept.is_err() && new && crate::credentials::delete(&store, key).is_ok() {
-            self.forget_secret(id, key)?;
+            self.forget_secret(id, vault, key)?;
+        }
+        // Another player on the folder may have removed the plugin, and finished cleaning its vault,
+        // while this write waited on the keychain: `secrets_turn` is this process's alone. The secret
+        // would then be in a vault no record names any more, so the writer deletes it itself.
+        if kept.is_ok() && !self.state()?.plugins.get(id).is_some_and(|r| r.vault == vault) {
+            crate::credentials::delete(&store, key)?;
+            return Err(format!("the plugin {id} was removed while its secret was written"));
         }
         kept
     }
@@ -879,12 +916,14 @@ impl Store {
         let _turn = secrets_turn();
         let vault = who.allowed(&self.state()?, Some(Permission::Secrets))?.vault;
         crate::credentials::delete(&secret_store(id, vault), key)?;
-        self.forget_secret(id, key)
+        self.forget_secret(id, vault, key)
     }
 
-    fn forget_secret(&self, id: &str, key: &str) -> Result<(), String> {
+    /// Takes a secret's name out of the record, only while the record is still the installation whose
+    /// vault the secret was deleted from: a successor under the id keeps the names of its own.
+    fn forget_secret(&self, id: &str, vault: u64, key: &str) -> Result<(), String> {
         self.change(|s| {
-            if let Some(record) = s.plugins.get_mut(id) {
+            if let Some(record) = s.plugins.get_mut(id).filter(|r| r.vault == vault) {
                 record.secrets.retain(|k| k != key);
             }
             Ok(())
@@ -957,6 +996,15 @@ fn not_older(installed: Option<&Info>, package: &Package) -> Result<(), String> 
         return Err(failure::Failure::new(kind, detail).into());
     }
     Ok(())
+}
+
+/// Keeps the certificates of the origins still granted, directly or as an address a granted name leads
+/// to, and only those: an address two names share keeps its pin while either is granted, and one that
+/// left the record (revoked, or pushed out of a name's last [`MAX_ADDRESSES`]) does not come back pinned
+/// with it, without the viewer being asked again.
+fn prune_pins(record: &mut Record) {
+    let granted: BTreeSet<String> = record.origins.iter().cloned().chain(record.addresses.values().flatten().cloned()).collect();
+    record.pins.retain(|o, _| granted.contains(o));
 }
 
 /// Nothing a removed plugin of this id kept is still here, for the next one to find.
@@ -1237,7 +1285,10 @@ mod tests {
         std::fs::create_dir_all(store.root.join("org.example.shelf")).unwrap();
         std::fs::write(store.state_file(), "{ not json").unwrap();
         assert!(store.ids().unwrap().contains("org.example.shelf"));
+        // Only read: the broken file stays for a writer to put aside under the turn.
+        assert!(store.state_file().is_file());
         // A folder where the file should be: an error on every system, and not "nothing is here".
+        std::fs::remove_file(store.state_file()).unwrap();
         std::fs::create_dir_all(store.state_file()).unwrap();
         assert!(store.ids().is_err());
         let _ = std::fs::remove_dir_all(root);

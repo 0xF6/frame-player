@@ -54,4 +54,23 @@ describe('LinkLimit', () => {
     // The retry counted, once: the minute is full.
     expect(limit.take()).toBe(false);
   });
+
+  it('counts the minute from the question, not from the lookup before it', () => {
+    let now = 0;
+    const limit = new LinkLimit(() => now);
+    expect(limit.take()).toBe(true);
+    // The catalog's card took most of a minute: the question is put at 59 s.
+    now = 59_000;
+    limit.shown();
+    limit.done(false);
+    for (let i = 0; i < PER_MINUTE - 1; i++) {
+      now += 1000;
+      expect(limit.take()).toBe(true);
+      limit.shown();
+      limit.done(false);
+    }
+    // 61 s: the first question was put two seconds ago, not a minute.
+    now += 1000;
+    expect(limit.take()).toBe(false);
+  });
 });

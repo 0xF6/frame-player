@@ -59,6 +59,9 @@ jobs:
             echo "rerun=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # A maintainer who puts the label back in the moment between the read above and this delete loses
+          # that approval and gives it again: the job never puts the label on itself, since its own event
+          # would count as an approval of text it has not read (a second edit may have come meanwhile).
           gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/plugin-approved" --silent
           echo "rerun=true" >> "$GITHUB_OUTPUT"
 

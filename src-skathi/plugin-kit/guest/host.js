@@ -31,9 +31,11 @@ export function attach(plugin) {
     if (result && typeof result.then === 'function') result.then(undefined, (error) => report(error, surface));
   }
 
+  /** Svelte's `unmount` settles after the outros, and rejects when an `onDestroy` threw: that is the plugin's error. */
   function end(entry) {
-    if (entry.app) unmount(entry.app);
+    const done = entry.app ? unmount(entry.app) : undefined;
     entry.app = null;
+    return Promise.resolve(done).then(undefined, (error) => report(error));
   }
 
   globalThis.onmessage = ({ data }) => {
@@ -89,14 +91,15 @@ export function attach(plugin) {
       surface.writer.flush();
     },
 
-    fpUnmount(id) {
+    async fpUnmount(id) {
       const entry = surfaces.get(id);
       if (!entry) return;
       // First, so that what the unmounting writes is not sent: the page has let go of the surface.
       surfaces.delete(id);
       entry.surface.writer.close();
-      end(entry);
+      const done = end(entry);
       flushSync();
+      await done;
     },
 
     async fpOpen(request) {

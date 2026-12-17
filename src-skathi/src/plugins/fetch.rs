@@ -471,6 +471,18 @@ fn beyond_listed(failure: Failure, listed: Option<u64>) -> Failure {
 /// permissions (`choice`) saved in the same change as the approval.
 pub fn install(store: &Store, ticket: &str, hash: &str, choice: &Choice) -> Result<Info, String> {
     let Some(found) = waiting().take_if(|w| w.ticket == ticket) else { return Err(Failure::new(Kind::Gone, "the download is gone: open the link again").into()) };
+    // A download that starts now empties this player's folder (`forget_all`), the file being installed
+    // with it: it is refused as busy until the store has read the file. (One already under way took the
+    // ticket's file with it before this one was taken.)
+    struct Installing(bool);
+    impl Drop for Installing {
+        fn drop(&mut self) {
+            if self.0 {
+                BUSY.store(false, Ordering::Release);
+            }
+        }
+    }
+    let _installing = Installing(!BUSY.swap(true, Ordering::AcqRel));
     let done = store.install_fetched(&found.file, hash, &found.incumbent, choice, found.source);
     let _ = std::fs::remove_file(&found.file);
     done

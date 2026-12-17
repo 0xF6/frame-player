@@ -185,6 +185,13 @@ fn seen_file() -> PathBuf {
     crate::commands::data_dir().join("plugin-index.seq")
 }
 
+/// Where the index's signature is: `.sig` after its path, the query and the fragment kept as they are.
+fn signature_url(index: &Url) -> Url {
+    let mut sig = index.clone();
+    sig.set_path(&format!("{}.sig", index.path()));
+    sig
+}
+
 /// The highest sequence this copy has taken and the key that signed its index, as `plugin-index.seq`
 /// keeps them: `"<sequence> <key, 64 hex digits>"`. A bare number (written before the key was kept) has
 /// no key, and binds as one still trusted.
@@ -278,7 +285,7 @@ pub async fn current() -> Result<Index, Failure> {
         Failure::new(Kind::CatalogUnavailable, format!("the catalog's address: {e}"))
     }
     let url = Url::parse(&index_url()).map_err(address)?;
-    let sig_url = Url::parse(&format!("{url}.sig")).map_err(address)?;
+    let sig_url = signature_url(&url);
     let unread = |sig: bool| {
         move |f: Failure| {
             let kind = catalog_kind(&f, sig);
@@ -458,6 +465,13 @@ mod tests {
     }
 
     const INDEX: &str = r#"{"format":1,"sequence":5,"generated":"2026-12-15T00:00:00Z","plugins":[{"id":"org.example.shelf","name":"Shelf","version":"1.2.0","package":"https://plugins.example.com/org.example.shelf-1.2.0.fpplugin","size":4096,"hash":"sha256:00","category":"tool"}]}"#;
+
+    #[test]
+    fn the_signature_is_beside_the_path() {
+        let at = |s: &str| signature_url(&Url::parse(s).unwrap()).to_string();
+        assert_eq!(at("https://catalog.example/plugins/index.json"), "https://catalog.example/plugins/index.json.sig");
+        assert_eq!(at("https://catalog.example/index.json?channel=test"), "https://catalog.example/index.json.sig?channel=test");
+    }
 
     #[test]
     fn an_index_counts_only_with_its_own_signature() {

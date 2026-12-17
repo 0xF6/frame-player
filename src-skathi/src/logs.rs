@@ -219,7 +219,18 @@ fn tail_of(mut file: std::fs::File, want: u64) -> Option<(String, u64, u64)> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
     file.take(want).read_to_end(&mut bytes).ok()?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    Some(tail_text(&bytes, start, total))
+}
+
+/// The end of a text already read whole.
+fn tail_of_bytes(all: &[u8], want: u64) -> (String, u64, u64) {
+    let total = all.len() as u64;
+    let start = total.saturating_sub(want);
+    tail_text(&all[start as usize..], start, total)
+}
+
+fn tail_text(bytes: &[u8], start: u64, total: u64) -> (String, u64, u64) {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
     if start > 0 {
         match text.find('\n') {
             Some(nl) => drop(text.drain(..=nl)),
@@ -227,7 +238,7 @@ fn tail_of(mut file: std::fs::File, want: u64) -> Option<(String, u64, u64)> {
         }
     }
     let shown = text.len() as u64;
-    Some((text, total, shown))
+    (text, total, shown)
 }
 
 /// 256 KiB is the last few minutes of a debug-level log; with the verbose log on it is a megabyte,
@@ -242,12 +253,32 @@ fn want() -> u64 {
 
 /// `{ source, tail, total, shown }` of mpv's log, or null when there is no file to read: mpv has not
 /// started, writes no log, or could not open the one it was given.
+///
+/// Since a plugin's film was opened (the mark beside our log), what is read is blanked first, as the next
+/// blanking would: a report collected between two blankings does not carry what mpv wrote in between. A
+/// log of the viewer's own (`mpv.conf`) is not blanked, so it is not read at all then.
 pub fn diag_mpv_tail() -> Value {
     // Opened under the lock: the unload renames the file under the same one (`mpv_log_unloaded`).
     let recorded = MPV_LOG.lock().unwrap_or_else(|p| p.into_inner());
     let Some((path, source)) = mpv_log_in_force(recorded.as_deref(), &mpv_log_dir().join("mpv.log")) else {
         return Value::Null;
     };
+    let dir = mpv_log_dir();
+    if dir.join(PRIVATE_FROM).exists() {
+        if source != "player" {
+            return json!({ "source": source, "tail": "", "total": 0, "shown": 0, "withheld": "a plugin's film was opened: a log of the viewer's own is not read" });
+        }
+        // The tail is of the very bytes that were blanked: read again, the file may have more that were not.
+        if path == dir.join("mpv.log") {
+            return match blank_in(&dir, &[]) {
+                Ok(Some(text)) => {
+                    let (text, total, shown) = tail_of_bytes(&text, want());
+                    json!({ "source": source, "tail": text, "total": total, "shown": shown })
+                }
+                _ => Value::Null,
+            };
+        }
+    }
     let file = std::fs::File::open(&path);
     drop(recorded);
     match file.ok().and_then(|f| tail_of(f, want())) {
@@ -320,12 +351,20 @@ fn private_ranges(text: &[u8], values: &[String], from: usize) -> Vec<std::ops::
     while at < text.len() {
         if PRIVATE.iter().any(|word| starts(at, word)) {
             let end = text[at..].iter().position(|b| matches!(b, b'\r' | b'\n')).map_or(text.len(), |n| at + n);
-            // A cookie's name and value stand before its path.
-            let start = if text[at] == b';' { text[from..at].iter().rposition(|b| b.is_ascii_whitespace()).map_or(from, |n| from + n + 1) } else { at };
+            let headers = starts(at, HEADERS);
+            // A cookie's name and value stand before its path. The headers' own words stay: a pass that
+            // runs before their last line is written leaves the next pass what tells it those lines apart.
+            let start = if text[at] == b';' {
+                text[from..at].iter().rposition(|b| b.is_ascii_whitespace()).map_or(from, |n| from + n + 1)
+            } else if headers {
+                at + HEADERS.len()
+            } else {
+                at
+            };
             found.push(start..end);
             at = end;
             // The headers but the first have a line each, and the last of them a line with the quote alone.
-            while starts(start, HEADERS) && at < text.len() {
+            while headers && at < text.len() {
                 let line = at + 1..text[at + 1..].iter().position(|b| *b == b'\n').map_or(text.len(), |n| at + 1 + n);
                 if text[line.clone()].trim_ascii_end().ends_with(b"] '") {
                     break;
@@ -350,23 +389,25 @@ pub fn blank_in_mpv_log(values: &[String]) -> Result<(), String> {
     if recorded.as_deref() != Some(&dir.join("mpv.log")) {
         return Ok(());
     }
-    blank_in(&dir, values).map_err(|e| format!("mpv's log: {e}"))
+    blank_in(&dir, values).map(drop).map_err(|e| format!("mpv's log: {e}"))
 }
 
-fn blank_in(dir: &Path, values: &[String]) -> std::io::Result<()> {
+/// The text as it is now on disk, blanked; `None` when there is no log.
+fn blank_in(dir: &Path, values: &[String]) -> std::io::Result<Option<Vec<u8>>> {
     let path = dir.join("mpv.log");
     // No mark, or one that is not a number: the whole file.
     let from = std::fs::read_to_string(dir.join(PRIVATE_FROM)).ok().and_then(|at| at.parse().ok()).unwrap_or(0);
-    let text = match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let mut text = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         text => text?,
     };
     let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
     for range in private_ranges(&text, values, from) {
         file.seek(SeekFrom::Start(range.start as u64))?;
         std::io::Write::write_all(&mut file, &vec![b'*'; range.len()])?;
+        text[range].fill(b'*');
     }
-    Ok(())
+    Ok(Some(text))
 }
 
 // ---- The host's own log
@@ -445,6 +486,25 @@ mod tests {
             assert!(!after.contains(gone), "{gone}: {after}");
         }
         assert!(after.starts_with(before) && after.contains("hls: HLS request for url '*") && after.contains("192.0.2.1 port 8977\n") && after.ends_with("\nOpening done"), "{after}");
+    }
+
+    /// A blanking that runs between the headers' first line and their last leaves the next one what it needs.
+    #[test]
+    fn headers_written_after_a_blanking_are_blanked_by_the_next() {
+        let dir = scratch("headers");
+        let log = dir.join("mpv.log");
+        std::fs::write(&log, "").unwrap();
+        mark_in(&dir).unwrap();
+        let first = "[lavf] AVOption headers 'X-One: firstsecret\n";
+        std::fs::write(&log, first).unwrap();
+        blank_in(&dir, &[]).unwrap();
+        let rest = "[lavf] X-Two: latersecret\n[lavf] '\nOpening done\n";
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str(rest);
+        std::fs::write(&log, &text).unwrap();
+        blank_in(&dir, &[]).unwrap();
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(!after.contains("firstsecret") && !after.contains("latersecret") && after.ends_with("Opening done\n"), "{after}");
     }
 
     #[test]

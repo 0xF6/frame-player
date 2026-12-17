@@ -627,10 +627,15 @@ export function removePlugin(record: PluginRecord): Promise<void> {
     await settled(
       (async () => {
         await stopPlugin(id);
+        // Code that does not stop still runs on its partition: nothing is deleted under it, as an installation refuses too.
+        if (manager.stuck(id)) throw new Error(t('plugin.end_stuck'));
         // Nowhere to keep it: a run ended after the host let go would leave the history with nothing to say whose it was.
         if (!setLeaving([...leaving(), id])) throw new Error(t('plugin.remove_unmarked'));
         // When the host could not, the mark stays for the next list to judge by: one still listed was not removed.
         await seam.host?.remove(id);
+        // The host let go of it: its row goes too, so a list that cannot be read next does not keep it standing
+        // as "still listed" for `finishRemovals`, which would drop the mark with the history still kept.
+        plugins.list = plugins.list.filter((p) => p.manifest.id !== id);
       })(),
     );
     const clean = purgePluginHistory(id);
@@ -683,10 +688,12 @@ export function revokePluginOrigin(record: PluginRecord, origin: string): Promis
     // Gone from the record before anything is awaited: a start while the host is asked is made without it.
     const now = pluginById(id) ?? record;
     // As the host does: the addresses the name led to go with it, and every certificate accepted for either.
-    const ledTo = now.addresses?.[origin] ?? [];
+    // A certificate stays while what it is for is still granted (another name may lead to the same address).
+    const origins = now.origins.filter((o) => o !== origin);
     const addresses = Object.fromEntries(Object.entries(now.addresses ?? {}).filter(([o]) => o !== origin));
-    const pins = Object.fromEntries(Object.entries(now.pins ?? {}).filter(([o]) => o !== origin && !ledTo.includes(o)));
-    put({ ...now, origins: now.origins.filter((o) => o !== origin), addresses, pins });
+    const granted = new Set([...origins, ...Object.values(addresses).flat()]);
+    const pins = Object.fromEntries(Object.entries(now.pins ?? {}).filter(([o]) => granted.has(o)));
+    put({ ...now, origins, addresses, pins });
     await endedFor(id, () => seam.host?.revokeOrigin(id, origin));
   });
 }
@@ -694,11 +701,17 @@ export function revokePluginOrigin(record: PluginRecord, origin: string): Promis
 /** Ends what runs with a right it has no more, has the host write that down, and starts it again if it is on screen. */
 async function endedFor(id: string, write: () => Promise<unknown> | undefined): Promise<void> {
   const was = runs(id);
+  let written = false;
   try {
     // Under way from here on, the wait for the isolate too: a list read meanwhile is of before it.
     await settled(stopPlugin(id).then(write));
+    written = true;
   } finally {
-    if (was) await resume(id);
+    // One started while the host was asked has the reduced grants; the host refused, the list gave them back,
+    // and an isolate's grants are fixed for its life: it starts again with what the record has now. Whether
+    // or not it ran before: `resume` would find that replacement running and leave it as it is.
+    if (!written && runs(id)) await again(id);
+    else if (was) await resume(id);
   }
 }
 
@@ -745,6 +758,8 @@ setCall('log', (plugin, level, text) => {
 
 /** The address a plugin's next start is told it was granted, by plugin. */
 const granted = new Map<string, string>();
+/** What the last launch of each plugin was told of `granted`, for its ready to take off. */
+const toldGranted = new Map<string, string>();
 
 /** Digits, not a name: nothing to resolve. */
 const isDigits = (hostname: string): boolean => hostname.startsWith('[') || /^[0-9.]+$/.test(hostname);
@@ -806,10 +821,17 @@ setCall('requestOrigin', async (plugin, address) => {
   if (!origins.includes(origin)) return false;
   // This one alone: another may have been taken back while the host wrote.
   const led = addresses.map((a) => privateOrigin(origin, a));
+  const grantedOrigins = [...new Set([...now.origins, origin])];
+  const grantedAddresses = led.length ? { ...now.addresses, [origin]: joined(now.addresses?.[origin] ?? [], led) } : now.addresses;
+  // As the host does (`prune_pins`): an address the name no longer keeps takes its accepted certificate with it,
+  // so the next isolate is not handed one the host has let go of.
+  const still = new Set([...grantedOrigins, ...Object.values(grantedAddresses ?? {}).flat()]);
+  const pins = now.pins && Object.fromEntries(Object.entries(now.pins).filter(([o]) => still.has(o)));
   put({
     ...now,
-    origins: [...new Set([...now.origins, origin])],
-    ...(led.length ? { addresses: { ...now.addresses, [origin]: joined(now.addresses?.[origin] ?? [], led) } } : {}),
+    origins: grantedOrigins,
+    ...(grantedAddresses ? { addresses: grantedAddresses } : {}),
+    ...(pins ? { pins } : {}),
   });
   // The grant is of the next isolate. This one ends here, this call with it, and the new one is told
   // at its start which address it was (`init.granted`), with its surfaces drawn again.
@@ -911,9 +933,10 @@ setCall('openExternal', async (plugin, address) => {
   if (recent.length >= OPENS) throw new Error(`app.openExternal: no more than ${OPENS} pages a minute`);
   opens.set(id, [...recent, now]);
   // By its server alone: the rest of an address (a sign-in code, a token) is nobody's to read in a log.
+  // Said only once the system took it: a refused one is the plugin's error alone. The quota is taken before.
+  await openUrl(url.href);
   logLine(id, 'info', `opened a page of ${url.hostname} in the browser`);
   showOsd(t('plugin.opened_external', { host: url.hostname }));
-  await openUrl(url.href);
 });
 
 // ---- Running ----
@@ -957,8 +980,11 @@ async function launch(id: string, apart: boolean): Promise<Launch> {
   running.set(id, record.hash);
   const { player, ...grants } = grantsOf(apart ? { ...record, level: 'process' } : record);
   words.set(id, asLocales(source.locales));
+  // Taken off only once an isolate it was given to is ready: a launch the manager then throws away (another
+  // start overtook it) leaves it for the start that does run.
   const origin = granted.get(id);
-  granted.delete(id);
+  if (origin) toldGranted.set(id, origin);
+  else toldGranted.delete(id);
   void checkNames(record);
   return {
     options: { ...grants, expose: { player: exposed(record, player) } },
@@ -1005,6 +1031,9 @@ export const manager = new PluginManager({
     if (!state || state.phase === 'failed') running.delete(id);
   },
   ready: (id, session) => {
+    const told = toldGranted.get(id);
+    toldGranted.delete(id);
+    if (told !== undefined && granted.get(id) === told) granted.delete(id);
     for (const hook of readyHooks) hook(id, session);
   },
 });
@@ -1022,9 +1051,14 @@ export function stopAllPlugins(): void {
  * Reads the list, and keeps the running ones told of the interface's language. Nothing of a plugin
  * is started here.
  */
+let localeHeard = false;
+
 export function initPlugins(): void {
   plugins.available = !isGuestWindow && !!seam.host && !!seam.isolator;
   void refreshPlugins();
+  // Once, however often it is started: a second listener would tell every plugin of a change twice.
+  if (localeHeard) return;
+  localeHeard = true;
   onLocale((next) => {
     for (const id of manager.ids()) {
       const session = manager.live(id);

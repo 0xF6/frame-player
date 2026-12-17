@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { build } from '../lib/build.mjs';
+import { SCHEMA } from '../generated/schema.js';
 import { folder } from './run.mjs';
 
 // A checkout on Windows has CRLF.
@@ -11,12 +12,14 @@ const block = (language) => guide.split(`\`\`\`${language}\n`)[1].split('```')[0
 
 test('the plugin of the guide builds as it is printed', async () => {
   const manifest = JSON.parse(block('json'));
-  const { files } = await build(folder({ 'src/sections/films.svelte': block('svelte'), 'locales/en.json': '{"films":"Films"}' }, manifest));
+  // As printed, with nothing of the fixture's own put in: an author copies this file.
+  const { files } = await build(folder({ 'plugin.json': block('json'), 'src/sections/films.svelte': block('svelte'), 'locales/en.json': '{"films":"Films"}' }));
   assert.ok(files['main.js'].length > 0);
   assert.deepEqual(JSON.parse(files['plugin.json'].toString()).hosts, manifest.hosts);
 });
 
 test('every tag the guide names is one the player draws', () => {
-  const reference = readFileSync(new URL('../REFERENCE.md', import.meta.url), 'utf8');
-  for (const [tag] of guide.matchAll(/fp-[a-z]+(?=[ >\/])(?<=<fp-[a-z]+)/g)) assert.ok(reference.includes(tag), tag);
+  const tags = [...guide.matchAll(/<(fp-[a-z]+(?:-[a-z]+)*)/g)].map(([, tag]) => tag);
+  assert.ok(tags.length > 0);
+  for (const tag of tags) assert.ok(Object.hasOwn(SCHEMA, tag), tag);
 });

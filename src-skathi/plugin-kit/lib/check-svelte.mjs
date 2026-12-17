@@ -65,12 +65,13 @@ function valueProblem(spec, v) {
       return spec.of.includes(v) ? null : `must be one of ${spec.of.map((o) => `"${o}"`).join(', ')}`;
     case 'number':
       if (typeof v !== 'number') return `is a number: write {${Number.isFinite(Number(v)) && v !== true && v !== '' ? v : 1}}`;
+      if (spec.int && !Number.isInteger(v)) return 'is a whole number';
       return v < spec.min || v > spec.max ? `must be from ${spec.min} to ${spec.max}` : null;
     case 'bool':
       return typeof v === 'boolean' ? null : 'is true or false: write the name alone, or {…}';
     case 'string':
       if (v === true) return 'needs a text';
-      if (typeof v === 'string' && spec.line && /[\t\n]/.test(v)) return 'is one line: it has a line break or a tab';
+      if (typeof v === 'string' && spec.line && /[\t\n\r]/.test(v)) return 'is one line: it has a line break or a tab';
       return typeof v === 'string' && v.length > spec.max ? `is longer than ${spec.max} characters` : null;
     case 'choices':
     case 'strings':

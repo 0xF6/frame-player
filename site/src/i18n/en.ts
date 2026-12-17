@@ -329,7 +329,7 @@ export const en = {
       tool: 'Tool',
     },
     install: 'Install in Frame Player',
-    installNote: 'Frame Player 2 asks before it downloads anything, shows what the plugin may do, and installs it switched off.',
+    installNote: 'Frame Player 2 asks before it downloads anything, shows what the plugin may do, and installs a new plugin switched off; an update keeps it as it was.',
     fallbackH: 'Nothing opened?',
     fallback: 'Frame Player 2 opens this button. If it is not installed, download it first, then press the button again.',
     fallbackDownload: 'Download Frame Player 2',

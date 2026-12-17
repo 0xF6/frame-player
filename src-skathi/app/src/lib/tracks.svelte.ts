@@ -109,28 +109,44 @@ const trackCount = (): Promise<number> => getProperty('track-list/count', 'int64
 /// the film is loaded. A choice by number past the film's own tracks names one of these, so it is made again
 /// once they are there; by words it is the restore's (`applyPending`), which sees them arrive.
 async function addPluginSubtitles(path: string, files: readonly { url: string; title: string; lang: string }[], choice: TrackChoice | null) {
-  for (const file of files) {
-    if (player.filePath !== path) return;
-    // `async`: mpv_command waits for a `sub-add` until its file is read, a slow server's included, and the page's
-    // thread with it. Each is waited for here instead, by the track it adds, so that they keep their order.
-    const before = await trackCount();
-    const added = command('async', ['sub-add', file.url, 'auto', file.title, file.lang]).then(
-      () => true,
-      (e) => (console.warn('[plugins] a subtitle file was not added:', e), false),
-    );
-    if (!(await added)) continue;
-    const until = performance.now() + SUB_ADD_MS;
-    while (player.filePath === path && performance.now() < until && (await trackCount()) <= before) await new Promise((r) => setTimeout(r, 100));
+  // A subtitle the viewer picks meanwhile is theirs: the plugin's choice is not put back over it.
+  const picks = subPicks;
+  // While they arrive a choice by words stays armed past its usual window (`applyPending`).
+  pluginSubsLoading = path;
+  try {
+    for (const file of files) {
+      if (player.filePath !== path) return;
+      // `async`: mpv_command waits for a `sub-add` until its file is read, a slow server's included, and the page's
+      // thread with it. Each is waited for here instead, by the track it adds, so that they keep their order.
+      const before = await trackCount();
+      const added = command('async', ['sub-add', file.url, 'auto', file.title, file.lang]).then(
+        () => true,
+        (e) => (console.warn('[plugins] a subtitle file was not added:', e), false),
+      );
+      if (!(await added)) continue;
+      const until = performance.now() + SUB_ADD_MS;
+      while (player.filePath === path && performance.now() < until && (await trackCount()) <= before) await new Promise((r) => setTimeout(r, 100));
+    }
+  } finally {
+    if (pluginSubsLoading === path) pluginSubsLoading = null;
   }
-  if (typeof choice === 'number' && player.filePath === path && (await getProperty('sid', 'string').catch(() => null)) !== String(choice)) {
+  // The last file is in: a choice by words gets one more window from here, as it would from a file's start.
+  if (pending?.path === path) pending.until = Math.max(pending.until, Date.now() + RESTORE_WINDOW_MS);
+  const mine = () => player.filePath === path && subPicks === picks;
+  if (typeof choice === 'number' && mine() && (await getProperty('sid', 'string').catch(() => null)) !== String(choice) && mine()) {
     // The film's per-file option already says this number, which named no track when the film opened, and mpv
     // took another: setting the same value again changes nothing (measured), so the choice is let go of first.
     await command('set', ['sid', 'no']).catch(() => {});
-    await command('set', ['sid', String(choice)]).catch(() => {});
+    if (mine()) await command('set', ['sid', String(choice)]).catch(() => {});
   }
   // The list was read as the files arrived, before the choice: read again, so the menu ticks the track that plays.
   setTimeout(() => void loadTracks(), 200);
 }
+
+/// The viewer's subtitle picks, counted: a plugin's subtitles still arriving do not undo a newer one.
+let subPicks = 0;
+/// The file whose plugin subtitles are still being added.
+let pluginSubsLoading: string | null = null;
 
 /// Arm the restore for the file that has just loaded.
 export function restoreTrackChoice() {
@@ -198,7 +214,8 @@ export function restoreTrackChoice() {
 function applyPending(audioList: Track[], subList: Track[]) {
   const want = pending;
   if (!want) return;
-  if (player.filePath !== want.path || Date.now() > want.until) {
+  // Not run out while the film's own subtitle files are still coming: the one it asked for may be the last.
+  if (player.filePath !== want.path || (Date.now() > want.until && pluginSubsLoading !== want.path)) {
     pending = null;
     return;
   }
@@ -306,6 +323,7 @@ export function initTracks() {
  */
 export function selectTrack(kind: 'audio' | 'sub', track: Track | null) {
   pending = null;
+  if (kind === 'sub') subPicks++;
   // The local switch still happens (the handback and the folder go by it), but when the television
   // refuses the track the refusal is what stays on screen, not the label mpv's switch would show.
   const quiet = kind === 'audio' && track !== null && castRefusesAudio(track);
@@ -542,7 +560,17 @@ export async function addSecondSubFile() {
 /// shell (`withFileDialog`); what is ours is that the result becomes a track of
 /// this file.
 export async function addTrackFile(kind: 'sub' | 'audio') {
+  viewerAttaches();
   await withFileDialog(() => pickAndAttachTrack(kind));
+}
+
+/**
+ * A track the viewer attached themselves (a file, a drop, a download) is selected by mpv as it comes: a choice
+ * of theirs, which ends a restore still waiting, a plugin's subtitles included, as a pick from the menu does.
+ */
+export function viewerAttaches() {
+  pending = null;
+  subPicks++;
 }
 
 // ---- Delays ---------------------------------------------------------------

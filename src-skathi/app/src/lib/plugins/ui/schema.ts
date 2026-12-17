@@ -428,7 +428,7 @@ export function coerce(spec: PropSpec, value: unknown, allowedImage: (url: strin
   switch (spec.type) {
     case 'string':
       if (typeof value === 'number' && Number.isFinite(value)) return cleanText(String(value), spec.max);
-      if (typeof value !== 'string' || (spec.line && /[\t\n]/.test(value))) return undefined;
+      if (typeof value !== 'string' || (spec.line && /[\t\n\r]/.test(value))) return undefined;
       return cleanText(value, spec.max);
     case 'number': {
       if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;

@@ -21,6 +21,9 @@ const FIELDS = ['$schema', 'id', 'name', 'version', 'author', 'description', 'ap
 const PRIVATE_TLD = new Set(['local', 'lan', 'internal', 'home', 'localhost', 'arpa', 'test', 'invalid', 'example']);
 // As `semver::Version::parse`: a numeric pre-release part has no leading zero, and no part is empty.
 const PRE = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
+// The player's parser takes each of the three numbers up to u64::MAX; compared as text, a Number would round.
+const U64_MAX = '18446744073709551615';
+const fitsU64 = (digits) => digits.length < U64_MAX.length || (digits.length === U64_MAX.length && digits <= U64_MAX);
 const SEMVER = new RegExp(`^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-${PRE}(\\.${PRE})*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$`);
 
 const isText = (v) => typeof v === 'string';
@@ -65,7 +68,7 @@ export function checkManifest(m, { dev = false } = {}) {
     bad('"id" must be 3 to 64 lower-case letters and digits, with single dots and hyphens between them');
   } else if (/^state\.json(\.|$)/.test(m.id)) bad(`"id": the player keeps "${m.id}" for a file of its own`);
   text(m.name, '"name"', 60, true);
-  if (!isText(m.version) || !SEMVER.test(m.version)) bad('"version" must be like 1.2.3');
+  if (!isText(m.version) || !SEMVER.test(m.version) || !m.version.split(/[-+]/)[0].split('.').every(fitsU64)) bad('"version" must be like 1.2.3');
   if (m.api !== API) bad(`"api" must be ${API}`);
   text(m.author, '"author"', 80, false);
   text(m.description, '"description"', 300, false);
@@ -89,7 +92,7 @@ export function checkManifest(m, { dev = false } = {}) {
   else {
     for (const ask of m.permissions) {
       const name = ask?.name;
-      if (!Object.hasOwn(PERMISSIONS, name ?? '')) {
+      if (typeof name !== 'string' || !Object.hasOwn(PERMISSIONS, name)) {
         bad(`there is no permission ${JSON.stringify(name ?? ask)}; there are: ${Object.keys(PERMISSIONS).join(', ')}`);
         continue;
       }
@@ -128,7 +131,14 @@ export function readLocales(dir) {
   const locales = {};
   const folder = join(dir, 'locales');
   if (!existsSync(folder)) return { locales, errors, warnings };
-  for (const file of readdirSync(folder).sort()) {
+  let files;
+  try {
+    files = readdirSync(folder).sort();
+  } catch (error) {
+    errors.push(`locales: ${error.code === 'ENOTDIR' ? 'is a file, where a folder of locale files goes' : error.message}`);
+    return { locales, errors, warnings };
+  }
+  for (const file of files) {
     if (file.startsWith('.')) continue;
     const name = `locales/${file}`;
     const lang = /^([a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\.json$/.exec(file)?.[1];

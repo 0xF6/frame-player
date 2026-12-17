@@ -5,6 +5,8 @@
   type Sent = { values: Record<string, string | boolean> };
 
   let busy = $state(false);
+  // Of the sign-in that set `busy`: another address is another form, which does not wait for this one's answer.
+  let attempt = 0;
   let error = $state('');
   let wrongAddress = $state('');
 
@@ -21,13 +23,21 @@
   async function signIn({ values }: Sent) {
     error = '';
     busy = true;
+    const mine = ++attempt;
     try {
       await server.signIn(String(values.name), String(values.password));
     } catch (e) {
-      error = e instanceof SignedOut ? t('signin.refused') : t('signin.unreachable');
+      if (mine === attempt) error = e instanceof SignedOut ? t('signin.refused') : t('signin.unreachable');
     } finally {
-      busy = false;
+      if (mine === attempt) busy = false;
     }
+  }
+
+  function another() {
+    attempt++;
+    busy = false;
+    error = '';
+    void server.forgetAddress();
   }
 </script>
 
@@ -40,7 +50,7 @@
       <fp-input name="password" label={t('signin.password')} kind="password" />
       <fp-row>
         <fp-button submit kind="primary" {busy}>{t('signin.go')}</fp-button>
-        <fp-button kind="quiet" onpress={() => server.forgetAddress()}>{t('signin.change')}</fp-button>
+        <fp-button kind="quiet" onpress={another}>{t('signin.change')}</fp-button>
       </fp-row>
     </fp-form>
   {:else}

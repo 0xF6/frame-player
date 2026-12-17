@@ -29,6 +29,13 @@ where
     runtime().spawn(task)
 }
 
+/// Makes something that needs the runtime's reactor (a listener taken from the standard library) inside
+/// the runtime's context, from any thread, so a failure to register it is the caller's to see.
+pub fn within<R>(make: impl FnOnce() -> R) -> R {
+    let _entered = runtime().enter();
+    make()
+}
+
 /// Work that blocks (an ffmpeg run, a walk of the cache) on tokio's blocking pool, awaited from a task.
 pub fn spawn_blocking<F, R>(work: F) -> JoinHandle<R>
 where

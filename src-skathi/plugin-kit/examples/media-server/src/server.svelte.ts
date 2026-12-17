@@ -34,6 +34,11 @@ export class SignedOut extends Error {}
 class Server {
   /** Moves on as the server or the viewer changes: what was asked for before is nobody's. */
   #session = 0;
+
+  /** Changes with every sign-in, sign-out and change of server: an answer asked for under another is nobody's. */
+  get session(): number {
+    return this.#session;
+  }
   address = $state('');
   /** The server's own name for itself, the same at every address. */
   id = '';
@@ -106,6 +111,8 @@ class Server {
       this.id = '';
       this.token = '';
       await secrets.remove('token');
+      // A newer call to this same server keeps the id it found: this one is nobody's now.
+      if (mine !== this.#session) return;
       await storage.remove('id');
     }
     // They asked for another server meanwhile: that one's address is not touched.

@@ -21,9 +21,12 @@ function play(req, res) {
   const { size } = statSync(film);
   const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
   const from = range ? Number(range[1]) : 0;
-  const to = range?.[2] ? Number(range[2]) : size - 1;
+  const to = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  if (from >= size || to < from) return void res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
   res.writeHead(range ? 206 : 200, { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1, ...(range ? { 'content-range': `bytes ${from}-${to}/${size}` } : {}) });
-  createReadStream(film, { start: from, end: to }).on('error', () => res.destroy()).pipe(res);
+  const stream = createReadStream(film, { start: from, end: to }).on('error', () => res.destroy());
+  res.once('close', () => stream.destroy());
+  stream.pipe(res);
 }
 
 const answers = {

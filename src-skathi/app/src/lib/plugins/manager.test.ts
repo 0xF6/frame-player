@@ -126,6 +126,9 @@ describe('switching it off', () => {
     isolator.plugin = () => plugin({ fpMount: never });
     const session = await manager.ensure(ID);
     const call = expect(session.call('fpMount', [1])).rejects.toThrow('ended (terminated)');
+    // Stopped once the call has reached the isolate: the rejection is the end's, not the check before sending.
+    for (let i = 0; i < 50 && !isolator.made[0].calls.some(([name]) => name === 'fpMount'); i++) await Promise.resolve();
+    expect(isolator.made[0].calls.some(([name]) => name === 'fpMount')).toBe(true);
     on.clear();
     void manager.stop(ID);
     await call;

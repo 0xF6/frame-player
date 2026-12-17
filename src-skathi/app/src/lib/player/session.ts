@@ -68,6 +68,9 @@ export type PlayerHooks = {
   /// so this module classifies it and hands it over, exactly as `filesOpened`
   /// hands the queue-the-folder decision to someone who knows what a playlist is.
   openTorrentFile?: (path: string) => void;
+  /// The viewer dropped subtitle or audio files onto the film playing: a choice of theirs, which a restore
+  /// still waiting must not undo.
+  viewerAttaches?: () => void;
 };
 
 let hooks: PlayerHooks = {};
@@ -587,6 +590,7 @@ export async function loadFiles(paths: string[], claim?: Attempt, play = false):
       showOsd(t('osd.attach_no_file'));
       return true;
     }
+    hooks.viewerAttaches?.();
     for (const path of subs) await attachTrack('sub', path);
     for (const path of audios) await attachTrack('audio', path);
     return true;

@@ -68,7 +68,8 @@ export function watchView(el: HTMLElement, set: (seen: Seen) => void): () => voi
   const root = el.closest('.plugin-ui');
   if (root && root !== box) observer.observe(root);
   box.addEventListener('scroll', scrolled, { passive: true });
-  measure();
+  // Made anew mid-resize too (a plugin's change can move the grid): its first look waits for the release as well.
+  if (!deferWhileResizing(measure)) measure();
   return () => {
     observer.disconnect();
     forgetDeferred(measure);
