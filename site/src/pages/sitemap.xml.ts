@@ -45,6 +45,7 @@ ${[
   url('/updates', () => (latest ? lastmod(latest.data.date) : '')),
   url('/plugins'),
   ...(await listedPlugins()).map((p) => url(`/plugins/${p.id}`)),
+  url('/support'),
   ...(await Promise.all(
     pages.map(async (p) => {
       const dates = new Map<Locale, Date>()
