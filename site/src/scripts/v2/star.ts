@@ -312,7 +312,8 @@ export function mountStar(canvas: HTMLCanvasElement, renderer: Renderer, opts: S
   const seed = opts.center[1] < 0 ? 40 : 0
   const born = performance.now()
   const pace = opts.pace ?? 1
-  let spin = opts.turn ?? 0, lastT = 0, shown = false
+  let spin = opts.turn ?? 0, shown = false
+  let lastAnimatedTime: number | undefined
   return animateSun(canvas, opts, {
     scale: () => quality.scale,
     onSlow() {
@@ -320,12 +321,16 @@ export function mountStar(canvas: HTMLCanvasElement, renderer: Renderer, opts: S
     },
     frame(w, h, still) {
       const real = (performance.now() - born) / 1000
-      const t = still ? 25 : real * pace + seed
+      const t = still ? undefined : real * pace + seed
       try {
         if (renderer.ready && !renderer.ready()) return false
-        spin += (opts.spin ?? 0.012) * (lastT ? Math.min(t - lastT, 0.1) : 0)
-        render(w, h, t, spin, opts.ignite ? opts.ignite() : 1, still)
-        lastT = t
+        // Only consecutive animated frames advance rotation. The still
+        // image's fixed shader time is unrelated to the animation clock.
+        if (t !== undefined && lastAnimatedTime !== undefined) {
+          spin += (opts.spin ?? 0.012) * Math.min(t - lastAnimatedTime, 0.1)
+        }
+        render(w, h, t ?? 25, spin, opts.ignite ? opts.ignite() : 1, still)
+        lastAnimatedTime = t
       } catch (error) { opts.onError(error); return false }
       if (!shown) { shown = true; opts.onReady?.() }
       opts.onFrame?.(still ? 25 : real + seed, canvas)

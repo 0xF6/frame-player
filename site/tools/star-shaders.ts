@@ -25,6 +25,10 @@ interface Reflection {
 
 const file = fileURLToPath(new URL('../src/shaders/star.slang', import.meta.url))
 const source = readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+// Keep the notice inside each shipped shader string so JS minification
+// cannot strip it along with build-time comments.
+const license = readFileSync(new URL('../../licenses/text/skathi-shader-collections.txt', import.meta.url), 'utf8')
+const notice = `\n/* Skathi shader collection\n${license.trimEnd()}\n*/\n`
 const compiler = await resolveCompiler({ log: console.log })
 async function compile(source: string) {
   const result: { wgsl: string, reflection: Reflection, unvalidated?: string } = await compileGpuShader(compiler.path, {
@@ -59,6 +63,8 @@ const stages = await Promise.all(webgl.map(async ({ name, stage }) => {
   return { [name]: glsl(true), ...(name === 'screen' && { screenUp: glsl(false) }) }
 }))
 const glsl = Object.assign({}, ...stages)
+// All GLSL stages ship in one module. Append once, keeping #version first.
+glsl.display += notice
 
 // Keep the requirements separate so checking a device never fetches WGSL.
 const block = reflection.structs.Star
@@ -75,7 +81,7 @@ export const offsets = ${JSON.stringify(offsets)}
 `)
 for (const [name, code] of [['star-wgsl', wgsl], ['star-wgsl-f16', half.wgsl]]) {
   emit(name + '.ts', `export const bindings: GPUBindGroupLayoutEntry[] = ${JSON.stringify(bindings)}
-export const WGSL: string = ${JSON.stringify(slim(code))}
+export const WGSL: string = ${JSON.stringify(slim(code) + notice)}
 `)
 }
 emit('star-glsl.ts', `export const GLSL: Record<string, string> = ${JSON.stringify(glsl)}\n`)
